@@ -1,0 +1,1167 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  FileText,
+  GitBranch,
+  Globe,
+  ListVideo,
+  Send,
+  Settings,
+  Sparkles,
+  Video,
+  X,
+} from 'lucide-react';
+import type {
+  ConnectionsState,
+  DocKind,
+  DocMeta,
+  PublicationRecord,
+  PublishProviderId,
+  WorkspaceDocument,
+} from '../types';
+import {
+  buildGithubFilePath,
+  buildGithubMarkdown,
+  buildPublishHtml,
+  buildTeleprompterText,
+  buildYoutubeChapters,
+  copyRichHtmlToClipboard,
+  extractDocTitle,
+  publishDocument,
+} from '../services/publishing';
+
+export interface PublishModalProps {
+  doc: WorkspaceDocument;
+  docMeta: DocMeta;
+  connections: ConnectionsState;
+  speakingWpm: number;
+  onPublished: (record: PublicationRecord) => void;
+  onCreatePrePublishSnapshot: () => Promise<void>;
+  onOpenConnections: () => void;
+  onClose: () => void;
+}
+
+interface ProviderOption {
+  id: PublishProviderId;
+  label: string;
+  subtitle: string;
+  recommended?: boolean;
+}
+
+function getOrderedProviders(kind: DocKind): ProviderOption[] {
+  if (kind === 'fountain') {
+    return [
+      {
+        id: 'google',
+        label: 'Google Docs / Drive',
+        subtitle: 'Courier screenplay layout',
+        recommended: true,
+      },
+      {
+        id: 'github',
+        label: 'GitHub',
+        subtitle: 'Raw .fountain commit / PR',
+        recommended: true,
+      },
+      {
+        id: 'ghost',
+        label: 'Ghost',
+        subtitle: 'HTML screenplay post',
+      },
+      {
+        id: 'wordpress',
+        label: 'WordPress',
+        subtitle: 'HTML screenplay post',
+      },
+    ];
+  }
+  if (kind === 'av') {
+    return [
+      {
+        id: 'google',
+        label: 'Google Docs / Drive',
+        subtitle: '2-column AV production table',
+        recommended: true,
+      },
+      {
+        id: 'github',
+        label: 'GitHub',
+        subtitle: 'Raw .av.md commit / PR',
+        recommended: true,
+      },
+      {
+        id: 'ghost',
+        label: 'Ghost',
+        subtitle: 'AV table HTML draft',
+      },
+      {
+        id: 'wordpress',
+        label: 'WordPress',
+        subtitle: 'AV table HTML draft',
+      },
+    ];
+  }
+  return [
+    {
+      id: 'ghost',
+      label: 'Ghost',
+      subtitle: 'Semantic HTML draft / post',
+      recommended: true,
+    },
+    {
+      id: 'github',
+      label: 'GitHub',
+      subtitle: 'Markdown + YAML frontmatter',
+      recommended: true,
+    },
+    {
+      id: 'google',
+      label: 'Google Docs / Drive',
+      subtitle: 'Editable Google Doc',
+    },
+    {
+      id: 'wordpress',
+      label: 'WordPress',
+      subtitle: 'WP REST API draft / post',
+    },
+  ];
+}
+
+function renderProviderIcon(id: PublishProviderId, size = 15) {
+  switch (id) {
+    case 'google':
+      return <FileText size={size} />;
+    case 'github':
+      return <GitBranch size={size} />;
+    case 'ghost':
+      return <BookOpen size={size} />;
+    case 'wordpress':
+      return <Globe size={size} />;
+  }
+}
+
+function formatDocKindLabel(kind: DocKind): string {
+  if (kind === 'fountain') return 'Fountain';
+  if (kind === 'av') return 'AV Script';
+  return 'Markdown';
+}
+
+function formatShortTimestamp(iso: string): string {
+  try {
+    return new Date(iso).toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
+}
+
+export function PublishModal({
+  doc,
+  docMeta,
+  connections,
+  speakingWpm,
+  onPublished,
+  onCreatePrePublishSnapshot,
+  onOpenConnections,
+  onClose,
+}: PublishModalProps) {
+  const providerOptions = useMemo(() => getOrderedProviders(doc.kind), [doc.kind]);
+
+  const [selectedProvider, setSelectedProvider] = useState<PublishProviderId>(() => {
+    const firstConnected = providerOptions.find((p) => connections[p.id]?.connected);
+    return firstConnected ? firstConnected.id : providerOptions[0].id;
+  });
+
+  const [title, setTitle] = useState(() => extractDocTitle(doc));
+  const [status, setStatus] = useState<'draft' | 'published'>('draft');
+  const [openPr, setOpenPr] = useState(true);
+  const [tagsInput, setTagsInput] = useState(() => (docMeta.tags || []).join(', '));
+  const [createSnapshot, setCreateSnapshot] = useState(true);
+  const [updateExisting, setUpdateExisting] = useState(true);
+
+  const [showPreview, setShowPreview] = useState(false);
+  const [previewMode, setPreviewMode] = useState<'rendered' | 'source'>('rendered');
+
+  const [publishing, setPublishing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [lastResult, setLastResult] = useState<PublicationRecord | null>(null);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const [exportNotice, setExportNotice] = useState<{ kind: string; message: string } | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  const parsedTags = useMemo(
+    () =>
+      tagsInput
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean),
+    [tagsInput]
+  );
+
+  const activeAccount = connections[selectedProvider];
+  const existingRecord = docMeta.publications?.[selectedProvider];
+  const isUpdatingExisting = Boolean(existingRecord && updateExisting);
+
+  const previewHtml = useMemo(
+    () => buildPublishHtml(doc, speakingWpm),
+    [doc, speakingWpm]
+  );
+
+  const previewGithubContent = useMemo(
+    () => buildGithubMarkdown(doc, parsedTags, status === 'draft', title),
+    [doc, parsedTags, status, title]
+  );
+
+  const computedGithubPath = useMemo(
+    () => buildGithubFilePath(connections.github, doc, title),
+    [connections.github, doc, title]
+  );
+
+  const handleSelectProvider = (id: PublishProviderId) => {
+    setSelectedProvider(id);
+    setError(null);
+    setLastResult(null);
+    setUpdateExisting(true);
+  };
+
+  const handleSmartExport = async (kind: 'rich' | 'teleprompter' | 'chapters') => {
+    try {
+      if (kind === 'rich') {
+        await copyRichHtmlToClipboard(previewHtml, doc.content);
+        setExportNotice({
+          kind: 'rich',
+          message:
+            'Copied rich formatted HTML — paste directly into Substack, Medium, or Google Docs.',
+        });
+      } else if (kind === 'teleprompter') {
+        const text = buildTeleprompterText(doc.content);
+        await navigator.clipboard.writeText(text);
+        const wordCount = text ? text.split(/\s+/).filter(Boolean).length : 0;
+        setExportNotice({
+          kind: 'teleprompter',
+          message: `Copied clean teleprompter script (${wordCount} spoken words, visual cues stripped).`,
+        });
+      } else {
+        const chapters = buildYoutubeChapters(doc.content, speakingWpm);
+        await navigator.clipboard.writeText(chapters);
+        const count = chapters.split('\n').filter(Boolean).length;
+        setExportNotice({
+          kind: 'chapters',
+          message: `Copied ${count} YouTube chapter timestamp${count === 1 ? '' : 's'} (${speakingWpm} WPM).`,
+        });
+      }
+      window.setTimeout(() => {
+        setExportNotice((curr) => (curr?.kind === kind ? null : curr));
+      }, 3600);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to copy to clipboard.');
+    }
+  };
+
+  const handlePublish = async () => {
+    setError(null);
+    setLastResult(null);
+    setPublishing(true);
+
+    try {
+      if (createSnapshot) {
+        await onCreatePrePublishSnapshot();
+      }
+
+      const record = await publishDocument({
+        provider: selectedProvider,
+        account: activeAccount,
+        doc,
+        title: title.trim() || extractDocTitle(doc),
+        tags: parsedTags,
+        status,
+        openPr: selectedProvider === 'github' ? openPr : undefined,
+        speakingWpm,
+        existingRemoteId: isUpdatingExisting ? existingRecord?.remoteId : undefined,
+      });
+
+      setLastResult(record);
+      onPublished(record);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  const handleCopyRemoteUrl = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 1800);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const primaryActionLabel = useMemo(() => {
+    if (publishing) return 'Publishing…';
+    if (selectedProvider === 'github') {
+      if (openPr) return 'Open Pull Request';
+      return isUpdatingExisting ? 'Update File on GitHub' : 'Commit to GitHub';
+    }
+    if (selectedProvider === 'google') {
+      return isUpdatingExisting ? 'Update Google Doc' : 'Push to Google Docs';
+    }
+    if (isUpdatingExisting) {
+      return status === 'published' ? 'Update Published Post' : 'Update Existing Draft';
+    }
+    return status === 'published' ? 'Publish Live' : 'Push Draft';
+  }, [publishing, selectedProvider, openPr, isUpdatingExisting, status]);
+
+  const activeProviderMeta =
+    providerOptions.find((p) => p.id === selectedProvider) || providerOptions[0];
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div
+        className="modal-panel"
+        style={{ maxWidth: 840 }}
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-label="Publish and Export Document"
+      >
+        {/* Header */}
+        <div className="modal-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <h2 className="modal-title">Publish &amp; Export</h2>
+            <span className="format-badge">{formatDocKindLabel(doc.kind)}</span>
+            <span
+              style={{
+                fontSize: 12,
+                color: 'var(--ink-muted)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {doc.path}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="icon-btn icon-only"
+            onClick={onClose}
+            aria-label="Close"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        {/* 2-Column Body */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: '248px 1fr',
+            minHeight: 460,
+            maxHeight: 'calc(86vh - 120px)',
+            overflow: 'hidden',
+          }}
+        >
+          {/* Left Column: Destinations + Smart Exports */}
+          <aside
+            style={{
+              borderRight: '1px solid var(--border-hairline)',
+              background: 'var(--bg-surface)',
+              padding: '14px 12px',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              gap: 16,
+              overflowY: 'auto',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div
+                className="panel-label"
+                style={{ padding: '0 6px 4px', display: 'flex', justifyContent: 'space-between' }}
+              >
+                <span>Destinations</span>
+                <button
+                  type="button"
+                  className="text-link-btn"
+                  style={{ fontSize: 11, textTransform: 'none', letterSpacing: 0 }}
+                  onClick={onOpenConnections}
+                >
+                  Manage
+                </button>
+              </div>
+
+              {providerOptions.map((opt) => {
+                const isSelected = selectedProvider === opt.id;
+                const conn = connections[opt.id];
+                const pub = docMeta.publications?.[opt.id];
+                return (
+                  <button
+                    key={opt.id}
+                    id={`btn-publish-dest-${opt.id}`}
+                    type="button"
+                    onClick={() => handleSelectProvider(opt.id)}
+                    style={{
+                      width: '100%',
+                      textAlign: 'left',
+                      padding: '9px 10px',
+                      borderRadius: 'var(--radius-sm)',
+                      border: `1px solid ${
+                        isSelected ? 'var(--accent)' : 'var(--border-hairline)'
+                      }`,
+                      background: isSelected ? 'var(--accent-soft)' : 'var(--bg-elevated)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 5,
+                      transition: 'border-color 140ms ease, background 140ms ease',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 6,
+                      }}
+                    >
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 7,
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          color: isSelected ? 'var(--accent)' : 'var(--ink-primary)',
+                        }}
+                      >
+                        {renderProviderIcon(opt.id, 14)}
+                        <span>{opt.label}</span>
+                      </span>
+                      <span
+                        title={conn?.connected ? 'Connected' : 'Not connected'}
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: 99,
+                          background: conn?.connected
+                            ? 'var(--diff-add-ink)'
+                            : 'var(--ink-faint)',
+                          flexShrink: 0,
+                        }}
+                      />
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 6,
+                      }}
+                    >
+                      <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                        {opt.subtitle}
+                      </span>
+                      {pub && (
+                        <span className="diff-badge" style={{ fontSize: 9.5, padding: '1px 5px' }}>
+                          {pub.status === 'published' ? 'Live' : 'Draft'}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Smart Exports Section */}
+            <div
+              style={{
+                borderTop: '1px solid var(--border-hairline)',
+                paddingTop: 12,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div className="panel-label" style={{ padding: '0 6px 2px' }}>
+                Smart Exports
+              </div>
+
+              <button
+                id="btn-export-rich-copy"
+                type="button"
+                className="secondary-btn"
+                style={{
+                  width: '100%',
+                  justifyContent: 'flex-start',
+                  height: 'auto',
+                  padding: '8px 10px',
+                  fontSize: 12,
+                }}
+                onClick={() => void handleSmartExport('rich')}
+              >
+                {exportNotice?.kind === 'rich' ? (
+                  <Check size={14} style={{ color: 'var(--diff-add-ink)', flexShrink: 0 }} />
+                ) : (
+                  <Sparkles size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                )}
+                <div style={{ textAlign: 'left', lineHeight: 1.3 }}>
+                  <div style={{ fontWeight: 500 }}>Substack / Medium Rich Copy</div>
+                  <div style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontWeight: 400 }}>
+                    Preserves headings, quotes &amp; lists
+                  </div>
+                </div>
+              </button>
+
+              {doc.kind === 'av' && (
+                <>
+                  <button
+                    id="btn-export-teleprompter"
+                    type="button"
+                    className="secondary-btn"
+                    style={{
+                      width: '100%',
+                      justifyContent: 'flex-start',
+                      height: 'auto',
+                      padding: '8px 10px',
+                      fontSize: 12,
+                    }}
+                    onClick={() => void handleSmartExport('teleprompter')}
+                  >
+                    {exportNotice?.kind === 'teleprompter' ? (
+                      <Check size={14} style={{ color: 'var(--diff-add-ink)', flexShrink: 0 }} />
+                    ) : (
+                      <Video size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                    )}
+                    <div style={{ textAlign: 'left', lineHeight: 1.3 }}>
+                      <div style={{ fontWeight: 500 }}>Teleprompter Copy</div>
+                      <div style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontWeight: 400 }}>
+                        Spoken lines only, cues stripped
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    id="btn-export-youtube-chapters"
+                    type="button"
+                    className="secondary-btn"
+                    style={{
+                      width: '100%',
+                      justifyContent: 'flex-start',
+                      height: 'auto',
+                      padding: '8px 10px',
+                      fontSize: 12,
+                    }}
+                    onClick={() => void handleSmartExport('chapters')}
+                  >
+                    {exportNotice?.kind === 'chapters' ? (
+                      <Check size={14} style={{ color: 'var(--diff-add-ink)', flexShrink: 0 }} />
+                    ) : (
+                      <ListVideo size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                    )}
+                    <div style={{ textAlign: 'left', lineHeight: 1.3 }}>
+                      <div style={{ fontWeight: 500 }}>YouTube Chapters</div>
+                      <div style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontWeight: 400 }}>
+                        Timestamped beats @ {speakingWpm} WPM
+                      </div>
+                    </div>
+                  </button>
+                </>
+              )}
+            </div>
+          </aside>
+
+          {/* Right Column: Configuration, Preview & Status */}
+          <div
+            style={{
+              padding: '18px 20px',
+              overflowY: 'auto',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+            }}
+          >
+            {/* Destination Summary Header */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                paddingBottom: 10,
+                borderBottom: '1px solid var(--border-hairline)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                <div
+                  style={{
+                    width: 30,
+                    height: 30,
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border-hairline)',
+                    color: 'var(--accent)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  {renderProviderIcon(selectedProvider, 15)}
+                </div>
+                <div>
+                  <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--ink-primary)' }}>
+                    {activeProviderMeta.label}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                    {activeAccount.connected
+                      ? `Connected${activeAccount.accountLabel ? ` · ${activeAccount.accountLabel}` : ''}`
+                      : 'Not connected yet'}
+                  </div>
+                </div>
+              </div>
+
+              {activeAccount.connected ? (
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    padding: '3px 9px',
+                    borderRadius: 999,
+                    fontSize: 11,
+                    fontWeight: 500,
+                    background: 'var(--diff-add-bg)',
+                    color: 'var(--diff-add-ink)',
+                  }}
+                >
+                  <CheckCircle2 size={12} />
+                  <span>Ready</span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  style={{ height: 28, fontSize: 12 }}
+                  onClick={onOpenConnections}
+                >
+                  <Settings size={13} />
+                  <span>Configure Connection</span>
+                </button>
+              )}
+            </div>
+
+            {exportNotice && (
+              <div
+                className="ai-notice"
+                style={{ display: 'flex', alignItems: 'center', gap: 8 }}
+              >
+                <CheckCircle2 size={15} style={{ color: 'var(--diff-add-ink)', flexShrink: 0 }} />
+                <span>{exportNotice.message}</span>
+              </div>
+            )}
+
+            {!activeAccount.connected && (
+              <div
+                className="ai-notice"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                }}
+              >
+                <span style={{ fontSize: 12 }}>
+                  Connect <strong>{activeProviderMeta.label}</strong> in Settings → Connections to
+                  push directly from Cadence.
+                </span>
+                <button
+                  type="button"
+                  className="primary-btn"
+                  style={{ height: 28, padding: '0 10px', fontSize: 11.5, flexShrink: 0 }}
+                  onClick={onOpenConnections}
+                >
+                  Open Connections
+                </button>
+              </div>
+            )}
+
+            {/* Existing Publication Banner */}
+            {existingRecord && (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--border-hairline)',
+                  background: 'var(--bg-surface)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    fontSize: 12,
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <span className="diff-badge">
+                      {existingRecord.status === 'published' ? 'Published' : 'Existing Draft'}
+                    </span>
+                    <span style={{ color: 'var(--ink-secondary)' }}>
+                      Last pushed {formatShortTimestamp(existingRecord.publishedAt)}
+                    </span>
+                  </span>
+                  <a
+                    href={existingRecord.remoteUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-link-btn"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      textDecoration: 'none',
+                    }}
+                  >
+                    <span>Open Remote</span>
+                    <ExternalLink size={11} />
+                  </a>
+                </div>
+                {selectedProvider !== 'github' && (
+                  <label
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      fontSize: 11.5,
+                      color: 'var(--ink-secondary)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={updateExisting}
+                      onChange={(e) => setUpdateExisting(e.target.checked)}
+                    />
+                    <span>Update existing remote document instead of creating a duplicate</span>
+                  </label>
+                )}
+              </div>
+            )}
+
+            {/* Title Input */}
+            <div className="field-group">
+              <label className="field-label" htmlFor="publish-title-input">
+                Document Title
+              </label>
+              <input
+                id="publish-title-input"
+                type="text"
+                className="studio-input"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Untitled Draft"
+              />
+            </div>
+
+            {/* Provider-Specific Controls */}
+            {(selectedProvider === 'ghost' || selectedProvider === 'wordpress') && (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.2fr', gap: 12 }}>
+                <div className="field-group">
+                  <label className="field-label">Publish Status</label>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                    <button
+                      type="button"
+                      className={`provider-pill ${status === 'draft' ? 'is-active' : ''}`}
+                      style={{ padding: '7px 8px', fontSize: 12 }}
+                      onClick={() => setStatus('draft')}
+                    >
+                      Draft
+                    </button>
+                    <button
+                      type="button"
+                      className={`provider-pill ${status === 'published' ? 'is-active' : ''}`}
+                      style={{ padding: '7px 8px', fontSize: 12 }}
+                      onClick={() => setStatus('published')}
+                    >
+                      Publish Live
+                    </button>
+                  </div>
+                </div>
+
+                <div className="field-group">
+                  <label className="field-label" htmlFor="publish-tags-input">
+                    Tags <span style={{ color: 'var(--ink-muted)', fontWeight: 400 }}>(comma-separated)</span>
+                  </label>
+                  <input
+                    id="publish-tags-input"
+                    type="text"
+                    className="studio-input"
+                    placeholder="essays, software, craft"
+                    value={tagsInput}
+                    onChange={(e) => setTagsInput(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
+
+            {selectedProvider === 'github' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div
+                  style={{
+                    padding: '9px 11px',
+                    borderRadius: 'var(--radius-sm)',
+                    border: '1px solid var(--border-hairline)',
+                    background: 'var(--bg-surface)',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 11.5,
+                    color: 'var(--ink-secondary)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 3,
+                  }}
+                >
+                  <div>
+                    <strong>Repo:</strong> {connections.github.repo || '(not set — configure in Connections)'}
+                  </div>
+                  <div>
+                    <strong>Target:</strong> {connections.github.branch || 'main'} → {computedGithubPath}
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.2fr', gap: 12 }}>
+                  <div className="field-group">
+                    <label className="field-label">Frontmatter Status</label>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                      <button
+                        type="button"
+                        className={`provider-pill ${status === 'draft' ? 'is-active' : ''}`}
+                        style={{ padding: '7px 8px', fontSize: 12 }}
+                        onClick={() => setStatus('draft')}
+                      >
+                        Draft
+                      </button>
+                      <button
+                        type="button"
+                        className={`provider-pill ${status === 'published' ? 'is-active' : ''}`}
+                        style={{ padding: '7px 8px', fontSize: 12 }}
+                        onClick={() => setStatus('published')}
+                      >
+                        Publish Live
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="field-group">
+                    <label className="field-label" htmlFor="publish-gh-tags-input">
+                      Frontmatter Tags
+                    </label>
+                    <input
+                      id="publish-gh-tags-input"
+                      type="text"
+                      className="studio-input"
+                      placeholder="essays, craft"
+                      value={tagsInput}
+                      onChange={(e) => setTagsInput(e.target.value)}
+                      disabled={doc.kind !== 'markdown'}
+                    />
+                  </div>
+                </div>
+
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 7,
+                    fontSize: 12.5,
+                    cursor: 'pointer',
+                    color: 'var(--ink-primary)',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={openPr}
+                    onChange={(e) => setOpenPr(e.target.checked)}
+                  />
+                  <span>Open a Pull Request on a new branch instead of committing directly</span>
+                </label>
+              </div>
+            )}
+
+            {selectedProvider === 'google' && (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--border-hairline)',
+                  background: 'var(--bg-surface)',
+                  fontSize: 12,
+                  color: 'var(--ink-secondary)',
+                  lineHeight: 1.5,
+                }}
+              >
+                <div>
+                  <strong>Drive Folder:</strong> {connections.google.driveFolder || 'Cadence Drafts'}
+                </div>
+                <div>
+                  <strong>Output Format:</strong>{' '}
+                  {doc.kind === 'fountain'
+                    ? 'Industry-standard inline-styled Courier screenplay Google Doc'
+                    : doc.kind === 'av'
+                      ? `2-column AV script table (Visual / Cue | Spoken Audio | Time @ ${speakingWpm} WPM)`
+                      : 'Clean semantic HTML converted natively to an editable Google Doc'}
+                </div>
+              </div>
+            )}
+
+            {/* Collapsible Output Payload Preview */}
+            <div
+              style={{
+                border: '1px solid var(--border-hairline)',
+                borderRadius: 'var(--radius-sm)',
+                overflow: 'hidden',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setShowPreview((v) => !v)}
+                style={{
+                  width: '100%',
+                  padding: '8px 12px',
+                  background: 'var(--bg-surface)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  fontSize: 12,
+                  fontWeight: 500,
+                  color: 'var(--ink-secondary)',
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  {showPreview ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  <span>Output Payload Preview</span>
+                </span>
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                  {selectedProvider === 'github'
+                    ? doc.kind === 'markdown'
+                      ? 'Markdown + YAML'
+                      : `Raw ${formatDocKindLabel(doc.kind)}`
+                    : 'Semantic HTML'}
+                </span>
+              </button>
+
+              {showPreview && (
+                <div
+                  style={{
+                    borderTop: '1px solid var(--border-hairline)',
+                    background: 'var(--bg-canvas)',
+                  }}
+                >
+                  {selectedProvider !== 'github' && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'flex-end',
+                        gap: 6,
+                        padding: '6px 10px',
+                        borderBottom: '1px solid var(--border-hairline)',
+                        background: 'var(--bg-surface)',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className={`filter-tab ${previewMode === 'rendered' ? 'is-active' : ''}`}
+                        style={{ flex: 'none', padding: '0 8px' }}
+                        onClick={() => setPreviewMode('rendered')}
+                      >
+                        Rendered
+                      </button>
+                      <button
+                        type="button"
+                        className={`filter-tab ${previewMode === 'source' ? 'is-active' : ''}`}
+                        style={{ flex: 'none', padding: '0 8px' }}
+                        onClick={() => setPreviewMode('source')}
+                      >
+                        HTML Source
+                      </button>
+                    </div>
+                  )}
+
+                  {selectedProvider === 'github' || previewMode === 'source' ? (
+                    <pre
+                      style={{
+                        margin: 0,
+                        padding: 12,
+                        maxHeight: 200,
+                        overflow: 'auto',
+                        fontFamily: 'var(--font-mono)',
+                        fontSize: 11.5,
+                        lineHeight: 1.55,
+                        color: 'var(--ink-secondary)',
+                        whiteSpace: 'pre-wrap',
+                        wordBreak: 'break-word',
+                      }}
+                    >
+                      {selectedProvider === 'github' ? previewGithubContent : previewHtml}
+                    </pre>
+                  ) : (
+                    <div
+                      style={{
+                        padding: 14,
+                        maxHeight: 220,
+                        overflow: 'auto',
+                        background: '#ffffff',
+                        color: '#1b1a17',
+                        fontSize: 13,
+                        lineHeight: 1.6,
+                      }}
+                      dangerouslySetInnerHTML={{ __html: previewHtml }}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Pre-Publish Local Snapshot Option */}
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 7,
+                fontSize: 12.5,
+                cursor: 'pointer',
+                color: 'var(--ink-primary)',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={createSnapshot}
+                onChange={(e) => setCreateSnapshot(e.target.checked)}
+              />
+              <span>Create local snapshot before publishing</span>
+            </label>
+
+            {/* Error Notice */}
+            {error && (
+              <div
+                className="ai-error"
+                style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}
+              >
+                <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+                <span>{error}</span>
+              </div>
+            )}
+
+            {/* Success Result Banner */}
+            {lastResult && (
+              <div
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'var(--diff-add-bg)',
+                  color: 'var(--diff-add-ink)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 600 }}>
+                  <CheckCircle2 size={15} />
+                  <span>
+                    {lastResult.status === 'published'
+                      ? 'Published successfully!'
+                      : 'Draft pushed successfully!'}
+                  </span>
+                </div>
+                <div
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 11.5,
+                    wordBreak: 'break-all',
+                    opacity: 0.92,
+                  }}
+                >
+                  {lastResult.remoteUrl}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <a
+                    href={lastResult.remoteUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="primary-btn"
+                    style={{ height: 28, padding: '0 10px', fontSize: 12, textDecoration: 'none' }}
+                  >
+                    <ExternalLink size={12} />
+                    <span>Open Remote Draft</span>
+                  </a>
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                    onClick={() => void handleCopyRemoteUrl(lastResult.remoteUrl)}
+                  >
+                    {copiedUrl ? <Check size={12} /> : <Copy size={12} />}
+                    <span>{copiedUrl ? 'Copied URL' : 'Copy URL'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="modal-footer" style={{ justifyContent: 'space-between' }}>
+          <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+            {activeAccount.connected
+              ? `Destination: ${activeProviderMeta.label}${
+                  activeAccount.accountLabel ? ` (${activeAccount.accountLabel})` : ''
+                }`
+              : 'Connect a provider or use Smart Exports on the left.'}
+          </span>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <button type="button" className="secondary-btn" onClick={onClose}>
+              Close
+            </button>
+            <button
+              id="btn-confirm-publish"
+              type="button"
+              className="primary-btn"
+              disabled={publishing || !activeAccount.connected}
+              onClick={() => void handlePublish()}
+            >
+              <Send size={13} />
+              <span>{primaryActionLabel}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

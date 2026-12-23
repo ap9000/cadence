@@ -1,0 +1,917 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  AIProviderSettings,
+  AppPreferences,
+  BackupConfig,
+  ConnectionsState,
+  DiffProposal,
+  DocKind,
+  EditorialActionId,
+  MarginNote,
+  PublicationRecord,
+  SidecarMetadata,
+  VoiceProfile,
+  WorkspaceDocument,
+} from './types';
+import {
+  createDocumentOnDisk,
+  createFolderOnDisk,
+  deleteDocumentOnDisk,
+  isTauriRuntime,
+  loadAISettings,
+  loadPreferences,
+  loadWorkspace,
+  pickLocalFolder,
+  saveAISettings,
+  saveDocumentContent,
+  savePreferences,
+  saveSidecarMeta,
+} from './services/storage';
+import { loadConnections, saveConnections } from './services/publishing';
+import {
+  createSnapshot,
+  loadBackupConfig,
+  runDriveBackup,
+  runGithubBackup,
+  saveBackupConfig,
+  startDiskWatcher,
+} from './services/backup';
+import { extractMarkdownOutline } from './services/markdown';
+import { parseFountain } from './services/fountain';
+import { formatDuration, parseAvScript } from './services/avScript';
+import { analyzeStyle, computeCadenceStats } from './services/styleEngine';
+import { runEditorialPass, runMarginCritique } from './services/aiClient';
+import { TopBar } from './components/TopBar';
+import { Sidebar } from './components/Sidebar';
+import { EditorCanvas } from './components/EditorCanvas';
+import { PreviewPane } from './components/PreviewPane';
+import { RightInspector } from './components/RightInspector';
+import { VoiceProfilesModal } from './components/VoiceProfilesModal';
+import { SettingsModal, type SettingsTabId } from './components/SettingsModal';
+import { QuickSwitcher } from './components/QuickSwitcher';
+import { PublishModal } from './components/PublishModal';
+import { DraftHistoryDrawer } from './components/DraftHistoryDrawer';
+
+const ACTION_LABELS: Record<EditorialActionId, string> = {
+  'match-voice': 'Match Voice',
+  tighten: 'Tighten',
+  'punch-dialogue': 'Punch Up Dialogue',
+  'spoken-flow': 'Spoken Flow',
+  critique: 'Margin Critique',
+  custom: 'Custom Edit',
+};
+
+function offsetToLine(text: string, offset: number): number {
+  let line = 1;
+  for (let i = 0; i < offset && i < text.length; i++) {
+    if (text[i] === '\n') line++;
+  }
+  return line;
+}
+
+export default function App() {
+  const [rootPath, setRootPath] = useState('');
+  const [runtimeMode, setRuntimeMode] = useState<'tauri' | 'browser'>('browser');
+  const [folders, setFolders] = useState<string[]>([]);
+  const [documents, setDocuments] = useState<WorkspaceDocument[]>([]);
+  const [meta, setMeta] = useState<SidecarMetadata>({ version: 1, docs: {}, voices: [] });
+  const [activePath, setActivePath] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [isSaved, setIsSaved] = useState(true);
+
+  const [prefs, setPrefs] = useState<AppPreferences>(() => loadPreferences());
+  const [aiSettings, setAiSettings] = useState<AIProviderSettings>(() => loadAISettings());
+  const [connections, setConnections] = useState<ConnectionsState>(() => loadConnections());
+  const [backupConfig, setBackupConfig] = useState<BackupConfig>(() => loadBackupConfig());
+
+  // Layout toggles
+  const [showSidebar, setShowSidebar] = useState(true);
+  const [showPreview, setShowPreview] = useState(false);
+  const [showInspector, setShowInspector] = useState(true);
+  const [showSettings, setShowSettings] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('general');
+  const [showVoiceModal, setShowVoiceModal] = useState(false);
+  const [showQuickSwitcher, setShowQuickSwitcher] = useState(false);
+  const [showPublishModal, setShowPublishModal] = useState(false);
+  const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
+
+  // External file-change notice (for iCloud Drive / Dropbox / Drive Desktop sync)
+  const [externalNotice, setExternalNotice] = useState<string | null>(null);
+
+  // Typing flow auto-fade state
+  const [isTyping, setIsTyping] = useState(false);
+  const typingTimerRef = useRef<number | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const lastLocalSaveRef = useRef<number>(0);
+
+  // Selection & Editorial state
+  const [selection, setSelection] = useState({ start: 0, end: 0, text: '' });
+  const [pendingDiff, setPendingDiff] = useState<DiffProposal | null>(null);
+  const [marginNotes, setMarginNotes] = useState<MarginNote[]>([]);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [jumpRequest, setJumpRequest] = useState<{ line: number; seq: number } | null>(null);
+
+  // Sync theme to <html>
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', prefs.theme);
+  }, [prefs.theme]);
+
+  // Initial local workspace load
+  const hydrateWorkspace = useCallback(async (explicitRoot?: string) => {
+    setLoading(true);
+    try {
+      const ws = await loadWorkspace(explicitRoot);
+      setRootPath(ws.rootPath);
+      setRuntimeMode(ws.mode);
+      setFolders(ws.folders);
+      setDocuments(ws.documents);
+      setMeta(ws.meta);
+      setActivePath((prev) =>
+        ws.documents.some((d) => d.path === prev) ? prev : ws.documents[0]?.path || ''
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    hydrateWorkspace();
+  }, [hydrateWorkspace]);
+
+  // Watch local disk folder for external sync edits (iCloud / Dropbox / Drive)
+  useEffect(() => {
+    if (!rootPath || runtimeMode !== 'tauri') return;
+    let active = true;
+    let cleanup: (() => void) | null = null;
+    startDiskWatcher(rootPath, (relPath) => {
+      if (!active) return;
+      // Ignore our own saves within the last 1.5s
+      if (Date.now() - lastLocalSaveRef.current < 1500) return;
+      setExternalNotice(`External update detected in "${relPath}".`);
+    })
+      .then((unlisten) => {
+        if (active) cleanup = unlisten;
+        else unlisten();
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      cleanup?.();
+    };
+  }, [rootPath, runtimeMode]);
+
+  // Periodic background cloud backup in Tauri desktop mode
+  useEffect(() => {
+    if (!rootPath || !isTauriRuntime()) return;
+    if (!backupConfig.githubAutoBackup && !backupConfig.driveAutoBackup) return;
+    const ms = Math.max(5, backupConfig.intervalMinutes || 10) * 60 * 1000;
+    const timer = window.setInterval(async () => {
+      if (backupConfig.githubAutoBackup && connections.github.connected) {
+        const res = await runGithubBackup(rootPath, backupConfig.githubBackupRepo);
+        if (res.ok) {
+          setBackupConfig((prev) => {
+            const next = { ...prev, lastGithubBackupAt: res.timestamp };
+            saveBackupConfig(next);
+            return next;
+          });
+        }
+      }
+      if (backupConfig.driveAutoBackup && connections.google.connected) {
+        const res = await runDriveBackup(rootPath, backupConfig.driveBackupFolder);
+        if (res.ok) {
+          setBackupConfig((prev) => {
+            const next = { ...prev, lastDriveBackupAt: res.timestamp };
+            saveBackupConfig(next);
+            return next;
+          });
+        }
+      }
+    }, ms);
+    return () => window.clearInterval(timer);
+  }, [rootPath, backupConfig, connections]);
+
+  const activeDoc = useMemo(
+    () => documents.find((d) => d.path === activePath) || documents[0],
+    [documents, activePath]
+  );
+
+  // Clear stale diff / notes when switching documents
+  const handleSelectDoc = useCallback((path: string) => {
+    setActivePath(path);
+    setPendingDiff(null);
+    setMarginNotes([]);
+    setAiError(null);
+  }, []);
+
+  const updatePrefs = useCallback((patch: Partial<AppPreferences>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      savePreferences(next);
+      return next;
+    });
+  }, []);
+
+  const handleUpdateConnections = useCallback((next: ConnectionsState) => {
+    setConnections(next);
+    saveConnections(next);
+  }, []);
+
+  const handleUpdateBackupConfig = useCallback((next: BackupConfig) => {
+    setBackupConfig(next);
+    saveBackupConfig(next);
+  }, []);
+
+  const persistMeta = useCallback(
+    (updater: (prev: SidecarMetadata) => SidecarMetadata) => {
+      setMeta((prev) => {
+        const next = updater(prev);
+        saveSidecarMeta(rootPath, next).catch(() => {});
+        return next;
+      });
+    },
+    [rootPath]
+  );
+
+  // Handle text edits with smooth debounced local persistence
+  const handleContentChange = useCallback(
+    (nextContent: string) => {
+      if (!activeDoc) return;
+      const targetPath = activeDoc.path;
+      setIsSaved(false);
+      setDocuments((prev) => {
+        const updated = prev.map((d) =>
+          d.path === targetPath
+            ? { ...d, content: nextContent, updatedAt: new Date().toISOString() }
+            : d
+        );
+        if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = window.setTimeout(() => {
+          lastLocalSaveRef.current = Date.now();
+          saveDocumentContent(rootPath, targetPath, nextContent, updated)
+            .then(() => setIsSaved(true))
+            .catch(() => {});
+        }, 320);
+        return updated;
+      });
+    },
+    [activeDoc, rootPath]
+  );
+
+  const handleTypingActivity = useCallback(() => {
+    if (!prefs.autoFadeChrome) return;
+    setIsTyping(true);
+    if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
+    typingTimerRef.current = window.setTimeout(() => setIsTyping(false), 2600);
+  }, [prefs.autoFadeChrome]);
+
+  // Derived Outline, Style Issues, Cadence Telemetry
+  const outline = useMemo(() => {
+    if (!activeDoc) return [];
+    if (activeDoc.kind === 'fountain') return parseFountain(activeDoc.content).scenes;
+    if (activeDoc.kind === 'av') return parseAvScript(activeDoc.content, prefs.speakingWpm).beats;
+    return extractMarkdownOutline(activeDoc.content);
+  }, [activeDoc, prefs.speakingWpm]);
+
+  const styleIssues = useMemo(
+    () => (activeDoc ? analyzeStyle(activeDoc.content, activeDoc.kind) : []),
+    [activeDoc]
+  );
+
+  const stats = useMemo(
+    () =>
+      activeDoc
+        ? computeCadenceStats(activeDoc.content, activeDoc.kind, prefs.speakingWpm)
+        : {
+            words: 0,
+            spokenWords: 0,
+            characters: 0,
+            sentences: 0,
+            paragraphs: 0,
+            avgSentenceLength: 0,
+            readingMinutes: 0,
+            spokenDurationSec: 0,
+            scriptPages: 0,
+            sceneCount: 0,
+            sentenceLengthVariance: 'balanced' as const,
+          },
+    [activeDoc, prefs.speakingWpm]
+  );
+
+  const activeDocMeta = activeDoc ? meta.docs[activeDoc.path] || {} : {};
+  const activeVoice = useMemo(
+    () => meta.voices.find((v) => v.id === activeDocMeta.voiceProfileId) || meta.voices[0],
+    [meta.voices, activeDocMeta.voiceProfileId]
+  );
+
+  const pinnedContextDocs = useMemo(
+    () =>
+      documents.filter(
+        (d) => d.path !== activeDoc?.path && Boolean(meta.docs[d.path]?.pinnedContext)
+      ),
+    [documents, activeDoc, meta.docs]
+  );
+
+  // Document CRUD
+  const handleCreateDoc = async (kind: DocKind, preferredFolder?: string) => {
+    const ext = kind === 'fountain' ? '.fountain' : kind === 'av' ? '.av.md' : '.md';
+    const baseName =
+      kind === 'fountain' ? 'Untitled Script' : kind === 'av' ? 'Untitled Video' : 'Untitled Draft';
+    const folder = preferredFolder || (kind === 'markdown' ? 'Essays' : 'Scripts');
+
+    let suffix = 1;
+    let candidate = `${folder}/${baseName}${ext}`;
+    while (documents.some((d) => d.path === candidate)) {
+      suffix++;
+      candidate = `${folder}/${baseName} ${suffix}${ext}`;
+    }
+
+    const starterContent =
+      kind === 'fountain'
+        ? `Title: ${baseName.toUpperCase()}\nAuthor: \n\nFADE IN:\n\nINT. LOCATION - DAY\n\n`
+        : kind === 'av'
+          ? `# ${baseName}\n\n## 01 — Hook\n\n[VISUAL: Opening frame]\n\n`
+          : `# ${baseName}\n\n`;
+
+    const { doc, folders: nextFolders } = await createDocumentOnDisk(
+      rootPath,
+      candidate,
+      starterContent,
+      documents,
+      folders
+    );
+    setFolders(nextFolders);
+    setDocuments((prev) => [...prev, doc]);
+    handleSelectDoc(doc.path);
+  };
+
+  const handleOpenSnapshotAsCopy = async (snapshotContent: string, label: string) => {
+    if (!activeDoc) return;
+    const ext =
+      activeDoc.kind === 'fountain' ? '.fountain' : activeDoc.kind === 'av' ? '.av.md' : '.md';
+    const cleanBase = activeDoc.name.replace(/\.(av\.md|fountain|md|txt)$/i, '');
+    const folderPrefix = activeDoc.folder ? `${activeDoc.folder}/` : '';
+
+    let suffix = 1;
+    let candidate = `${folderPrefix}${cleanBase} (Copy)${ext}`;
+    while (documents.some((d) => d.path === candidate)) {
+      suffix++;
+      candidate = `${folderPrefix}${cleanBase} (Copy ${suffix})${ext}`;
+    }
+
+    const { doc, folders: nextFolders } = await createDocumentOnDisk(
+      rootPath,
+      candidate,
+      snapshotContent,
+      documents,
+      folders
+    );
+    setFolders(nextFolders);
+    setDocuments((prev) => [...prev, doc]);
+    handleSelectDoc(doc.path);
+    setShowHistoryDrawer(false);
+    void label;
+  };
+
+  const handleRestoreSnapshot = async (snapshotContent: string, label: string) => {
+    if (!activeDoc) return;
+    if (backupConfig.localAutoSnapshot) {
+      await createSnapshot(
+        rootPath,
+        activeDoc.path,
+        `Pre-Restore Safety Snapshot (before "${label}")`,
+        activeDoc.content
+      ).catch(() => {});
+    }
+    handleContentChange(snapshotContent);
+    setShowHistoryDrawer(false);
+  };
+
+  const handleCreateFolder = async (name: string) => {
+    const nextFolders = await createFolderOnDisk(rootPath, name, folders);
+    setFolders(nextFolders);
+  };
+
+  const handleDeleteDoc = async (path: string) => {
+    const remaining = await deleteDocumentOnDisk(rootPath, path, documents);
+    setDocuments(remaining);
+    if (activePath === path) {
+      handleSelectDoc(remaining[0]?.path || '');
+    }
+  };
+
+  const handleOpenFolderDialog = async () => {
+    const picked = await pickLocalFolder();
+    if (picked) {
+      await hydrateWorkspace(picked);
+    }
+  };
+
+  // AI Editorial Passes & Margin Critique
+  const handleRunEditorial = useCallback(
+    async (action: EditorialActionId, customPrompt?: string) => {
+      if (!activeDoc || aiBusy) return;
+      setAiError(null);
+      setAiBusy(true);
+      setShowInspector(true);
+
+      const hasSel = selection.text.trim().length > 0;
+      const startOffset = hasSel ? selection.start : 0;
+      const endOffset = hasSel ? selection.end : activeDoc.content.length;
+      const targetText = hasSel ? selection.text : activeDoc.content;
+
+      try {
+        if (action === 'critique') {
+          const notes = await runMarginCritique({
+            settings: aiSettings,
+            docKind: activeDoc.kind,
+            passage: targetText,
+            voice: activeVoice,
+            contextDocs: pinnedContextDocs,
+          });
+          setMarginNotes(notes);
+          setPendingDiff(null);
+        } else {
+          const res = await runEditorialPass({
+            settings: aiSettings,
+            action,
+            docKind: activeDoc.kind,
+            passage: targetText,
+            surroundingExcerpt: activeDoc.content,
+            voice: activeVoice,
+            contextDocs: pinnedContextDocs,
+            customInstruction: customPrompt,
+          });
+          setPendingDiff({
+            id: `diff-${Date.now()}`,
+            action,
+            label: ACTION_LABELS[action],
+            originalText: targetText,
+            proposedText: res.proposedText,
+            startOffset,
+            endOffset,
+            rationale: res.rationale,
+            provider: res.provider,
+            model: res.model,
+          });
+        }
+      } catch (err) {
+        setAiError(err instanceof Error ? err.message : 'AI request failed.');
+      } finally {
+        setAiBusy(false);
+      }
+    },
+    [activeDoc, aiBusy, selection, aiSettings, activeVoice, pinnedContextDocs]
+  );
+
+  const handleAcceptDiff = () => {
+    if (!activeDoc || !pendingDiff) return;
+
+    // Auto-snapshot before accepting an AI edit so any revision is 100% reversible
+    if (backupConfig.localAutoSnapshot) {
+      createSnapshot(
+        rootPath,
+        activeDoc.path,
+        `Pre-AI Edit (${pendingDiff.label})`,
+        activeDoc.content
+      )
+        .then((snap) => {
+          handleUpdateBackupConfig({
+            ...backupConfig,
+            lastLocalSnapshotAt: snap.createdAt,
+          });
+        })
+        .catch(() => {});
+    }
+
+    const before = activeDoc.content.slice(0, pendingDiff.startOffset);
+    const after = activeDoc.content.slice(pendingDiff.endOffset);
+    const nextContent = `${before}${pendingDiff.proposedText}${after}`;
+
+    const startLine = offsetToLine(nextContent, pendingDiff.startOffset);
+    const endLine = offsetToLine(
+      nextContent,
+      pendingDiff.startOffset + pendingDiff.proposedText.length
+    );
+
+    handleContentChange(nextContent);
+    persistMeta((prev) => {
+      const existing = prev.docs[activeDoc.path] || {};
+      const nextSpans = [
+        ...(existing.authorship || []),
+        {
+          startLine,
+          endLine,
+          source: 'ai-assisted' as const,
+          provider: pendingDiff.provider,
+          timestamp: new Date().toISOString(),
+        },
+      ];
+      return {
+        ...prev,
+        docs: {
+          ...prev.docs,
+          [activeDoc.path]: { ...existing, authorship: nextSpans },
+        },
+      };
+    });
+    setPendingDiff(null);
+  };
+
+  const handlePublished = (record: PublicationRecord) => {
+    if (!activeDoc) return;
+    persistMeta((prev) => {
+      const existing = prev.docs[activeDoc.path] || {};
+      return {
+        ...prev,
+        docs: {
+          ...prev.docs,
+          [activeDoc.path]: {
+            ...existing,
+            publications: {
+              ...(existing.publications || {}),
+              [record.provider]: record,
+            },
+          },
+        },
+      };
+    });
+  };
+
+  const openSettingsAt = (tab: SettingsTabId) => {
+    setSettingsTab(tab);
+    setShowSettings(true);
+  };
+
+  // Global keyboard shortcuts (iA Writer muscle memory + Publish / History)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (key === 'k') {
+        e.preventDefault();
+        setShowQuickSwitcher((v) => !v);
+      } else if (e.key === '\\') {
+        e.preventDefault();
+        setShowSidebar((v) => !v);
+      } else if (key === 'p' && e.shiftKey) {
+        e.preventDefault();
+        setShowPublishModal((v) => !v);
+      } else if (key === 'h' && e.shiftKey) {
+        e.preventDefault();
+        setShowHistoryDrawer((v) => !v);
+      } else if (key === 'p') {
+        e.preventDefault();
+        setShowPreview((v) => !v);
+      } else if (e.key === ',') {
+        e.preventDefault();
+        setSettingsTab('general');
+        setShowSettings((v) => !v);
+      } else if (key === 'j') {
+        e.preventDefault();
+        handleRunEditorial('match-voice');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleRunEditorial]);
+
+  const aiLineCount = useMemo(() => {
+    const spans = activeDocMeta.authorship || [];
+    const lines = new Set<number>();
+    spans.forEach((s) => {
+      for (let l = s.startLine; l <= s.endLine; l++) lines.add(l);
+    });
+    return lines.size;
+  }, [activeDocMeta.authorship]);
+
+  const connectedCount = useMemo(
+    () => Object.values(connections).filter((c) => c.connected).length,
+    [connections]
+  );
+
+  if (loading || !activeDoc) {
+    return (
+      <div
+        className="studio-shell"
+        style={{ alignItems: 'center', justifyContent: 'center', color: 'var(--ink-muted)' }}
+      >
+        Opening local workspace…
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`studio-shell ${isTyping ? 'is-typing' : ''}`}
+      onMouseMove={() => {
+        if (isTyping) setIsTyping(false);
+      }}
+    >
+      <TopBar
+        docName={activeDoc.name}
+        docKind={activeDoc.kind}
+        isSaved={isSaved}
+        prefs={prefs}
+        showSidebar={showSidebar}
+        showPreview={showPreview}
+        showInspector={showInspector}
+        onToggleSidebar={() => setShowSidebar((v) => !v)}
+        onTogglePreview={() => setShowPreview((v) => !v)}
+        onToggleInspector={() => setShowInspector((v) => !v)}
+        onUpdatePrefs={updatePrefs}
+        onOpenHistory={() => setShowHistoryDrawer(true)}
+        onOpenPublish={() => setShowPublishModal(true)}
+        onOpenSettings={() => openSettingsAt('general')}
+      />
+
+      {externalNotice && (
+        <div
+          className="ai-notice"
+          style={{
+            borderRadius: 0,
+            borderLeft: 'none',
+            borderRight: 'none',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '7px 16px',
+          }}
+        >
+          <span>{externalNotice} Reload workspace to pull external disk changes.</span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              className="primary-btn"
+              style={{ height: 26, fontSize: 11.5 }}
+              onClick={() => {
+                setExternalNotice(null);
+                hydrateWorkspace(rootPath);
+              }}
+            >
+              Reload Folder
+            </button>
+            <button
+              className="secondary-btn"
+              style={{ height: 26, fontSize: 11.5 }}
+              onClick={() => setExternalNotice(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="workspace-body">
+        {showSidebar && (
+          <Sidebar
+            rootPath={rootPath}
+            runtimeMode={runtimeMode}
+            folders={folders}
+            documents={documents}
+            activePath={activeDoc.path}
+            meta={meta}
+            onSelectDoc={handleSelectDoc}
+            onCreateDoc={handleCreateDoc}
+            onCreateFolder={handleCreateFolder}
+            onDeleteDoc={handleDeleteDoc}
+            onToggleFavorite={(path) =>
+              persistMeta((prev) => ({
+                ...prev,
+                docs: {
+                  ...prev.docs,
+                  [path]: { ...prev.docs[path], favorite: !prev.docs[path]?.favorite },
+                },
+              }))
+            }
+            onToggleContextPin={(path) =>
+              persistMeta((prev) => ({
+                ...prev,
+                docs: {
+                  ...prev.docs,
+                  [path]: {
+                    ...prev.docs[path],
+                    pinnedContext: !prev.docs[path]?.pinnedContext,
+                  },
+                },
+              }))
+            }
+            onOpenFolderDialog={handleOpenFolderDialog}
+            onOpenQuickSwitcher={() => setShowQuickSwitcher(true)}
+          />
+        )}
+
+        <div className="stage-container">
+          <EditorCanvas
+            content={activeDoc.content}
+            docKind={activeDoc.kind}
+            prefs={prefs}
+            styleIssues={styleIssues}
+            authorshipSpans={activeDocMeta.authorship || []}
+            pendingDiff={pendingDiff}
+            aiBusy={aiBusy}
+            jumpToLineRequest={jumpRequest}
+            onChange={handleContentChange}
+            onSelectionChange={setSelection}
+            onTypingActivity={handleTypingActivity}
+            onTriggerEditorial={handleRunEditorial}
+            onAcceptDiff={handleAcceptDiff}
+            onRejectDiff={() => setPendingDiff(null)}
+          />
+
+          {showPreview && (
+            <PreviewPane
+              docKind={activeDoc.kind}
+              content={activeDoc.content}
+              speakingWpm={prefs.speakingWpm}
+              onOpenPublish={() => setShowPublishModal(true)}
+            />
+          )}
+        </div>
+
+        {showInspector && (
+          <RightInspector
+            docKind={activeDoc.kind}
+            outline={outline}
+            stats={stats}
+            styleIssues={styleIssues}
+            voices={meta.voices}
+            activeVoiceId={activeVoice?.id}
+            pinnedContextDocs={pinnedContextDocs}
+            aiSettings={aiSettings}
+            hasSelection={selection.text.trim().length > 0}
+            aiBusy={aiBusy}
+            aiError={aiError}
+            marginNotes={marginNotes}
+            onSelectVoice={(voiceProfileId) =>
+              persistMeta((prev) => ({
+                ...prev,
+                docs: {
+                  ...prev.docs,
+                  [activeDoc.path]: { ...prev.docs[activeDoc.path], voiceProfileId },
+                },
+              }))
+            }
+            onOpenVoiceStudio={() => setShowVoiceModal(true)}
+            onOpenSettings={() => openSettingsAt('general')}
+            onRunEditorial={handleRunEditorial}
+            onJumpToLine={(line) => setJumpRequest({ line, seq: Date.now() })}
+            onUnpinContext={(path) =>
+              persistMeta((prev) => ({
+                ...prev,
+                docs: {
+                  ...prev.docs,
+                  [path]: { ...prev.docs[path], pinnedContext: false },
+                },
+              }))
+            }
+          />
+        )}
+      </div>
+
+      <footer className="statusbar chrome-fade">
+        <div className="statusbar-group">
+          <span>{stats.words} words</span>
+          {activeDoc.kind === 'fountain' && (
+            <span>
+              ~{stats.scriptPages}p · {stats.sceneCount} scenes
+            </span>
+          )}
+          {activeDoc.kind === 'av' && (
+            <span>
+              {stats.spokenWords} spoken · ~{formatDuration(stats.spokenDurationSec)} @{' '}
+              {prefs.speakingWpm} WPM
+            </span>
+          )}
+          {activeDoc.kind === 'markdown' && <span>{stats.readingMinutes} min read</span>}
+          <span>Rhythm: {stats.sentenceLengthVariance}</span>
+        </div>
+
+        <div className="statusbar-group">
+          <button
+            id="btn-status-history"
+            onClick={() => setShowHistoryDrawer(true)}
+            style={{ color: 'inherit', fontSize: 'inherit', padding: 0 }}
+            title="Open Draft History & Cloud Backups"
+          >
+            {backupConfig.githubAutoBackup || backupConfig.driveAutoBackup
+              ? 'Cloud Backup: On'
+              : 'Snapshots: Local'}
+          </button>
+          <button
+            id="btn-status-connections"
+            onClick={() => openSettingsAt('connections')}
+            style={{ color: 'inherit', fontSize: 'inherit', padding: 0 }}
+            title="Manage Publishing & Backup Connections"
+          >
+            {connectedCount > 0 ? `${connectedCount} connected` : 'Connect accounts'}
+          </button>
+          {activeVoice && <span>Voice: {activeVoice.name}</span>}
+          <span className="authorship-indicator">
+            {aiLineCount > 0 ? (
+              <>
+                <span className="authorship-swatch" />
+                <span>{aiLineCount} AI-assisted lines</span>
+              </>
+            ) : (
+              <span>100% Human draft</span>
+            )}
+          </span>
+        </div>
+      </footer>
+
+      {showVoiceModal && (
+        <VoiceProfilesModal
+          voices={meta.voices}
+          activeDoc={activeDoc}
+          aiSettings={aiSettings}
+          onSaveVoices={(voices: VoiceProfile[], selectVoiceId?: string) => {
+            persistMeta((prev) => ({
+              ...prev,
+              voices,
+              docs: selectVoiceId
+                ? {
+                    ...prev.docs,
+                    [activeDoc.path]: {
+                      ...prev.docs[activeDoc.path],
+                      voiceProfileId: selectVoiceId,
+                    },
+                  }
+                : prev.docs,
+            }));
+          }}
+          onClose={() => setShowVoiceModal(false)}
+        />
+      )}
+
+      {showPublishModal && (
+        <PublishModal
+          doc={activeDoc}
+          docMeta={activeDocMeta}
+          connections={connections}
+          speakingWpm={prefs.speakingWpm}
+          onPublished={handlePublished}
+          onCreatePrePublishSnapshot={async () => {
+            const snap = await createSnapshot(
+              rootPath,
+              activeDoc.path,
+              'Pre-Publish Snapshot',
+              activeDoc.content
+            );
+            handleUpdateBackupConfig({
+              ...backupConfig,
+              lastLocalSnapshotAt: snap.createdAt,
+            });
+          }}
+          onOpenConnections={() => {
+            setShowPublishModal(false);
+            openSettingsAt('connections');
+          }}
+          onClose={() => setShowPublishModal(false)}
+        />
+      )}
+
+      {showHistoryDrawer && (
+        <DraftHistoryDrawer
+          rootPath={rootPath}
+          doc={activeDoc}
+          backupConfig={backupConfig}
+          connections={connections}
+          onRestoreContent={handleRestoreSnapshot}
+          onOpenAsCopy={handleOpenSnapshotAsCopy}
+          onUpdateBackupConfig={handleUpdateBackupConfig}
+          onClose={() => setShowHistoryDrawer(false)}
+        />
+      )}
+
+      {showSettings && (
+        <SettingsModal
+          rootPath={rootPath}
+          initialTab={settingsTab}
+          aiSettings={aiSettings}
+          prefs={prefs}
+          connections={connections}
+          backupConfig={backupConfig}
+          onSaveAI={(next) => {
+            setAiSettings(next);
+            saveAISettings(next);
+          }}
+          onUpdatePrefs={updatePrefs}
+          onUpdateConnections={handleUpdateConnections}
+          onUpdateBackupConfig={handleUpdateBackupConfig}
+          onClose={() => setShowSettings(false)}
+        />
+      )}
+
+      {showQuickSwitcher && (
+        <QuickSwitcher
+          documents={documents}
+          activePath={activeDoc.path}
+          onSelect={handleSelectDoc}
+          onClose={() => setShowQuickSwitcher(false)}
+        />
+      )}
+    </div>
+  );
+}
