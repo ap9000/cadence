@@ -24,6 +24,7 @@ import {
   Scissors,
   Sparkles,
   Strikethrough,
+  Underline,
   Volume2,
   X,
 } from 'lucide-react';
@@ -45,10 +46,15 @@ import {
   type FormatActionId,
   type FormatEditResult,
 } from '../services/formatEngine';
+import { detectActiveFormats, type ActiveFormats } from '../services/inlineMarkdown';
 import {
   cadenceConfigField,
+  clearTextAnim,
   livePreviewPlugin,
   setCadenceConfig,
+  textAnimField,
+  triggerTextAnim,
+  type TextAnimKind,
 } from '../services/livePreviewPlugin';
 
 interface SelectionRange {
@@ -61,6 +67,31 @@ interface FloatingPillPos {
   top: number;
   left: number;
   below: boolean;
+}
+
+const DEFAULT_ACTIVE_FORMATS: ActiveFormats = {
+  bold: false,
+  italic: false,
+  underline: false,
+  strike: false,
+  code: false,
+  headingLevel: 0,
+  quote: false,
+};
+
+function actionToAnimSpec(action?: FormatActionId): { kind: TextAnimKind; lineMode?: boolean } | null {
+  if (!action) return null;
+  if (action === 'bold') return { kind: 'bold' };
+  if (action === 'italic') return { kind: 'italic' };
+  if (action === 'underline') return { kind: 'underline' };
+  if (action === 'strike') return { kind: 'strike' };
+  if (action === 'code') return { kind: 'code' };
+  if (action === 'link') return { kind: 'link' };
+  if (action === 'quote') return { kind: 'quote', lineMode: true };
+  if (action === 'h1' || action === 'h2' || action === 'h3') {
+    return { kind: 'heading', lineMode: true };
+  }
+  return null;
 }
 
 interface EditorCanvasProps {
@@ -115,8 +146,13 @@ export function EditorCanvas({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const animSeqRef = useRef(1);
+  const toastTimerRef = useRef<number | null>(null);
+
   const [selection, setSelection] = useState<SelectionRange>({ start: 0, end: 0, text: '' });
+  const [activeFormats, setActiveFormats] = useState<ActiveFormats>(DEFAULT_ACTIVE_FORMATS);
   const [pillPos, setPillPos] = useState<FloatingPillPos | null>(null);
+  const [whisperToast, setWhisperToast] = useState<{ id: number; label: string } | null>(null);
 
   // Latest-callback & config refs so CodeMirror extensions stay fresh without recreating EditorView
   const docKindRef = useRef(docKind);
@@ -136,6 +172,28 @@ export function EditorCanvas({
     onSelectionChangeRef.current = onSelectionChange;
     onTypingActivityRef.current = onTypingActivity;
   }, [docKind, prefs, styleIssues, authorshipSpans, onChange, onSelectionChange, onTypingActivity]);
+
+  const showWhisperToast = useCallback((label: string) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    setWhisperToast({ id: Date.now(), label });
+    toastTimerRef.current = window.setTimeout(() => setWhisperToast(null), 950);
+  }, []);
+
+  const flashTextAnim = useCallback(
+    (view: EditorView, kind: TextAnimKind, from: number, to: number, lineMode = false) => {
+      const id = animSeqRef.current++;
+      view.dispatch({
+        effects: triggerTextAnim.of({ id, kind, from, to, lineMode }),
+      });
+      const durationMs = kind === 'paste' || kind === 'quote' ? 500 : 390;
+      window.setTimeout(() => {
+        if (viewRef.current === view) {
+          view.dispatch({ effects: clearTextAnim.of(id) });
+        }
+      }, durationMs);
+    },
+    []
+  );
 
   const syncTypewriterScroll = useCallback((view: EditorView) => {
     if (!prefsRef.current.typewriterScroll || !scrollRef.current) return;
@@ -180,12 +238,12 @@ export function EditorCanvas({
           ? (startCoords.left + endCoords.right) / 2
           : (scrollerRect.left + scrollerRect.right) / 2;
         const relX = centerX - scrollerRect.left;
-        const clampedX = Math.max(160, Math.min(scrollerRect.width - 160, relX));
+        const clampedX = Math.max(180, Math.min(scrollerRect.width - 180, relX));
         const spaceAbove = topEdge - scrollerRect.top;
-        const below = spaceAbove < 56;
+        const below = spaceAbove < 52;
         const relTop = below
-          ? bottomEdge - scrollerRect.top + scroller.scrollTop + 10
-          : topEdge - scrollerRect.top + scroller.scrollTop - 46;
+          ? bottomEdge - scrollerRect.top + scroller.scrollTop + 8
+          : topEdge - scrollerRect.top + scroller.scrollTop - 40;
         return { top: Math.max(8, relTop), left: clampedX, below };
       },
       write(measured) {
@@ -195,25 +253,51 @@ export function EditorCanvas({
   }, []);
 
   const dispatchFormatEdit = useCallback(
-    (view: EditorView, result: FormatEditResult) => {
+    (view: EditorView, result: FormatEditResult, action?: FormatActionId) => {
       const current = view.state.doc.toString();
+      const animSpec = actionToAnimSpec(action);
+      const animId = animSpec ? animSeqRef.current++ : null;
+      const animEffects =
+        animSpec && animId !== null
+          ? [
+              triggerTextAnim.of({
+                id: animId,
+                kind: animSpec.kind,
+                from: Math.min(result.selStart, result.selEnd),
+                to: Math.max(result.selStart, result.selEnd),
+                lineMode: animSpec.lineMode,
+              }),
+            ]
+          : undefined;
+
       if (result.value === current) {
         view.dispatch({
           selection: { anchor: result.selStart, head: result.selEnd },
+          effects: animEffects,
           scrollIntoView: true,
         });
         view.focus();
-        return;
+      } else {
+        const diff = computeMinimalDiff(current, result.value);
+        view.dispatch({
+          changes: { from: diff.start, to: diff.end, insert: diff.insert },
+          selection: { anchor: result.selStart, head: result.selEnd },
+          effects: animEffects,
+          scrollIntoView: true,
+          userEvent: 'input.format',
+        });
+        view.focus();
+        syncTypewriterScroll(view);
       }
-      const diff = computeMinimalDiff(current, result.value);
-      view.dispatch({
-        changes: { from: diff.start, to: diff.end, insert: diff.insert },
-        selection: { anchor: result.selStart, head: result.selEnd },
-        scrollIntoView: true,
-        userEvent: 'input.format',
-      });
-      view.focus();
-      syncTypewriterScroll(view);
+
+      if (animSpec && animId !== null) {
+        const durationMs = animSpec.kind === 'quote' ? 500 : 390;
+        window.setTimeout(() => {
+          if (viewRef.current === view) {
+            view.dispatch({ effects: clearTextAnim.of(animId) });
+          }
+        }, durationMs);
+      }
     },
     [syncTypewriterScroll]
   );
@@ -225,7 +309,7 @@ export function EditorCanvas({
       const value = view.state.doc.toString();
       const main = view.state.selection.main;
       const res = applyFormatAction(action, value, main.from, main.to, docKindRef.current);
-      dispatchFormatEdit(view, res);
+      dispatchFormatEdit(view, res, action);
     },
     [dispatchFormatEdit]
   );
@@ -248,7 +332,8 @@ export function EditorCanvas({
             const { from, to } = view.state.selection.main;
             dispatchFormatEdit(
               view,
-              applyFormatAction('bold', view.state.doc.toString(), from, to, docKindRef.current)
+              applyFormatAction('bold', view.state.doc.toString(), from, to, docKindRef.current),
+              'bold'
             );
             return true;
           },
@@ -259,7 +344,20 @@ export function EditorCanvas({
             const { from, to } = view.state.selection.main;
             dispatchFormatEdit(
               view,
-              applyFormatAction('italic', view.state.doc.toString(), from, to, docKindRef.current)
+              applyFormatAction('italic', view.state.doc.toString(), from, to, docKindRef.current),
+              'italic'
+            );
+            return true;
+          },
+        },
+        {
+          key: 'Mod-u',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            dispatchFormatEdit(
+              view,
+              applyFormatAction('underline', view.state.doc.toString(), from, to, docKindRef.current),
+              'underline'
             );
             return true;
           },
@@ -270,7 +368,8 @@ export function EditorCanvas({
             const { from, to } = view.state.selection.main;
             dispatchFormatEdit(
               view,
-              applyFormatAction('link', view.state.doc.toString(), from, to, docKindRef.current)
+              applyFormatAction('link', view.state.doc.toString(), from, to, docKindRef.current),
+              'link'
             );
             return true;
           },
@@ -282,7 +381,8 @@ export function EditorCanvas({
             if (from === to) return false; // Let App.tsx open Quick Switcher when nothing is selected
             dispatchFormatEdit(
               view,
-              applyFormatAction('link', view.state.doc.toString(), from, to, docKindRef.current)
+              applyFormatAction('link', view.state.doc.toString(), from, to, docKindRef.current),
+              'link'
             );
             return true;
           },
@@ -293,7 +393,8 @@ export function EditorCanvas({
             const { from, to } = view.state.selection.main;
             dispatchFormatEdit(
               view,
-              applyFormatAction('strike', view.state.doc.toString(), from, to, docKindRef.current)
+              applyFormatAction('strike', view.state.doc.toString(), from, to, docKindRef.current),
+              'strike'
             );
             return true;
           },
@@ -304,7 +405,8 @@ export function EditorCanvas({
             const { from, to } = view.state.selection.main;
             dispatchFormatEdit(
               view,
-              applyFormatAction('strike', view.state.doc.toString(), from, to, docKindRef.current)
+              applyFormatAction('strike', view.state.doc.toString(), from, to, docKindRef.current),
+              'strike'
             );
             return true;
           },
@@ -315,7 +417,8 @@ export function EditorCanvas({
             const { from, to } = view.state.selection.main;
             dispatchFormatEdit(
               view,
-              applyFormatAction('code', view.state.doc.toString(), from, to, docKindRef.current)
+              applyFormatAction('code', view.state.doc.toString(), from, to, docKindRef.current),
+              'code'
             );
             return true;
           },
@@ -327,7 +430,8 @@ export function EditorCanvas({
             const act: FormatActionId = docKindRef.current === 'fountain' ? 'ft-scene' : 'h1';
             dispatchFormatEdit(
               view,
-              applyFormatAction(act, view.state.doc.toString(), from, to, docKindRef.current)
+              applyFormatAction(act, view.state.doc.toString(), from, to, docKindRef.current),
+              act
             );
             return true;
           },
@@ -339,7 +443,8 @@ export function EditorCanvas({
             const act: FormatActionId = docKindRef.current === 'fountain' ? 'ft-character' : 'h2';
             dispatchFormatEdit(
               view,
-              applyFormatAction(act, view.state.doc.toString(), from, to, docKindRef.current)
+              applyFormatAction(act, view.state.doc.toString(), from, to, docKindRef.current),
+              act
             );
             return true;
           },
@@ -351,7 +456,8 @@ export function EditorCanvas({
             const act: FormatActionId = docKindRef.current === 'fountain' ? 'ft-parenthetical' : 'h3';
             dispatchFormatEdit(
               view,
-              applyFormatAction(act, view.state.doc.toString(), from, to, docKindRef.current)
+              applyFormatAction(act, view.state.doc.toString(), from, to, docKindRef.current),
+              act
             );
             return true;
           },
@@ -362,7 +468,8 @@ export function EditorCanvas({
             const { from, to } = view.state.selection.main;
             dispatchFormatEdit(
               view,
-              applyFormatAction('bullet-list', view.state.doc.toString(), from, to, docKindRef.current)
+              applyFormatAction('bullet-list', view.state.doc.toString(), from, to, docKindRef.current),
+              'bullet-list'
             );
             return true;
           },
@@ -373,7 +480,8 @@ export function EditorCanvas({
             const { from, to } = view.state.selection.main;
             dispatchFormatEdit(
               view,
-              applyFormatAction('numbered-list', view.state.doc.toString(), from, to, docKindRef.current)
+              applyFormatAction('numbered-list', view.state.doc.toString(), from, to, docKindRef.current),
+              'numbered-list'
             );
             return true;
           },
@@ -384,7 +492,8 @@ export function EditorCanvas({
             const { from, to } = view.state.selection.main;
             dispatchFormatEdit(
               view,
-              applyFormatAction('quote', view.state.doc.toString(), from, to, docKindRef.current)
+              applyFormatAction('quote', view.state.doc.toString(), from, to, docKindRef.current),
+              'quote'
             );
             return true;
           },
@@ -448,6 +557,23 @@ export function EditorCanvas({
       return true;
     });
 
+    const clipboardHandlers = EditorView.domEventHandlers({
+      copy(_event, view) {
+        const main = view.state.selection.main;
+        if (!main.empty) {
+          flashTextAnim(view, 'copy', main.from, main.to);
+          showWhisperToast('Copied');
+        }
+        return false;
+      },
+      cut(_event, view) {
+        if (!view.state.selection.main.empty) {
+          showWhisperToast('Cut');
+        }
+        return false;
+      },
+    });
+
     const updateListener = EditorView.updateListener.of((update) => {
       if (update.docChanged) {
         const isRemote = update.transactions.some((tr) => tr.annotation(Transaction.remote));
@@ -455,13 +581,35 @@ export function EditorCanvas({
           onChangeRef.current(update.state.doc.toString());
           onTypingActivityRef.current();
           syncTypewriterScroll(update.view);
+
+          // Subtle paper-ink reveal animation on paste
+          const pasteTr = update.transactions.find((tr) => tr.isUserEvent('input.paste'));
+          if (pasteTr) {
+            let minFrom = Number.MAX_SAFE_INTEGER;
+            let maxTo = -1;
+            pasteTr.changes.iterChanges((_fromA, _toA, fromB, toB) => {
+              if (toB > fromB) {
+                minFrom = Math.min(minFrom, fromB);
+                maxTo = Math.max(maxTo, toB);
+              }
+            });
+            if (maxTo > minFrom) {
+              window.requestAnimationFrame(() => {
+                if (viewRef.current === update.view) {
+                  flashTextAnim(update.view, 'paste', minFrom, maxTo);
+                }
+              });
+            }
+          }
         }
       }
       if (update.selectionSet || update.docChanged || update.geometryChanged) {
         const main = update.state.selection.main;
+        const docStr = update.state.doc.toString();
         const text = main.to > main.from ? update.state.doc.sliceString(main.from, main.to) : '';
         const nextSel: SelectionRange = { start: main.from, end: main.to, text };
         setSelection(nextSel);
+        setActiveFormats(detectActiveFormats(docStr, main.from, main.to));
         onSelectionChangeRef.current(nextSel);
         updateFloatingPillPos(update.view);
       }
@@ -475,6 +623,7 @@ export function EditorCanvas({
         formatKeymap,
         keymap.of([...historyKeymap, ...defaultKeymap]),
         smartWrapHandler,
+        clipboardHandlers,
         EditorView.lineWrapping,
         EditorView.contentAttributes.of({
           id: 'cadence-editor',
@@ -485,6 +634,7 @@ export function EditorCanvas({
         }),
         cmPlaceholder(getPlaceholderText(docKindRef.current)),
         cadenceConfigField,
+        textAnimField,
         livePreviewPlugin,
         updateListener,
       ],
@@ -512,7 +662,14 @@ export function EditorCanvas({
       view.destroy();
       viewRef.current = null;
     };
-  }, [docPath, dispatchFormatEdit, syncTypewriterScroll, updateFloatingPillPos]);
+  }, [
+    docPath,
+    dispatchFormatEdit,
+    flashTextAnim,
+    showWhisperToast,
+    syncTypewriterScroll,
+    updateFloatingPillPos,
+  ]);
 
   // Sync external content changes (AI diff acceptance, snapshot restore, remote/disk sync)
   useEffect(() => {
@@ -568,6 +725,16 @@ export function EditorCanvas({
 
   return (
     <main className="editor-pane" aria-label="Writing Canvas">
+      {whisperToast && (
+        <div
+          key={whisperToast.id}
+          className="editor-whisper-toast"
+          role="status"
+          aria-live="polite"
+        >
+          {whisperToast.label}
+        </div>
+      )}
       <div
         ref={scrollRef}
         className="editor-scroll"
@@ -667,29 +834,42 @@ export function EditorCanvas({
           >
             <div className="pill-format-group">
               <button
-                className="pill-icon-btn"
+                className={`pill-icon-btn ${activeFormats.bold ? 'is-active' : ''}`}
                 onMouseDown={keepEditorFocus}
                 onClick={() => runFormat('bold')}
                 title="Bold (⌘B)"
                 aria-label="Bold"
+                aria-pressed={activeFormats.bold}
               >
                 <Bold size={13} strokeWidth={2} />
               </button>
               <button
-                className="pill-icon-btn"
+                className={`pill-icon-btn ${activeFormats.italic ? 'is-active' : ''}`}
                 onMouseDown={keepEditorFocus}
                 onClick={() => runFormat('italic')}
                 title="Italic (⌘I)"
                 aria-label="Italic"
+                aria-pressed={activeFormats.italic}
               >
                 <Italic size={13} strokeWidth={1.8} />
               </button>
               <button
-                className="pill-icon-btn"
+                className={`pill-icon-btn ${activeFormats.underline ? 'is-active' : ''}`}
+                onMouseDown={keepEditorFocus}
+                onClick={() => runFormat('underline')}
+                title="Underline (⌘U)"
+                aria-label="Underline"
+                aria-pressed={activeFormats.underline}
+              >
+                <Underline size={13} strokeWidth={1.8} />
+              </button>
+              <button
+                className={`pill-icon-btn ${activeFormats.strike ? 'is-active' : ''}`}
                 onMouseDown={keepEditorFocus}
                 onClick={() => runFormat('strike')}
                 title="Strikethrough (⇧⌘X)"
                 aria-label="Strikethrough"
+                aria-pressed={activeFormats.strike}
               >
                 <Strikethrough size={13} strokeWidth={1.7} />
               </button>
@@ -705,20 +885,22 @@ export function EditorCanvas({
                     <Link2 size={13} strokeWidth={1.7} />
                   </button>
                   <button
-                    className="pill-icon-btn"
+                    className={`pill-icon-btn ${activeFormats.headingLevel === 2 ? 'is-active' : ''}`}
                     onMouseDown={keepEditorFocus}
                     onClick={() => runFormat('h2')}
                     title="Heading (⌘2)"
                     aria-label="Heading"
+                    aria-pressed={activeFormats.headingLevel === 2}
                   >
                     <Heading2 size={13} strokeWidth={1.7} />
                   </button>
                   <button
-                    className="pill-icon-btn"
+                    className={`pill-icon-btn ${activeFormats.quote ? 'is-active' : ''}`}
                     onMouseDown={keepEditorFocus}
                     onClick={() => runFormat('quote')}
                     title="Quote (⇧⌘.)"
                     aria-label="Quote"
+                    aria-pressed={activeFormats.quote}
                   >
                     <Quote size={12.5} strokeWidth={1.7} />
                   </button>
@@ -795,34 +977,37 @@ export function EditorCanvas({
           <div className="format-strip-scroll">
             {docKind === 'markdown' && (
               <>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('h1')} title="Heading 1 (⌘1)">
+                <button className={`fmt-btn ${activeFormats.headingLevel === 1 ? 'is-active' : ''}`} onMouseDown={keepEditorFocus} onClick={() => runFormat('h1')} title="Heading 1 (⌘1)">
                   <Heading1 size={13.5} strokeWidth={1.7} />
                 </button>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('h2')} title="Heading 2 (⌘2)">
+                <button className={`fmt-btn ${activeFormats.headingLevel === 2 ? 'is-active' : ''}`} onMouseDown={keepEditorFocus} onClick={() => runFormat('h2')} title="Heading 2 (⌘2)">
                   <Heading2 size={13.5} strokeWidth={1.7} />
                 </button>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('h3')} title="Heading 3 (⌘3)">
+                <button className={`fmt-btn ${activeFormats.headingLevel === 3 ? 'is-active' : ''}`} onMouseDown={keepEditorFocus} onClick={() => runFormat('h3')} title="Heading 3 (⌘3)">
                   <Heading3 size={13.5} strokeWidth={1.7} />
                 </button>
 
                 <span className="fmt-sep" />
 
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('bold')} title="Bold (⌘B)">
+                <button className={`fmt-btn ${activeFormats.bold ? 'is-active' : ''}`} onMouseDown={keepEditorFocus} onClick={() => runFormat('bold')} title="Bold (⌘B)">
                   <Bold size={13} strokeWidth={2} />
                 </button>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('italic')} title="Italic (⌘I)">
+                <button className={`fmt-btn ${activeFormats.italic ? 'is-active' : ''}`} onMouseDown={keepEditorFocus} onClick={() => runFormat('italic')} title="Italic (⌘I)">
                   <Italic size={13} strokeWidth={1.8} />
                 </button>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('strike')} title="Strikethrough (⇧⌘X)">
+                <button className={`fmt-btn ${activeFormats.underline ? 'is-active' : ''}`} onMouseDown={keepEditorFocus} onClick={() => runFormat('underline')} title="Underline (⌘U)">
+                  <Underline size={13} strokeWidth={1.8} />
+                </button>
+                <button className={`fmt-btn ${activeFormats.strike ? 'is-active' : ''}`} onMouseDown={keepEditorFocus} onClick={() => runFormat('strike')} title="Strikethrough (⇧⌘X)">
                   <Strikethrough size={13} strokeWidth={1.7} />
                 </button>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('code')} title="Inline Code (⌘E)">
+                <button className={`fmt-btn ${activeFormats.code ? 'is-active' : ''}`} onMouseDown={keepEditorFocus} onClick={() => runFormat('code')} title="Inline Code (⌘E)">
                   <Code size={13} strokeWidth={1.7} />
                 </button>
 
                 <span className="fmt-sep" />
 
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('quote')} title="Blockquote (⇧⌘.)">
+                <button className={`fmt-btn ${activeFormats.quote ? 'is-active' : ''}`} onMouseDown={keepEditorFocus} onClick={() => runFormat('quote')} title="Blockquote (⇧⌘.)">
                   <Quote size={12.5} strokeWidth={1.7} />
                 </button>
                 <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('bullet-list')} title="Bullet List (⇧⌘8)">

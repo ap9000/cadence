@@ -1,4 +1,5 @@
 import type { OutlineItem } from '../types';
+import { parseInlineMarkdown, type InlineNode } from './inlineMarkdown';
 
 function escapeHtml(text: string): string {
   return text
@@ -8,25 +9,47 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function renderInline(raw: string): string {
-  let out = escapeHtml(raw);
-  // Inline code
-  out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
-  // Bold + italic
-  out = out.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
-  // Bold
-  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  // Italic
-  out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-  out = out.replace(/_([^_]+)_/g, '<em>$1</em>');
-  // Strikethrough
-  out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
-  // Links
-  out = out.replace(
-    /\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g,
-    '<a href="$2" target="_blank" rel="noreferrer">$1</a>'
-  );
+function renderInlineSlice(raw: string, start: number, end: number, nodes: InlineNode[]): string {
+  let out = '';
+  let cursor = start;
+
+  for (const node of nodes) {
+    if (node.from > cursor) {
+      out += escapeHtml(raw.slice(cursor, node.from));
+    }
+    const innerStart = node.from + node.openLen;
+    const innerEnd = node.to - node.closeLen;
+
+    if (node.kind === 'code') {
+      out += `<code>${escapeHtml(raw.slice(innerStart, innerEnd))}</code>`;
+    } else if (node.kind === 'link') {
+      const label = escapeHtml(raw.slice(innerStart, innerEnd));
+      const urlRaw = raw.slice(innerEnd + 2, node.to - 1);
+      if (/^https?:\/\//i.test(urlRaw)) {
+        out += `<a href="${escapeHtml(urlRaw)}" target="_blank" rel="noreferrer">${label}</a>`;
+      } else {
+        out += escapeHtml(raw.slice(node.from, node.to));
+      }
+    } else {
+      const innerHtml = renderInlineSlice(raw, innerStart, innerEnd, node.children || []);
+      if (node.kind === 'bold-italic') out += `<strong><em>${innerHtml}</em></strong>`;
+      else if (node.kind === 'bold') out += `<strong>${innerHtml}</strong>`;
+      else if (node.kind === 'italic') out += `<em>${innerHtml}</em>`;
+      else if (node.kind === 'underline') out += `<u>${innerHtml}</u>`;
+      else if (node.kind === 'strike') out += `<del>${innerHtml}</del>`;
+    }
+
+    cursor = node.to;
+  }
+
+  if (cursor < end) {
+    out += escapeHtml(raw.slice(cursor, end));
+  }
   return out;
+}
+
+function renderInline(raw: string): string {
+  return renderInlineSlice(raw, 0, raw.length, parseInlineMarkdown(raw));
 }
 
 export function extractMarkdownOutline(content: string): OutlineItem[] {

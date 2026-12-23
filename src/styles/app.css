@@ -806,9 +806,10 @@ button {
   transition: top 55ms var(--ease-calm), left 45ms var(--ease-calm);
 }
 
-.cm-cadence-host .cm-selectionBackground,
-.cm-cadence-host .cm-content ::selection {
+/* Let CodeMirror's drawSelection() paint the sole crisp selection layer (never double-paint native ::selection) */
+.cm-cadence-host .cm-selectionBackground {
   background: var(--bg-selection) !important;
+  border-radius: 2px;
 }
 
 .cm-cadence-host .cm-placeholder {
@@ -973,7 +974,7 @@ button {
   background: var(--border-strong);
 }
 
-/* Dimmed unfolded Markdown syntax markers (visible only at cursor or when Show Markdown Syntax is on) */
+/* Dimmed unfolded Markdown syntax markers (visible only at collapsed caret or when Show Markdown Syntax is on) */
 .cm-md-marker {
   color: var(--ink-faint);
   font-weight: 400;
@@ -990,9 +991,22 @@ button {
   font-style: italic;
 }
 
+.cm-inline-underline {
+  text-decoration: underline;
+  text-decoration-color: var(--ink-secondary);
+  text-decoration-thickness: 1.4px;
+  text-underline-offset: 3px;
+}
+
 .cm-inline-strike {
   text-decoration: line-through;
   color: var(--ink-muted);
+}
+
+.cm-inline-underline.cm-inline-strike,
+.cm-inline-underline .cm-inline-strike,
+.cm-inline-strike .cm-inline-underline {
+  text-decoration: underline line-through;
 }
 
 .cm-inline-code {
@@ -1009,6 +1023,174 @@ button {
   text-decoration: underline;
   text-decoration-color: var(--accent-highlight);
   text-underline-offset: 3px;
+}
+
+/* ================= SUBTLE TEXT-ACTION MICRO-ANIMATIONS ================= */
+
+.cm-anim-pulse {
+  border-radius: 3px;
+  animation: textFormatWash 380ms var(--ease-calm) both;
+}
+
+.cm-anim-underline {
+  border-radius: 3px;
+  background-image: linear-gradient(var(--accent-highlight), var(--accent-highlight));
+  background-repeat: no-repeat;
+  background-position: left calc(100% - 1px);
+  background-size: 100% 1.5px;
+  animation: textUnderlineDraw 320ms var(--ease-calm) both;
+}
+
+.cm-anim-copy {
+  border-radius: 3px;
+  animation: textCopyShimmer 300ms var(--ease-calm) both;
+}
+
+.cm-anim-paste {
+  border-radius: 3px;
+  animation: textPasteReveal 480ms var(--ease-calm) both;
+}
+
+.cm-cadence-host .cm-line.cm-anim-line-quote {
+  animation: lineQuoteSettle 460ms var(--ease-calm) both;
+}
+
+.cm-cadence-host .cm-line.cm-anim-line-heading {
+  animation: lineHeadingSettle 240ms var(--ease-calm) both;
+}
+
+@keyframes textFormatWash {
+  0% {
+    background-color: var(--accent-highlight-soft);
+  }
+  35% {
+    background-color: var(--accent-highlight-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes textUnderlineDraw {
+  0% {
+    background-size: 0% 1.5px;
+    background-color: var(--accent-highlight-soft);
+  }
+  65% {
+    background-size: 100% 1.5px;
+    background-color: transparent;
+  }
+  100% {
+    background-size: 100% 0px;
+    background-color: transparent;
+  }
+}
+
+@keyframes textCopyShimmer {
+  0% {
+    background-color: transparent;
+  }
+  30% {
+    background-color: var(--accent-highlight-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes textPasteReveal {
+  0% {
+    background-color: var(--accent-highlight-soft);
+    opacity: 0.45;
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    background-color: transparent;
+    opacity: 1;
+  }
+}
+
+@keyframes lineQuoteSettle {
+  0% {
+    transform: translateX(-6px);
+    border-left-color: var(--accent-highlight);
+    background-color: var(--accent-highlight-soft);
+  }
+  40% {
+    transform: translateX(0);
+    border-left-color: var(--accent-highlight);
+  }
+  100% {
+    transform: translateX(0);
+    border-left-color: var(--border-strong);
+    background-color: transparent;
+  }
+}
+
+@keyframes lineHeadingSettle {
+  0% {
+    opacity: 0.68;
+    transform: translateY(2px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.editor-whisper-toast {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--ink-secondary);
+  pointer-events: none;
+  z-index: 25;
+  animation: whisperToast 950ms var(--ease-calm) both;
+}
+
+@keyframes whisperToast {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 5px) scale(0.96);
+  }
+  16% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  74% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -4px) scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cm-anim-pulse,
+  .cm-anim-underline,
+  .cm-anim-copy,
+  .cm-anim-paste,
+  .cm-cadence-host .cm-line.cm-anim-line-quote,
+  .cm-cadence-host .cm-line.cm-anim-line-heading,
+  .editor-whisper-toast,
+  .cm-cadence-host .cm-cursor {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
 /* Fountain Screenplay & Spoken AV Script Live Preview */
@@ -1113,14 +1295,16 @@ button {
   align-items: center;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 3px;
-  padding: 4px 6px;
+  gap: 2px;
+  padding: 3px 5px;
   border-radius: 999px;
-  background: var(--bg-elevated);
+  background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-popover);
   z-index: 15;
-  animation: fadeUp 160ms var(--ease-calm);
+  animation: fadeUp 150ms var(--ease-calm);
 }
 
 .selection-pill.is-anchored {
@@ -1129,7 +1313,7 @@ button {
   margin: 0;
   flex-wrap: nowrap;
   transform: translateX(-50%);
-  animation: pillPop 150ms var(--ease-calm);
+  animation: pillPop 140ms var(--ease-calm);
 }
 
 .pill-format-group {
@@ -1139,8 +1323,8 @@ button {
 }
 
 .pill-icon-btn {
-  width: 26px;
-  height: 26px;
+  width: 25px;
+  height: 25px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
@@ -1154,8 +1338,13 @@ button {
   color: var(--ink-primary);
 }
 
+.pill-icon-btn.is-active {
+  background: var(--accent-highlight-soft);
+  color: var(--accent-highlight);
+}
+
 .pill-icon-btn:active {
-  transform: scale(0.92);
+  transform: scale(0.9);
 }
 
 .pill-divider {
@@ -1188,7 +1377,7 @@ button {
 }
 
 .pill-action {
-  height: 26px;
+  height: 25px;
   padding: 0 9px;
   border-radius: 999px;
   font-size: 11.5px;
@@ -1258,12 +1447,21 @@ button {
   justify-content: center;
   color: var(--ink-secondary);
   flex-shrink: 0;
-  transition: background 120ms ease, color 120ms ease;
+  transition: background 120ms ease, color 120ms ease, transform 110ms ease;
 }
 
 .fmt-btn:hover {
   background: var(--bg-hover);
   color: var(--ink-primary);
+}
+
+.fmt-btn.is-active {
+  background: var(--accent-highlight-soft);
+  color: var(--accent-highlight);
+}
+
+.fmt-btn:active {
+  transform: scale(0.92);
 }
 
 .fmt-text-btn {

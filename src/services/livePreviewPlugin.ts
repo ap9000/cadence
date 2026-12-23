@@ -2,13 +2,14 @@ import { StateEffect, StateField, type EditorState, type Range } from '@codemirr
 import {
   Decoration,
   type DecorationSet,
-  type EditorView,
+  EditorView,
   ViewPlugin,
   type ViewUpdate,
   WidgetType,
 } from '@codemirror/view';
 import type { AppPreferences, AuthorshipSpan, DocKind, StyleIssue } from '../types';
 import { classifyWord } from './styleEngine';
+import { parseInlineMarkdown, type InlineNode } from './inlineMarkdown';
 
 export interface CadenceEditorConfig {
   docKind: DocKind;
@@ -17,7 +18,29 @@ export interface CadenceEditorConfig {
   authorshipSpans: AuthorshipSpan[];
 }
 
+export type TextAnimKind =
+  | 'bold'
+  | 'italic'
+  | 'underline'
+  | 'strike'
+  | 'code'
+  | 'link'
+  | 'quote'
+  | 'heading'
+  | 'copy'
+  | 'paste';
+
+export interface TextAnimSpec {
+  id: number;
+  kind: TextAnimKind;
+  from: number;
+  to: number;
+  lineMode?: boolean;
+}
+
 export const setCadenceConfig = StateEffect.define<CadenceEditorConfig>();
+export const triggerTextAnim = StateEffect.define<TextAnimSpec>();
+export const clearTextAnim = StateEffect.define<number>();
 
 export const cadenceConfigField = StateField.define<CadenceEditorConfig>({
   create() {
@@ -50,13 +73,101 @@ export const cadenceConfigField = StateField.define<CadenceEditorConfig>({
   },
 });
 
+interface ActiveAnimEntry {
+  id: number;
+  kind: TextAnimKind;
+  from: number;
+  to: number;
+  lineMode: boolean;
+}
+
+function buildAnimDecorations(doc: EditorState['doc'], entries: ActiveAnimEntry[]): DecorationSet {
+  if (entries.length === 0) return Decoration.none;
+  const ranges: Range<Decoration>[] = [];
+  for (const item of entries) {
+    const from = Math.max(0, Math.min(doc.length, item.from));
+    const to = Math.max(from, Math.min(doc.length, item.to));
+    if (item.lineMode) {
+      const startLine = doc.lineAt(from).number;
+      const endLine = doc.lineAt(to).number;
+      const cls = `cm-anim-line cm-anim-line-${item.kind}`;
+      for (let ln = startLine; ln <= endLine; ln++) {
+        ranges.push(Decoration.line({ class: cls }).range(doc.line(ln).from));
+      }
+    } else if (to > from) {
+      // Split mark decorations cleanly per line so multi-line animations never span line breaks
+      const startLine = doc.lineAt(from).number;
+      const endLine = doc.lineAt(to).number;
+      const cls = `cm-anim-pulse cm-anim-${item.kind}`;
+      for (let ln = startLine; ln <= endLine; ln++) {
+        const line = doc.line(ln);
+        const segFrom = Math.max(from, line.from);
+        const segTo = Math.min(to, line.to);
+        if (segTo > segFrom) {
+          ranges.push(Decoration.mark({ class: cls }).range(segFrom, segTo));
+        }
+      }
+    }
+  }
+  return Decoration.set(ranges, true);
+}
+
+/**
+ * Transient, non-intrusive animation decoration field for formatting, copy, and paste actions.
+ */
+export const textAnimField = StateField.define<{
+  entries: ActiveAnimEntry[];
+  decos: DecorationSet;
+}>({
+  create() {
+    return { entries: [], decos: Decoration.none };
+  },
+  update(state, tr) {
+    let entries = state.entries;
+    let dirty = false;
+
+    if (tr.docChanged && entries.length > 0) {
+      entries = entries.map((e) => ({
+        ...e,
+        from: tr.changes.mapPos(e.from, 1),
+        to: tr.changes.mapPos(e.to, -1),
+      }));
+      dirty = true;
+    }
+
+    for (const effect of tr.effects) {
+      if (effect.is(triggerTextAnim)) {
+        const spec = effect.value;
+        entries = [
+          ...entries.slice(-4),
+          {
+            id: spec.id,
+            kind: spec.kind,
+            from: spec.from,
+            to: spec.to,
+            lineMode: Boolean(spec.lineMode),
+          },
+        ];
+        dirty = true;
+      } else if (effect.is(clearTextAnim)) {
+        const prevLen = entries.length;
+        entries = entries.filter((e) => e.id !== effect.value);
+        if (entries.length !== prevLen) dirty = true;
+      }
+    }
+
+    if (!dirty) return state;
+    return {
+      entries,
+      decos: buildAnimDecorations(tr.state.doc, entries),
+    };
+  },
+  provide: (f) => EditorView.decorations.from(f, (v) => v.decos),
+});
+
 const SCENE_HEADING_RE = /^(INT\.|EXT\.|EST\.|INT\.\/EXT\.|I\/E\.)/i;
 const TRANSITION_RE = /^([A-Z0-9\s]+TO:|FADE IN:|FADE OUT\.|CUT TO BLACK\.)$/;
 const AV_CUE_RE = /^\[(VISUAL|B-ROLL|SFX|GFX|MUSIC|CUT|SHOT|ON SCREEN|LOWER THIRD)\s*:?.*\]$/i;
-
-// Inline Markdown syntax (single-line, strictly non-overlapping)
-const INLINE_MD_RE =
-  /(\*\*[^*\n]+\*\*|~~[^~\n]+~~|`[^`\n]+`|\[[^\]\n]+\]\([^)\n]+\)|(?<!\*)\*(?:[^*\s]|[^*\s][^*\n]*?[^*\s])\*(?!\*)|(?<![A-Za-z0-9_])_(?:[^_\s]|[^_\s][^_\n]*?[^_\s])_(?![A-Za-z0-9_]))/g;
 
 class BulletWidget extends WidgetType {
   toDOM(): HTMLElement {
@@ -94,6 +205,16 @@ const headingPrefixDecos: Record<number, Decoration> = {
   4: Decoration.mark({ class: 'cm-md-marker cm-md-heading-prefix cm-md-heading-prefix-4' }),
 };
 
+const inlineStyleDecos: Record<string, Decoration> = {
+  bold: Decoration.mark({ class: 'cm-inline-bold' }),
+  italic: Decoration.mark({ class: 'cm-inline-italic' }),
+  'bold-italic': Decoration.mark({ class: 'cm-inline-bold cm-inline-italic' }),
+  underline: Decoration.mark({ class: 'cm-inline-underline' }),
+  strike: Decoration.mark({ class: 'cm-inline-strike' }),
+  code: Decoration.mark({ class: 'cm-inline-code' }),
+  link: Decoration.mark({ class: 'cm-inline-link' }),
+};
+
 function selectionTouches(view: EditorView, from: number, to: number): boolean {
   if (!view.hasFocus) return false;
   for (const r of view.state.selection.ranges) {
@@ -105,28 +226,57 @@ function selectionTouches(view: EditorView, from: number, to: number): boolean {
 }
 
 /**
- * Unfolds inline markers (*, **, ~~, `, [..](url)) only when the editor has focus AND:
- * - the cursor is collapsed inside/on the token, OR
- * - a range selection explicitly crosses onto the raw marker characters themselves.
- * Keeping markers hidden when a non-empty selection sits strictly inside the styled text
- * makes selecting text + pressing Cmd+B / Cmd+I feel instantaneous (like Bear 2).
+ * Unfolds inline markers (**, *, ~~, <u>, `, [..](url)) ONLY when the editor has focus
+ * AND a collapsed caret sits inside/adjacent to the token.
+ * Keeping markers hidden during any non-empty range selection guarantees that dragging
+ * to highlight across formatted words NEVER shifts text horizontally under the pointer.
  */
-function inlineTokenUnfolded(
-  view: EditorView,
-  tokenFrom: number,
-  tokenTo: number,
-  openLen: number,
-  closeLen: number
-): boolean {
+function inlineTokenUnfolded(view: EditorView, tokenFrom: number, tokenTo: number): boolean {
   if (!view.hasFocus) return false;
-  const innerFrom = tokenFrom + openLen;
-  const innerTo = tokenTo - closeLen;
   for (const r of view.state.selection.ranges) {
-    if (r.from > tokenTo || r.to < tokenFrom) continue;
-    if (r.empty) return true;
-    if (r.from < innerFrom || r.to > innerTo) return true;
+    if (!r.empty) continue;
+    if (r.from >= tokenFrom && r.to <= tokenTo) {
+      return true;
+    }
   }
   return false;
+}
+
+function emitInlineNodeDecorations(
+  view: EditorView,
+  nodes: InlineNode[],
+  bodyBase: number,
+  showRawAlways: boolean,
+  entries: Range<Decoration>[]
+): void {
+  for (const node of nodes) {
+    const tokenFrom = bodyBase + node.from;
+    const tokenTo = bodyBase + node.to;
+    const innerFrom = tokenFrom + node.openLen;
+    const innerTo = tokenTo - node.closeLen;
+
+    const markerDeco =
+      showRawAlways || inlineTokenUnfolded(view, tokenFrom, tokenTo)
+        ? visibleMarkerDeco
+        : hiddenMarkerDeco;
+
+    if (node.openLen > 0) {
+      entries.push(markerDeco.range(tokenFrom, innerFrom));
+    }
+    if (innerTo > innerFrom) {
+      const styleDeco = inlineStyleDecos[node.kind];
+      if (styleDeco) {
+        entries.push(styleDeco.range(innerFrom, innerTo));
+      }
+    }
+    if (node.closeLen > 0) {
+      entries.push(markerDeco.range(innerTo, tokenTo));
+    }
+
+    if (node.children && node.children.length > 0) {
+      emitInlineNodeDecorations(view, node.children, bodyBase, showRawAlways, entries);
+    }
+  }
 }
 
 function getSentenceBounds(docText: string, cursor: number): [number, number] {
@@ -164,6 +314,7 @@ function buildDecorations(view: EditorView): DecorationSet {
   const { state } = view;
   const { docKind, prefs, styleIssues, authorshipSpans } = state.field(cadenceConfigField);
   const showRawAlways = prefs.showMarkdownSyntax;
+  const hasNonEmptySelection = state.selection.ranges.some((r) => !r.empty);
 
   const entries: Range<Decoration>[] = [];
   const doc = state.doc;
@@ -234,7 +385,9 @@ function buildDecorations(view: EditorView): DecorationSet {
           }
         }
 
-        const lineActive = showRawAlways || selectionTouches(view, line.from, line.to);
+        // During drag selection, keep block prefixes (quotes/lists) stable so text never jumps under the pointer
+        const lineActive =
+          showRawAlways || (!hasNonEmptySelection && selectionTouches(view, line.from, line.to));
         let bodyStartInLine = 0;
 
         if (docKind === 'markdown' || docKind === 'av') {
@@ -338,67 +491,12 @@ function buildDecorations(view: EditorView): DecorationSet {
           entries.push(Decoration.line({ class: lineClasses.join(' ') }).range(line.from));
         }
 
-        // Inline Markdown decorations on the remainder of the line
+        // Nested inline Markdown decorations on the remainder of the line
         if (bodyStartInLine < text.length) {
           const bodySlice = text.slice(bodyStartInLine);
           const bodyBase = line.from + bodyStartInLine;
-
-          for (const match of bodySlice.matchAll(INLINE_MD_RE)) {
-            const mStart = match.index ?? 0;
-            const token = match[0];
-            const tokenFrom = bodyBase + mStart;
-            const tokenTo = tokenFrom + token.length;
-
-            if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
-              const markerDeco =
-                showRawAlways || inlineTokenUnfolded(view, tokenFrom, tokenTo, 2, 2)
-                  ? visibleMarkerDeco
-                  : hiddenMarkerDeco;
-              entries.push(markerDeco.range(tokenFrom, tokenFrom + 2));
-              entries.push(Decoration.mark({ class: 'cm-inline-bold' }).range(tokenFrom + 2, tokenTo - 2));
-              entries.push(markerDeco.range(tokenTo - 2, tokenTo));
-            } else if (token.startsWith('~~') && token.endsWith('~~') && token.length > 4) {
-              const markerDeco =
-                showRawAlways || inlineTokenUnfolded(view, tokenFrom, tokenTo, 2, 2)
-                  ? visibleMarkerDeco
-                  : hiddenMarkerDeco;
-              entries.push(markerDeco.range(tokenFrom, tokenFrom + 2));
-              entries.push(Decoration.mark({ class: 'cm-inline-strike' }).range(tokenFrom + 2, tokenTo - 2));
-              entries.push(markerDeco.range(tokenTo - 2, tokenTo));
-            } else if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
-              const markerDeco =
-                showRawAlways || inlineTokenUnfolded(view, tokenFrom, tokenTo, 1, 1)
-                  ? visibleMarkerDeco
-                  : hiddenMarkerDeco;
-              entries.push(markerDeco.range(tokenFrom, tokenFrom + 1));
-              entries.push(Decoration.mark({ class: 'cm-inline-code' }).range(tokenFrom + 1, tokenTo - 1));
-              entries.push(markerDeco.range(tokenTo - 1, tokenTo));
-            } else if (token.startsWith('[')) {
-              const linkParts = token.match(/^(\[)([^\]\n]+)(\]\([^)\n]+\))$/);
-              if (linkParts) {
-                const labelStart = tokenFrom + 1;
-                const labelEnd = labelStart + linkParts[2].length;
-                const markerDeco =
-                  showRawAlways || inlineTokenUnfolded(view, tokenFrom, tokenTo, 1, linkParts[3].length)
-                    ? visibleMarkerDeco
-                    : hiddenMarkerDeco;
-                entries.push(markerDeco.range(tokenFrom, labelStart));
-                entries.push(Decoration.mark({ class: 'cm-inline-link' }).range(labelStart, labelEnd));
-                entries.push(markerDeco.range(labelEnd, tokenTo));
-              }
-            } else if (
-              (token.startsWith('*') && token.endsWith('*')) ||
-              (token.startsWith('_') && token.endsWith('_'))
-            ) {
-              const markerDeco =
-                showRawAlways || inlineTokenUnfolded(view, tokenFrom, tokenTo, 1, 1)
-                  ? visibleMarkerDeco
-                  : hiddenMarkerDeco;
-              entries.push(markerDeco.range(tokenFrom, tokenFrom + 1));
-              entries.push(Decoration.mark({ class: 'cm-inline-italic' }).range(tokenFrom + 1, tokenTo - 1));
-              entries.push(markerDeco.range(tokenTo - 1, tokenTo));
-            }
-          }
+          const inlineNodes = parseInlineMarkdown(bodySlice);
+          emitInlineNodeDecorations(view, inlineNodes, bodyBase, showRawAlways, entries);
 
           // Fountain inline [[notes]]
           if (docKind === 'fountain') {
@@ -409,7 +507,7 @@ function buildDecorations(view: EditorView): DecorationSet {
             }
           }
 
-          // Parts-of-Speech Syntax Highlighting (iA Writer craft mode)
+          // Parts-of-Speech Syntax Highlighting
           if (prefs.syntaxHighlight) {
             for (const wordMatch of bodySlice.matchAll(/\b[A-Za-z']+\b/g)) {
               const word = wordMatch[0];

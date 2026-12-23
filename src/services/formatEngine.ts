@@ -1,8 +1,14 @@
 import type { DocKind } from '../types';
+import {
+  detectActiveFormats,
+  toggleInlineStyleOnLine,
+  type InlineStyleKey,
+} from './inlineMarkdown';
 
 export type FormatActionId =
   | 'bold'
   | 'italic'
+  | 'underline'
   | 'strike'
   | 'code'
   | 'link'
@@ -85,6 +91,96 @@ function getWordBoundsAtCursor(value: string, pos: number): [number, number] | n
   return e > s ? [s, e] : null;
 }
 
+/**
+ * Range-safe, nesting-safe inline formatting for Bold, Italic, Underline, and Strikethrough.
+ * Never produces stray or cross-nested markers, handles partial overlaps and inside-span splits,
+ * and preserves block prefixes (# , > , - , 1. ) on every line.
+ */
+function toggleRichInlineStyle(
+  value: string,
+  selStart: number,
+  selEnd: number,
+  style: InlineStyleKey
+): FormatEditResult {
+  const [blockStart, blockEnd] = getLineRange(value, selStart, selEnd);
+  const block = value.slice(blockStart, blockEnd);
+
+  // Single-line fast path
+  if (!block.includes('\n')) {
+    const res = toggleInlineStyleOnLine(
+      block,
+      selStart - blockStart,
+      selEnd - blockStart,
+      style
+    );
+    return {
+      value: value.slice(0, blockStart) + res.lineText + value.slice(blockEnd),
+      selStart: blockStart + res.selStart,
+      selEnd: blockStart + res.selEnd,
+    };
+  }
+
+  // Multi-line selection: determine uniform target state across all selected non-empty lines
+  const lines = block.split('\n');
+  let offset = blockStart;
+  const segments: { line: string; fromInLine: number; toInLine: number; nonEmpty: boolean }[] = [];
+
+  for (const line of lines) {
+    const lineFrom = offset;
+    const lineTo = offset + line.length;
+    const fromInLine = Math.max(0, Math.min(line.length, selStart - lineFrom));
+    const toInLine = Math.max(fromInLine, Math.min(line.length, selEnd - lineFrom));
+    const slice = line.slice(fromInLine, toInLine);
+    segments.push({
+      line,
+      fromInLine,
+      toInLine,
+      nonEmpty: slice.trim().length > 0,
+    });
+    offset = lineTo + 1;
+  }
+
+  const activeSegments = segments.filter((s) => s.nonEmpty);
+  const allAlreadyActive =
+    activeSegments.length > 0 &&
+    activeSegments.every((seg) => {
+      const f = detectActiveFormats(seg.line, seg.fromInLine, seg.toInLine);
+      return f[style];
+    });
+  const forceValue = !allAlreadyActive;
+
+  const outLines: string[] = [];
+  let newSelStart = -1;
+  let newSelEnd = -1;
+  let runningOffset = blockStart;
+
+  for (const seg of segments) {
+    if (!seg.nonEmpty) {
+      outLines.push(seg.line);
+      runningOffset += seg.line.length + 1;
+      continue;
+    }
+    const res = toggleInlineStyleOnLine(
+      seg.line,
+      seg.fromInLine,
+      seg.toInLine,
+      style,
+      forceValue
+    );
+    if (newSelStart === -1) newSelStart = runningOffset + res.selStart;
+    newSelEnd = runningOffset + res.selEnd;
+    outLines.push(res.lineText);
+    runningOffset += res.lineText.length + 1;
+  }
+
+  const nextBlock = outLines.join('\n');
+  return {
+    value: value.slice(0, blockStart) + nextBlock + value.slice(blockEnd),
+    selStart: newSelStart === -1 ? selStart : newSelStart,
+    selEnd: newSelEnd === -1 ? selEnd : newSelEnd,
+  };
+}
+
 function toggleInlineWrap(
   value: string,
   selStart: number,
@@ -96,19 +192,16 @@ function toggleInlineWrap(
   let s = selStart;
   let e = selEnd;
 
-  // If collapsed inside a word, toggle formatting on that word (like iA Writer / Bear)
+  // If collapsed inside a word, toggle formatting on that word
   if (s === e) {
     const wordBounds = getWordBoundsAtCursor(value, s);
     if (wordBounds) {
       [s, e] = wordBounds;
     } else {
-      // Empty cursor at whitespace/EOL: insert pair and place caret between markers
       const next = value.slice(0, s) + marker + marker + value.slice(e);
       return { value: next, selStart: s + mLen, selEnd: s + mLen };
     }
   } else {
-    // Trim leading/trailing newlines & spaces from selection so triple-clicking a paragraph
-    // never drops the closing marker onto the next line!
     while (s < e && /\s/.test(value[s])) s++;
     while (e > s && /\s/.test(value[e - 1])) e--;
     if (s === e) {
@@ -119,7 +212,6 @@ function toggleInlineWrap(
 
   const selected = value.slice(s, e);
 
-  // If selection spans multiple lines, wrap/unwrap each non-empty line independently
   if (selected.includes('\n')) {
     const parts = selected.split('\n');
     const nonEmpty = parts.filter((p) => p.trim().length > 0);
@@ -151,7 +243,6 @@ function toggleInlineWrap(
     return { value: next, selStart: s, selEnd: s + nextChunk.length };
   }
 
-  // Case 1: markers are immediately outside selection
   const before = value.slice(Math.max(0, s - mLen), s);
   const after = value.slice(e, e + mLen);
   const isDoubleCollision =
@@ -164,7 +255,6 @@ function toggleInlineWrap(
     return { value: next, selStart: s - mLen, selEnd: e - mLen };
   }
 
-  // Case 2: selection itself includes the wrapping markers
   if (
     selected.length >= mLen * 2 &&
     selected.startsWith(marker) &&
@@ -176,7 +266,6 @@ function toggleInlineWrap(
     return { value: next, selStart: s, selEnd: s + inner.length };
   }
 
-  // Otherwise wrap selection cleanly
   const next = value.slice(0, s) + marker + selected + marker + value.slice(e);
   return { value: next, selStart: s + mLen, selEnd: e + mLen };
 }
@@ -294,11 +383,13 @@ export function applyFormatAction(
 ): FormatEditResult {
   switch (action) {
     case 'bold':
-      return toggleInlineWrap(value, selStart, selEnd, '**');
+      return toggleRichInlineStyle(value, selStart, selEnd, 'bold');
     case 'italic':
-      return toggleInlineWrap(value, selStart, selEnd, '*', true);
+      return toggleRichInlineStyle(value, selStart, selEnd, 'italic');
+    case 'underline':
+      return toggleRichInlineStyle(value, selStart, selEnd, 'underline');
     case 'strike':
-      return toggleInlineWrap(value, selStart, selEnd, '~~');
+      return toggleRichInlineStyle(value, selStart, selEnd, 'strike');
     case 'code':
       return toggleInlineWrap(value, selStart, selEnd, '`');
     case 'link': {
