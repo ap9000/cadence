@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import {
   Activity,
+  ChevronDown,
+  ChevronRight,
   ListTree,
   MessageSquareText,
   Pin,
   Scissors,
   Send,
-  SlidersHorizontal,
   Sparkles,
   Volume2,
 } from 'lucide-react';
@@ -69,6 +70,7 @@ export function RightInspector({
 }: RightInspectorProps) {
   const [tab, setTab] = useState<InspectorTab>('ai');
   const [customInstruction, setCustomInstruction] = useState('');
+  const [showVoiceDetails, setShowVoiceDetails] = useState(false);
 
   const activeVoice = voices.find((v) => v.id === activeVoiceId) || voices[0];
   const provider = aiSettings.activeProvider;
@@ -89,7 +91,7 @@ export function RightInspector({
           className={`inspector-tab ${tab === 'ai' ? 'is-active' : ''}`}
           onClick={() => setTab('ai')}
         >
-          <Sparkles size={13} />
+          <Sparkles size={12} strokeWidth={1.6} />
           <span>Co-Editor</span>
         </button>
         <button
@@ -97,7 +99,7 @@ export function RightInspector({
           className={`inspector-tab ${tab === 'outline' ? 'is-active' : ''}`}
           onClick={() => setTab('outline')}
         >
-          <ListTree size={13} />
+          <ListTree size={12} strokeWidth={1.6} />
           <span>Outline</span>
         </button>
         <button
@@ -105,8 +107,8 @@ export function RightInspector({
           className={`inspector-tab ${tab === 'craft' ? 'is-active' : ''}`}
           onClick={() => setTab('craft')}
         >
-          <Activity size={13} />
-          <span>Craft ({styleIssues.length})</span>
+          <Activity size={12} strokeWidth={1.6} />
+          <span>Craft{styleIssues.length > 0 ? ` · ${styleIssues.length}` : ''}</span>
         </button>
       </div>
 
@@ -115,18 +117,15 @@ export function RightInspector({
         {tab === 'ai' && (
           <>
             {!hasApiKey && (
-              <div className="ai-notice">
-                <strong>BYOK AI ready.</strong> Add a Gemini, Anthropic, or OpenAI key in{' '}
-                <button className="text-link-btn" onClick={onOpenSettings}>
-                  Settings
-                </button>{' '}
-                to run voice-calibrated passes & margin critiques. Local craft checks work offline.
-              </div>
+              <button className="quiet-key-strip" onClick={onOpenSettings}>
+                <span>Add Gemini, Claude, or OpenAI key</span>
+                <span className="quiet-key-arrow">Settings →</span>
+              </button>
             )}
 
             <div className="panel-block">
               <div className="panel-label-row">
-                <span className="panel-label">Voice Profile</span>
+                <span className="panel-label">Voice</span>
                 <button
                   id="btn-manage-voices"
                   className="text-link-btn"
@@ -150,36 +149,41 @@ export function RightInspector({
               </select>
 
               {activeVoice && (
-                <div className="voice-summary-card">
-                  <div>
-                    <strong>{activeVoice.tagline}</strong>
-                  </div>
-                  <div style={{ marginTop: 4 }}>{activeVoice.rhythm}</div>
-                  {activeVoice.bannedPatterns.length > 0 && (
-                    <div style={{ marginTop: 6, fontSize: 11, color: 'var(--ink-muted)' }}>
-                      Avoids: {activeVoice.bannedPatterns.slice(0, 4).join(' · ')}
+                <div className="voice-compact-block">
+                  <button
+                    className="voice-compact-toggle"
+                    onClick={() => setShowVoiceDetails((v) => !v)}
+                  >
+                    {showVoiceDetails ? (
+                      <ChevronDown size={11} strokeWidth={1.6} />
+                    ) : (
+                      <ChevronRight size={11} strokeWidth={1.6} />
+                    )}
+                    <span>{activeVoice.tagline}</span>
+                  </button>
+                  {showVoiceDetails && (
+                    <div className="voice-compact-details">
+                      <div>{activeVoice.rhythm}</div>
+                      {activeVoice.bannedPatterns.length > 0 && (
+                        <div style={{ marginTop: 4, color: 'var(--ink-muted)' }}>
+                          Avoids: {activeVoice.bannedPatterns.slice(0, 4).join(' · ')}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
               )}
             </div>
 
-            <div className="panel-block">
-              <div className="panel-label-row">
-                <span className="panel-label">
-                  Pinned Context ({pinnedContextDocs.length})
-                </span>
-              </div>
-              {pinnedContextDocs.length === 0 ? (
-                <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                  Click the pin icon on any Character Bible, outline, or note in the Library to
-                  ground AI edits.
+            {pinnedContextDocs.length > 0 && (
+              <div className="panel-block">
+                <div className="panel-label-row">
+                  <span className="panel-label">Context ({pinnedContextDocs.length})</span>
                 </div>
-              ) : (
                 <div className="context-chips">
                   {pinnedContextDocs.map((doc) => (
                     <span key={doc.path} className="context-chip">
-                      <Pin size={10} />
+                      <Pin size={10} strokeWidth={1.6} />
                       <span>{doc.name.replace(/\.[^.]+$/, '')}</span>
                       <button
                         onClick={() => onUnpinContext(doc.path)}
@@ -191,71 +195,76 @@ export function RightInspector({
                     </span>
                   ))}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
             <div className="panel-block">
               <div className="panel-label-row">
                 <span className="panel-label">
-                  Editorial Passes ({hasSelection ? 'Selection' : 'Whole Draft'})
+                  Passes · {hasSelection ? 'Selection' : 'Whole Draft'}
                 </span>
                 <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>
                   {PROVIDER_CATALOG[provider].label.split(' ')[0]}
                 </span>
               </div>
 
-              <div className="action-grid">
+              <div className="editorial-list">
                 <button
                   id="btn-ai-match-voice"
-                  className="editorial-btn"
+                  className="editorial-row-btn"
                   disabled={aiBusy}
                   onClick={() => onRunEditorial('match-voice')}
                 >
-                  <span className="editorial-btn-title">
-                    <Sparkles size={12} /> Match Voice
-                  </span>
-                  <span className="editorial-btn-desc">Align cadence & diction</span>
+                  <Sparkles size={13} strokeWidth={1.5} />
+                  <div className="editorial-row-text">
+                    <span className="editorial-btn-title">Match Voice</span>
+                    <span className="editorial-btn-desc">Align cadence &amp; diction</span>
+                  </div>
                 </button>
 
                 <button
                   id="btn-ai-tighten"
-                  className="editorial-btn"
+                  className="editorial-row-btn"
                   disabled={aiBusy}
                   onClick={() => onRunEditorial('tighten')}
                 >
-                  <span className="editorial-btn-title">
-                    <Scissors size={12} /> Tighten
-                  </span>
-                  <span className="editorial-btn-desc">Cut 20% clutter cleanly</span>
+                  <Scissors size={13} strokeWidth={1.5} />
+                  <div className="editorial-row-text">
+                    <span className="editorial-btn-title">Tighten</span>
+                    <span className="editorial-btn-desc">Cut 20% clutter cleanly</span>
+                  </div>
                 </button>
 
                 <button
                   id="btn-ai-dialogue"
-                  className="editorial-btn"
+                  className="editorial-row-btn"
                   disabled={aiBusy}
                   onClick={() =>
                     onRunEditorial(docKind === 'av' ? 'spoken-flow' : 'punch-dialogue')
                   }
                 >
-                  <span className="editorial-btn-title">
-                    <Volume2 size={12} />{' '}
-                    {docKind === 'av' ? 'Spoken Flow' : 'Punch Dialogue'}
-                  </span>
-                  <span className="editorial-btn-desc">
-                    {docKind === 'av' ? 'Natural breath & ear test' : 'Subtext & crisp beats'}
-                  </span>
+                  <Volume2 size={13} strokeWidth={1.5} />
+                  <div className="editorial-row-text">
+                    <span className="editorial-btn-title">
+                      {docKind === 'av' ? 'Spoken Flow' : 'Punch Dialogue'}
+                    </span>
+                    <span className="editorial-btn-desc">
+                      {docKind === 'av' ? 'Natural breath & ear test' : 'Subtext & crisp beats'}
+                    </span>
+                  </div>
                 </button>
 
                 <button
                   id="btn-ai-critique"
-                  className="editorial-btn"
+                  className="editorial-row-btn"
                   disabled={aiBusy}
                   onClick={() => onRunEditorial('critique')}
                 >
-                  <span className="editorial-btn-title">
-                    <MessageSquareText size={12} /> Margin Notes
-                  </span>
-                  <span className="editorial-btn-desc">Critique without rewriting</span>
+                  <MessageSquareText size={13} strokeWidth={1.5} />
+                  <div className="editorial-row-text">
+                    <span className="editorial-btn-title">Margin Notes</span>
+                    <span className="editorial-btn-desc">Critique without rewriting</span>
+                  </div>
                 </button>
               </div>
 
@@ -263,7 +272,7 @@ export function RightInspector({
                 <input
                   id="input-custom-editorial"
                   className="studio-input"
-                  placeholder="Custom editorial note… (e.g. 'make Mara colder')"
+                  placeholder="Custom note… (e.g. 'make Mara colder')"
                   value={customInstruction}
                   onChange={(e) => setCustomInstruction(e.target.value)}
                   disabled={aiBusy}
@@ -280,7 +289,7 @@ export function RightInspector({
               </form>
 
               {aiBusy && (
-                <div style={{ fontSize: 12, color: 'var(--accent)', fontFamily: 'var(--font-mono)' }}>
+                <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)', fontFamily: 'var(--font-mono)' }}>
                   Reviewing draft with {aiSettings.models[provider]}…
                 </div>
               )}
@@ -290,7 +299,7 @@ export function RightInspector({
 
             {marginNotes.length > 0 && (
               <div className="panel-block">
-                <div className="panel-label">Editor’s Margin Notes</div>
+                <div className="panel-label">Margin Notes</div>
                 {marginNotes.map((note) => (
                   <div key={note.id} className="margin-note-card">
                     <div className="panel-label-row">
@@ -313,7 +322,7 @@ export function RightInspector({
                 ? `Scenes & Beats (${outline.length})`
                 : docKind === 'av'
                   ? `Script Beats & Timing (${outline.length})`
-                  : `Document Headings (${outline.length})`}
+                  : `Headings (${outline.length})`}
             </div>
 
             {outline.length === 0 ? (
@@ -395,8 +404,7 @@ export function RightInspector({
 
             <div className="panel-block">
               <div className="panel-label-row">
-                <span className="panel-label">Style Check Flags ({styleIssues.length})</span>
-                <SlidersHorizontal size={12} color="var(--ink-muted)" />
+                <span className="panel-label">Style Flags ({styleIssues.length})</span>
               </div>
 
               {styleIssues.length === 0 ? (

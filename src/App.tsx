@@ -87,7 +87,13 @@ function isNarrowScreen(): boolean {
   return typeof window !== 'undefined' && window.innerWidth <= 820;
 }
 
+function isMacDesktopApp(): boolean {
+  if (!isTauriRuntime()) return false;
+  return /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+}
+
 export default function App() {
+  const isMacDesktop = useMemo(() => isMacDesktopApp(), []);
   const [rootPath, setRootPath] = useState('');
   const [runtimeMode, setRuntimeMode] = useState<'tauri' | 'remote' | 'browser'>('browser');
   const [needsPairing, setNeedsPairing] = useState(false);
@@ -98,6 +104,10 @@ export default function App() {
   const [documents, setDocuments] = useState<WorkspaceDocument[]>([]);
   const [meta, setMeta] = useState<SidecarMetadata>({ version: 1, docs: {}, voices: [] });
   const [activePath, setActivePath] = useState('');
+  const activePathRef = useRef('');
+  useEffect(() => {
+    activePathRef.current = activePath;
+  }, [activePath]);
   const [loading, setLoading] = useState(true);
   const [isSaved, setIsSaved] = useState(true);
 
@@ -196,8 +206,26 @@ export default function App() {
 
     startDiskWatcher(rootPath, (relPath) => {
       if (!active) return;
-      if (Date.now() - lastLocalSaveRef.current < 1500) return;
-      setExternalNotice(`External update detected in "${relPath}".`);
+      if (Date.now() - lastLocalSaveRef.current < 2000) return;
+      if (relPath !== activePathRef.current) {
+        // Silently sync non-active files in the background without interrupting flow
+        loadWorkspace(rootPath)
+          .then((ws) => {
+            if (!active) return;
+            setFolders(ws.folders);
+            setDocuments((prev) =>
+              ws.documents.map((fresh) => {
+                if (fresh.path === activePathRef.current) {
+                  return prev.find((p) => p.path === fresh.path) || fresh;
+                }
+                return fresh;
+              })
+            );
+          })
+          .catch(() => {});
+        return;
+      }
+      setExternalNotice(`"${relPath}" changed on disk.`);
     })
       .then((unlisten) => {
         if (active) cleanupDisk = unlisten;
@@ -729,6 +757,14 @@ export default function App() {
 
   const anyMobileDrawerOpen = showSidebar || showInspector;
 
+  const handleToggleSidebar = () => {
+    setShowSidebar((v) => {
+      const next = !v;
+      if (next && isNarrowScreen()) setShowInspector(false);
+      return next;
+    });
+  };
+
   return (
     <div
       className={`studio-shell ${isTyping ? 'is-typing' : ''}`}
@@ -736,260 +772,259 @@ export default function App() {
         if (isTyping) setIsTyping(false);
       }}
     >
-      <TopBar
-        docName={activeDoc.name}
-        docKind={activeDoc.kind}
-        isSaved={isSaved}
-        prefs={prefs}
-        showSidebar={showSidebar}
-        showPreview={showPreview}
-        showInspector={showInspector}
-        onToggleSidebar={() => {
-          setShowSidebar((v) => {
-            const next = !v;
-            if (next && isNarrowScreen()) setShowInspector(false);
-            return next;
-          });
-        }}
-        onTogglePreview={() => setShowPreview((v) => !v)}
-        onToggleInspector={() => {
-          setShowInspector((v) => {
-            const next = !v;
-            if (next && isNarrowScreen()) setShowSidebar(false);
-            return next;
-          });
-        }}
-        onUpdatePrefs={updatePrefs}
-        onOpenHistory={() => setShowHistoryDrawer(true)}
-        onOpenPublish={() => setShowPublishModal(true)}
-        onOpenSettings={() => openSettingsAt('general')}
-      />
-
-      {externalNotice && (
+      {anyMobileDrawerOpen && (
         <div
-          className="ai-notice"
-          style={{
-            borderRadius: 0,
-            borderLeft: 'none',
-            borderRight: 'none',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '7px 16px',
-            gap: 10,
+          className="mobile-drawer-scrim"
+          onClick={() => {
+            setShowSidebar(false);
+            setShowInspector(false);
           }}
-        >
-          <span>{externalNotice}</span>
-          <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
-            <button
-              className="primary-btn"
-              style={{ height: 26, fontSize: 11.5 }}
-              onClick={() => {
-                setExternalNotice(null);
-                hydrateWorkspace(rootPath);
-              }}
-            >
-              Reload
-            </button>
-            <button
-              className="secondary-btn"
-              style={{ height: 26, fontSize: 11.5 }}
-              onClick={() => setExternalNotice(null)}
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
+        />
       )}
 
-      <div className="workspace-body">
-        {anyMobileDrawerOpen && (
+      {showSidebar && (
+        <Sidebar
+          rootPath={rootPath}
+          runtimeMode={runtimeMode}
+          isMacDesktop={isMacDesktop}
+          folders={folders}
+          documents={documents}
+          activePath={activeDoc.path}
+          meta={meta}
+          onToggleSidebar={handleToggleSidebar}
+          onSelectDoc={handleSelectDoc}
+          onCreateDoc={handleCreateDoc}
+          onCreateFolder={handleCreateFolder}
+          onDeleteDoc={handleDeleteDoc}
+          onToggleFavorite={(path) =>
+            persistMeta((prev) => ({
+              ...prev,
+              docs: {
+                ...prev.docs,
+                [path]: { ...prev.docs[path], favorite: !prev.docs[path]?.favorite },
+              },
+            }))
+          }
+          onToggleContextPin={(path) =>
+            persistMeta((prev) => ({
+              ...prev,
+              docs: {
+                ...prev.docs,
+                [path]: {
+                  ...prev.docs[path],
+                  pinnedContext: !prev.docs[path]?.pinnedContext,
+                },
+              },
+            }))
+          }
+          onOpenFolderDialog={handleOpenFolderDialog}
+          onOpenQuickSwitcher={() => setShowQuickSwitcher(true)}
+        />
+      )}
+
+      <div className="main-column">
+        <TopBar
+          docName={activeDoc.name}
+          docKind={activeDoc.kind}
+          isSaved={isSaved}
+          isMacDesktop={isMacDesktop}
+          prefs={prefs}
+          showSidebar={showSidebar}
+          showPreview={showPreview}
+          showInspector={showInspector}
+          onToggleSidebar={handleToggleSidebar}
+          onTogglePreview={() => setShowPreview((v) => !v)}
+          onToggleInspector={() => {
+            setShowInspector((v) => {
+              const next = !v;
+              if (next && isNarrowScreen()) setShowSidebar(false);
+              return next;
+            });
+          }}
+          onUpdatePrefs={updatePrefs}
+          onOpenHistory={() => setShowHistoryDrawer(true)}
+          onOpenPublish={() => setShowPublishModal(true)}
+          onOpenSettings={() => openSettingsAt('general')}
+        />
+
+        {externalNotice && (
           <div
-            className="mobile-drawer-scrim"
-            onClick={() => {
-              setShowSidebar(false);
-              setShowInspector(false);
+            className="ai-notice"
+            style={{
+              borderRadius: 0,
+              borderLeft: 'none',
+              borderRight: 'none',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '7px 16px',
+              gap: 10,
             }}
-          />
+          >
+            <span>{externalNotice}</span>
+            <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+              <button
+                className="primary-btn"
+                style={{ height: 26, fontSize: 11.5 }}
+                onClick={() => {
+                  setExternalNotice(null);
+                  hydrateWorkspace(rootPath);
+                }}
+              >
+                Reload
+              </button>
+              <button
+                className="secondary-btn"
+                style={{ height: 26, fontSize: 11.5 }}
+                onClick={() => setExternalNotice(null)}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
         )}
 
-        {showSidebar && (
-          <Sidebar
-            rootPath={rootPath}
-            runtimeMode={runtimeMode}
-            folders={folders}
-            documents={documents}
-            activePath={activeDoc.path}
-            meta={meta}
-            onSelectDoc={handleSelectDoc}
-            onCreateDoc={handleCreateDoc}
-            onCreateFolder={handleCreateFolder}
-            onDeleteDoc={handleDeleteDoc}
-            onToggleFavorite={(path) =>
-              persistMeta((prev) => ({
-                ...prev,
-                docs: {
-                  ...prev.docs,
-                  [path]: { ...prev.docs[path], favorite: !prev.docs[path]?.favorite },
-                },
-              }))
-            }
-            onToggleContextPin={(path) =>
-              persistMeta((prev) => ({
-                ...prev,
-                docs: {
-                  ...prev.docs,
-                  [path]: {
-                    ...prev.docs[path],
-                    pinnedContext: !prev.docs[path]?.pinnedContext,
-                  },
-                },
-              }))
-            }
-            onOpenFolderDialog={handleOpenFolderDialog}
-            onOpenQuickSwitcher={() => setShowQuickSwitcher(true)}
-          />
-        )}
-
-        <div className="stage-container">
-          <EditorCanvas
-            content={activeDoc.content}
-            docKind={activeDoc.kind}
-            prefs={prefs}
-            styleIssues={styleIssues}
-            authorshipSpans={activeDocMeta.authorship || []}
-            pendingDiff={pendingDiff}
-            aiBusy={aiBusy}
-            jumpToLineRequest={jumpRequest}
-            onChange={handleContentChange}
-            onSelectionChange={setSelection}
-            onTypingActivity={handleTypingActivity}
-            onTriggerEditorial={handleRunEditorial}
-            onAcceptDiff={handleAcceptDiff}
-            onRejectDiff={() => setPendingDiff(null)}
-          />
-
-          {showPreview && (
-            <PreviewPane
-              docKind={activeDoc.kind}
+        <div className="workspace-body">
+          <div className="stage-container">
+            <EditorCanvas
               content={activeDoc.content}
-              speakingWpm={prefs.speakingWpm}
-              onOpenPublish={() => setShowPublishModal(true)}
+              docKind={activeDoc.kind}
+              prefs={prefs}
+              styleIssues={styleIssues}
+              authorshipSpans={activeDocMeta.authorship || []}
+              pendingDiff={pendingDiff}
+              aiBusy={aiBusy}
+              jumpToLineRequest={jumpRequest}
+              onChange={handleContentChange}
+              onSelectionChange={setSelection}
+              onTypingActivity={handleTypingActivity}
+              onTriggerEditorial={handleRunEditorial}
+              onAcceptDiff={handleAcceptDiff}
+              onRejectDiff={() => setPendingDiff(null)}
+            />
+
+            {showPreview && (
+              <PreviewPane
+                docKind={activeDoc.kind}
+                content={activeDoc.content}
+                speakingWpm={prefs.speakingWpm}
+                onOpenPublish={() => setShowPublishModal(true)}
+              />
+            )}
+          </div>
+
+          {showInspector && (
+            <RightInspector
+              docKind={activeDoc.kind}
+              outline={outline}
+              stats={stats}
+              styleIssues={styleIssues}
+              voices={meta.voices}
+              activeVoiceId={activeVoice?.id}
+              pinnedContextDocs={pinnedContextDocs}
+              aiSettings={aiSettings}
+              hasSelection={selection.text.trim().length > 0}
+              aiBusy={aiBusy}
+              aiError={aiError}
+              marginNotes={marginNotes}
+              onSelectVoice={(voiceProfileId) =>
+                persistMeta((prev) => ({
+                  ...prev,
+                  docs: {
+                    ...prev.docs,
+                    [activeDoc.path]: { ...prev.docs[activeDoc.path], voiceProfileId },
+                  },
+                }))
+              }
+              onOpenVoiceStudio={() => setShowVoiceModal(true)}
+              onOpenSettings={() => openSettingsAt('general')}
+              onRunEditorial={handleRunEditorial}
+              onJumpToLine={(line) => setJumpRequest({ line, seq: Date.now() })}
+              onUnpinContext={(path) =>
+                persistMeta((prev) => ({
+                  ...prev,
+                  docs: {
+                    ...prev.docs,
+                    [path]: { ...prev.docs[path], pinnedContext: false },
+                  },
+                }))
+              }
             />
           )}
         </div>
 
-        {showInspector && (
-          <RightInspector
-            docKind={activeDoc.kind}
-            outline={outline}
-            stats={stats}
-            styleIssues={styleIssues}
-            voices={meta.voices}
-            activeVoiceId={activeVoice?.id}
-            pinnedContextDocs={pinnedContextDocs}
-            aiSettings={aiSettings}
-            hasSelection={selection.text.trim().length > 0}
-            aiBusy={aiBusy}
-            aiError={aiError}
-            marginNotes={marginNotes}
-            onSelectVoice={(voiceProfileId) =>
-              persistMeta((prev) => ({
-                ...prev,
-                docs: {
-                  ...prev.docs,
-                  [activeDoc.path]: { ...prev.docs[activeDoc.path], voiceProfileId },
-                },
-              }))
-            }
-            onOpenVoiceStudio={() => setShowVoiceModal(true)}
-            onOpenSettings={() => openSettingsAt('general')}
-            onRunEditorial={handleRunEditorial}
-            onJumpToLine={(line) => setJumpRequest({ line, seq: Date.now() })}
-            onUnpinContext={(path) =>
-              persistMeta((prev) => ({
-                ...prev,
-                docs: {
-                  ...prev.docs,
-                  [path]: { ...prev.docs[path], pinnedContext: false },
-                },
-              }))
-            }
-          />
-        )}
-      </div>
-
-      <footer className="statusbar chrome-fade">
-        <div className="statusbar-group">
-          <span>{stats.words} words</span>
-          {activeDoc.kind === 'fountain' && (
-            <span>
-              ~{stats.scriptPages}p · {stats.sceneCount} scenes
-            </span>
-          )}
-          {activeDoc.kind === 'av' && (
-            <span>
-              {stats.spokenWords} spoken · ~{formatDuration(stats.spokenDurationSec)}
-            </span>
-          )}
-          {activeDoc.kind === 'markdown' && <span>{stats.readingMinutes} min read</span>}
-          <span className="statusbar-hide-mobile">Rhythm: {stats.sentenceLengthVariance}</span>
-        </div>
-
-        <div className="statusbar-group">
-          {runtimeMode === 'remote' && (
-            <span>
-              {offlineQueuedCount > 0
-                ? `Offline (${offlineQueuedCount} queued)`
-                : remoteWsConnected
-                  ? 'Remote · Live'
-                  : 'Remote · Reconnecting'}
-            </span>
-          )}
-          {runtimeMode !== 'remote' && (
-            <button
-              id="btn-status-remote"
-              className="statusbar-hide-mobile"
-              onClick={() => openSettingsAt('remote')}
-              style={{ color: 'inherit', fontSize: 'inherit', padding: 0 }}
-              title="Remote Access (Phone & Laptop Web Companion)"
-            >
-              {remoteConfig.enabled ? 'Remote: On' : 'Remote: Off'}
-            </button>
-          )}
-          <button
-            id="btn-status-history"
-            className="statusbar-hide-mobile"
-            onClick={() => setShowHistoryDrawer(true)}
-            style={{ color: 'inherit', fontSize: 'inherit', padding: 0 }}
-            title="Open Draft History & Cloud Backups"
-          >
-            {backupConfig.githubAutoBackup || backupConfig.driveAutoBackup
-              ? 'Cloud Backup: On'
-              : 'Snapshots: Local'}
-          </button>
-          <button
-            id="btn-status-connections"
-            className="statusbar-hide-mobile"
-            onClick={() => openSettingsAt('connections')}
-            style={{ color: 'inherit', fontSize: 'inherit', padding: 0 }}
-            title="Manage Publishing & Backup Connections"
-          >
-            {connectedCount > 0 ? `${connectedCount} connected` : 'Connect accounts'}
-          </button>
-          {activeVoice && <span className="statusbar-hide-mobile">Voice: {activeVoice.name}</span>}
-          <span className="authorship-indicator">
-            {aiLineCount > 0 ? (
-              <>
-                <span className="authorship-swatch" />
-                <span>{aiLineCount} AI lines</span>
-              </>
-            ) : (
-              <span>Human draft</span>
+        <footer className="statusbar chrome-fade">
+          <div className="statusbar-group">
+            <span>{stats.words} words</span>
+            {activeDoc.kind === 'fountain' && (
+              <span>
+                ~{stats.scriptPages}p · {stats.sceneCount} scenes
+              </span>
             )}
-          </span>
-        </div>
-      </footer>
+            {activeDoc.kind === 'av' && (
+              <span>
+                {stats.spokenWords} spoken · ~{formatDuration(stats.spokenDurationSec)}
+              </span>
+            )}
+            {activeDoc.kind === 'markdown' && <span>{stats.readingMinutes} min read</span>}
+            <span className="statusbar-hide-mobile">Rhythm: {stats.sentenceLengthVariance}</span>
+          </div>
+
+          <div className="statusbar-group">
+            {runtimeMode === 'remote' && (
+              <span>
+                {offlineQueuedCount > 0
+                  ? `Offline (${offlineQueuedCount} queued)`
+                  : remoteWsConnected
+                    ? 'Remote · Live'
+                    : 'Remote · Reconnecting'}
+              </span>
+            )}
+            {runtimeMode !== 'remote' && (
+              <button
+                id="btn-status-remote"
+                className="statusbar-hide-mobile"
+                onClick={() => openSettingsAt('remote')}
+                style={{ color: 'inherit', fontSize: 'inherit', padding: 0 }}
+                title="Remote Access (Phone & Laptop Web Companion)"
+              >
+                {remoteConfig.enabled ? 'Remote: On' : 'Remote: Off'}
+              </button>
+            )}
+            <button
+              id="btn-status-history"
+              className="statusbar-hide-mobile"
+              onClick={() => setShowHistoryDrawer(true)}
+              style={{ color: 'inherit', fontSize: 'inherit', padding: 0 }}
+              title="Open Draft History & Cloud Backups"
+            >
+              {backupConfig.githubAutoBackup || backupConfig.driveAutoBackup
+                ? 'Cloud Backup: On'
+                : 'Snapshots: Local'}
+            </button>
+            <button
+              id="btn-status-connections"
+              className="statusbar-hide-mobile"
+              onClick={() => openSettingsAt('connections')}
+              style={{ color: 'inherit', fontSize: 'inherit', padding: 0 }}
+              title="Manage Publishing & Backup Connections"
+            >
+              {connectedCount > 0 ? `${connectedCount} connected` : 'Connect accounts'}
+            </button>
+            {activeVoice && <span className="statusbar-hide-mobile">Voice: {activeVoice.name}</span>}
+            <span className="authorship-indicator">
+              {aiLineCount > 0 ? (
+                <>
+                  <span className="authorship-swatch" />
+                  <span>{aiLineCount} AI lines</span>
+                </>
+              ) : (
+                <span>Human draft</span>
+              )}
+            </span>
+          </div>
+        </footer>
+      </div>
 
       {showVoiceModal && (
         <VoiceProfilesModal

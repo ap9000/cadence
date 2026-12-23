@@ -194,11 +194,26 @@ export function EditorCanvas({
   const renderStyledTokens = (text: string, lineStartOffset: number, lineIssues: StyleIssue[]) => {
     if (!text) return '\u200b';
 
-    // Split by words and punctuation/whitespace while preserving exact characters
-    const parts = text.split(/(\s+|[.,!?;:()[\]"'—–]+)/);
-    let cursor = lineStartOffset;
+    // Gently dim Markdown structural prefixes (#, ##, >, -) with identical character advance width
+    let prefixNode: React.ReactNode = null;
+    let bodyText = text;
+    let bodyOffset = lineStartOffset;
 
-    return parts.map((part, idx) => {
+    if (docKind === 'markdown' || docKind === 'av') {
+      const prefixMatch = text.match(/^(#{1,4}\s+|>\s?|[-*+]\s+)/);
+      if (prefixMatch) {
+        const prefix = prefixMatch[1];
+        prefixNode = <span className="ed-md-marker">{prefix}</span>;
+        bodyText = text.slice(prefix.length);
+        bodyOffset = lineStartOffset + prefix.length;
+      }
+    }
+
+    // Split by words and punctuation/whitespace while preserving exact characters
+    const parts = bodyText.split(/(\s+|[.,!?;:()[\]"'—–]+)/);
+    let cursor = bodyOffset;
+
+    const bodyNodes = parts.map((part, idx) => {
       const partStart = cursor;
       const partEnd = cursor + part.length;
       cursor = partEnd;
@@ -234,6 +249,13 @@ export function EditorCanvas({
         <span key={idx}>{part}</span>
       );
     });
+
+    return (
+      <>
+        {prefixNode}
+        {bodyNodes}
+      </>
+    );
   };
 
   const getSemanticLineClass = (line: string, idx: number): string => {

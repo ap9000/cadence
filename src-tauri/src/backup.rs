@@ -819,20 +819,27 @@ pub fn start_workspace_watcher(app: tauri::AppHandle, root: String) -> Result<()
     }
 
     std::thread::spawn(move || {
+        let started_at = Instant::now();
+        let startup_grace = Duration::from_secs(3);
         let mut recent_emits: HashMap<String, Instant> = HashMap::new();
-        let debounce_window = Duration::from_millis(250);
+        let debounce_window = Duration::from_millis(500);
 
         while let Ok(event_res) = rx.recv() {
             let Ok(event) = event_res else {
                 continue;
             };
 
+            let now = Instant::now();
+            if now.duration_since(started_at) < startup_grace {
+                continue;
+            }
+
             match event.kind {
+                EventKind::Modify(notify::event::ModifyKind::Metadata(_)) => continue,
                 EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) => {}
                 _ => continue,
             }
 
-            let now = Instant::now();
             for path in event.paths {
                 let rel_opt = path.strip_prefix(&root_path).ok().or_else(|| {
                     canonical_root

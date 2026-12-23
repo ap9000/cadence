@@ -8,6 +8,7 @@ import {
   FolderOpen,
   FolderPlus,
   Mic,
+  PanelLeft,
   Pin,
   Search,
   Star,
@@ -18,10 +19,12 @@ import type { DocKind, SidecarMetadata, WorkspaceDocument } from '../types';
 interface SidebarProps {
   rootPath: string;
   runtimeMode: 'tauri' | 'remote' | 'browser';
+  isMacDesktop: boolean;
   folders: string[];
   documents: WorkspaceDocument[];
   activePath: string;
   meta: SidecarMetadata;
+  onToggleSidebar: () => void;
   onSelectDoc: (path: string) => void;
   onCreateDoc: (kind: DocKind, folder?: string) => void;
   onCreateFolder: (name: string) => void;
@@ -37,10 +40,12 @@ type LibraryFilter = 'all' | 'favorites' | 'scripts';
 export function Sidebar({
   rootPath,
   runtimeMode,
+  isMacDesktop,
   folders,
   documents,
   activePath,
   meta,
+  onToggleSidebar,
   onSelectDoc,
   onCreateDoc,
   onCreateFolder,
@@ -95,9 +100,9 @@ export function Sidebar({
   };
 
   const renderDocIcon = (kind: DocKind) => {
-    if (kind === 'fountain') return <Clapperboard size={13} />;
-    if (kind === 'av') return <Mic size={13} />;
-    return <FileText size={13} />;
+    if (kind === 'fountain') return <Clapperboard size={13} strokeWidth={1.5} />;
+    if (kind === 'av') return <Mic size={13} strokeWidth={1.5} />;
+    return <FileText size={13} strokeWidth={1.5} />;
   };
 
   const renderDocRow = (doc: WorkspaceDocument, isRoot = false) => {
@@ -117,7 +122,7 @@ export function Sidebar({
         }}
       >
         <div className="doc-row-main">
-          {renderDocIcon(doc.kind)}
+          <span className="doc-row-icon">{renderDocIcon(doc.kind)}</span>
           <span className="doc-row-name" title={doc.path}>
             {cleanName}
           </span>
@@ -126,23 +131,31 @@ export function Sidebar({
           )}
         </div>
 
-        <div
-          className={`doc-row-actions ${docMeta.pinnedContext || docMeta.favorite ? 'has-pin' : ''}`}
-          onClick={(e) => e.stopPropagation()}
-        >
+        {/* Quiet resting indicator (max 1 subtle mark, hidden when hovering to reveal actions) */}
+        {(docMeta.pinnedContext || docMeta.favorite) && (
+          <span className="doc-row-resting-badge" aria-hidden="true">
+            {docMeta.pinnedContext ? (
+              <Pin size={10} strokeWidth={1.7} />
+            ) : (
+              <Star size={10} fill="currentColor" strokeWidth={1.5} />
+            )}
+          </span>
+        )}
+
+        <div className="doc-row-actions" onClick={(e) => e.stopPropagation()}>
           <button
             className={`mini-action ${docMeta.pinnedContext ? 'is-pinned' : ''}`}
             onClick={() => onToggleContextPin(doc.path)}
             title={docMeta.pinnedContext ? 'Pinned as AI Context' : 'Pin as AI Context'}
           >
-            <Pin size={11} />
+            <Pin size={11} strokeWidth={1.6} />
           </button>
           <button
             className={`mini-action ${docMeta.favorite ? 'is-pinned' : ''}`}
             onClick={() => onToggleFavorite(doc.path)}
             title={docMeta.favorite ? 'Remove favorite' : 'Favorite'}
           >
-            <Star size={11} fill={docMeta.favorite ? 'currentColor' : 'none'} />
+            <Star size={11} fill={docMeta.favorite ? 'currentColor' : 'none'} strokeWidth={1.6} />
           </button>
           {documents.length > 1 && (
             <button
@@ -150,7 +163,7 @@ export function Sidebar({
               onClick={() => onDeleteDoc(doc.path)}
               title="Delete document"
             >
-              <Trash2 size={11} />
+              <Trash2 size={11} strokeWidth={1.6} />
             </button>
           )}
         </div>
@@ -158,21 +171,41 @@ export function Sidebar({
     );
   };
 
+  const folderBasename = rootPath.split('/').filter(Boolean).pop() || 'Workspace';
+
   return (
     <aside className="sidebar" aria-label="Document Library">
-      <div className="sidebar-brand">
-        <div className="brand-mark">
-          <span className="brand-dot" />
-          <span>Cadence</span>
+      {/* Native full-height macOS titlebar zone: traffic lights sit cleanly on the left */}
+      <div
+        className={`sidebar-titlebar ${isMacDesktop ? 'mac-inset' : ''}`}
+        data-tauri-drag-region
+      >
+        {!isMacDesktop && (
+          <div className="brand-mark" data-tauri-drag-region>
+            <span className="brand-dot" />
+            <span>Cadence</span>
+          </div>
+        )}
+        <div className="sidebar-titlebar-actions">
+          <button
+            id="btn-new-folder"
+            className="icon-btn icon-only"
+            onClick={() => setCreatingFolder((v) => !v)}
+            title="New folder"
+            aria-label="New folder"
+          >
+            <FolderPlus size={14} strokeWidth={1.5} />
+          </button>
+          <button
+            id="btn-toggle-sidebar"
+            className="icon-btn icon-only"
+            onClick={onToggleSidebar}
+            title="Hide Library (⌘\)"
+            aria-label="Hide Library"
+          >
+            <PanelLeft size={15} strokeWidth={1.5} />
+          </button>
         </div>
-        <button
-          id="btn-new-folder"
-          className="mini-action"
-          onClick={() => setCreatingFolder((v) => !v)}
-          title="New folder"
-        >
-          <FolderPlus size={14} />
-        </button>
       </div>
 
       <button
@@ -181,8 +214,8 @@ export function Sidebar({
         onClick={onOpenQuickSwitcher}
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <Search size={12} />
-          <span>Jump to doc…</span>
+          <Search size={12} strokeWidth={1.6} />
+          <span>Search…</span>
         </span>
         <span className="kbd-hint">⌘K</span>
       </button>
@@ -192,7 +225,7 @@ export function Sidebar({
           className={`filter-tab ${filter === 'all' ? 'is-active' : ''}`}
           onClick={() => setFilter('all')}
         >
-          All ({documents.length})
+          All
         </button>
         <button
           className={`filter-tab ${filter === 'scripts' ? 'is-active' : ''}`}
@@ -209,7 +242,7 @@ export function Sidebar({
       </div>
 
       {creatingFolder && (
-        <form onSubmit={handleFolderSubmit} style={{ padding: '0 10px 8px' }}>
+        <form onSubmit={handleFolderSubmit} style={{ padding: '4px 10px 8px' }}>
           <input
             autoFocus
             className="studio-input"
@@ -230,14 +263,18 @@ export function Sidebar({
           const docs = grouped.get(folder) || [];
           const isCollapsed = Boolean(collapsed[folder]);
           return (
-            <div key={folder} style={{ marginTop: 4 }}>
+            <div key={folder} style={{ marginTop: 6 }}>
               <button className="folder-header" onClick={() => toggleFolder(folder)}>
                 <span className="folder-header-left">
-                  {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                  <Folder size={13} />
+                  {isCollapsed ? (
+                    <ChevronRight size={12} strokeWidth={1.6} />
+                  ) : (
+                    <ChevronDown size={12} strokeWidth={1.6} />
+                  )}
+                  <Folder size={12} strokeWidth={1.5} />
                   <span>{folder}</span>
                 </span>
-                <span style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>{docs.length}</span>
+                <span className="folder-count">{docs.length}</span>
               </button>
               {!isCollapsed && (
                 <div>
@@ -270,7 +307,7 @@ export function Sidebar({
             onClick={() => onCreateDoc('markdown')}
             title="New Markdown Prose (.md)"
           >
-            <FileText size={11} />
+            <FileText size={11} strokeWidth={1.5} />
             <span>Prose</span>
           </button>
           <button
@@ -279,7 +316,7 @@ export function Sidebar({
             onClick={() => onCreateDoc('fountain', 'Scripts')}
             title="New Fountain Screenplay (.fountain)"
           >
-            <Clapperboard size={11} />
+            <Clapperboard size={11} strokeWidth={1.5} />
             <span>Script</span>
           </button>
           <button
@@ -288,7 +325,7 @@ export function Sidebar({
             onClick={() => onCreateDoc('av', 'Scripts')}
             title="New Spoken AV Video Script (.av.md)"
           >
-            <Mic size={11} />
+            <Mic size={11} strokeWidth={1.5} />
             <span>AV</span>
           </button>
         </div>
@@ -299,12 +336,12 @@ export function Sidebar({
           onClick={onOpenFolderDialog}
           title={
             runtimeMode === 'tauri'
-              ? `Open another local folder (current: ${rootPath})`
-              : 'Running in browser preview mode. Use Tauri desktop app to mount any folder on disk.'
+              ? `Open another local folder (${rootPath})`
+              : rootPath
           }
         >
-          <span className="workspace-path-text">{rootPath}</span>
-          <FolderOpen size={12} style={{ flexShrink: 0 }} />
+          <span className="workspace-path-text">{folderBasename}</span>
+          <FolderOpen size={12} strokeWidth={1.5} style={{ flexShrink: 0 }} />
         </button>
       </div>
     </aside>

@@ -13,6 +13,7 @@ interface TopBarProps {
   docName: string;
   docKind: DocKind;
   isSaved: boolean;
+  isMacDesktop: boolean;
   prefs: AppPreferences;
   showSidebar: boolean;
   showPreview: boolean;
@@ -49,6 +50,7 @@ export function TopBar({
   docName,
   docKind,
   isSaved,
+  isMacDesktop,
   prefs,
   showSidebar,
   showPreview,
@@ -88,27 +90,40 @@ export function TopBar({
     prefs.syntaxHighlight ||
     prefs.styleCheck;
 
-  return (
-    <header className="topbar chrome-fade">
-      <div className="topbar-left">
-        <button
-          id="btn-toggle-sidebar"
-          className={`icon-btn icon-only ${showSidebar ? 'is-active' : ''}`}
-          onClick={onToggleSidebar}
-          title="Toggle Library (⌘\)"
-          aria-label="Toggle Library"
-        >
-          <PanelLeft size={15} strokeWidth={1.6} />
-        </button>
+  // When the full-height sidebar is collapsed on macOS, reserve the 78px traffic-light zone
+  const needsMacInset = isMacDesktop && !showSidebar;
 
-        <div className="doc-title-bar">
-          <h1 className="doc-title-heading" title={docName}>
+  return (
+    <header
+      className={`topbar chrome-fade ${needsMacInset ? 'mac-inset' : ''}`}
+      data-tauri-drag-region
+    >
+      <div className="topbar-left" data-tauri-drag-region>
+        {!showSidebar && (
+          <button
+            id="btn-toggle-sidebar"
+            className="icon-btn icon-only"
+            onClick={onToggleSidebar}
+            title="Show Library (⌘\)"
+            aria-label="Show Library"
+          >
+            <PanelLeft size={15} strokeWidth={1.5} />
+          </button>
+        )}
+
+        <div className="doc-title-bar" data-tauri-drag-region>
+          <h1 className="doc-title-heading" title={docName} data-tauri-drag-region>
             {docName.replace(/\.(av\.md|fountain|md|txt)$/i, '')}
           </h1>
-          <span className="format-badge">{KIND_LABELS[docKind]}</span>
+          <span className="format-badge" data-tauri-drag-region>
+            {KIND_LABELS[docKind]}
+          </span>
           {!isSaved && <span className="save-dot">· Editing</span>}
         </div>
       </div>
+
+      {/* Native macOS drag spacer */}
+      <div className="topbar-drag-spacer" data-tauri-drag-region />
 
       <div className="topbar-right">
         {/* Quiet Aa Appearance & Craft Popover */}
@@ -127,7 +142,6 @@ export function TopBar({
 
           {showAppearance && (
             <div className="appearance-popover" id="appearance-popover" role="dialog" aria-label="Appearance & Craft">
-              {/* Theme Swatches */}
               <div className="popover-section">
                 <div className="popover-label">Theme</div>
                 <div className="theme-swatch-grid">
@@ -150,7 +164,6 @@ export function TopBar({
                 </div>
               </div>
 
-              {/* Typeface & Size */}
               <div className="popover-section">
                 <div className="popover-label-row">
                   <span className="popover-label">Typeface</span>
@@ -186,7 +199,6 @@ export function TopBar({
                 </div>
               </div>
 
-              {/* Focus Mode */}
               <div className="popover-section">
                 <div className="popover-label">Focus Mode</div>
                 <div className="segmented-row">
@@ -203,7 +215,6 @@ export function TopBar({
                 </div>
               </div>
 
-              {/* Craft Toggles */}
               <div className="popover-section">
                 <div className="popover-label">Drafting Craft</div>
                 <div className="craft-toggle-list">
@@ -246,7 +257,7 @@ export function TopBar({
           onClick={onTogglePreview}
           title="Toggle Preview (⌘P)"
         >
-          <Eye size={14} strokeWidth={1.6} />
+          <Eye size={14} strokeWidth={1.5} />
           <span>Preview</span>
         </button>
 
@@ -257,7 +268,7 @@ export function TopBar({
           title="Draft History & Backups (⌘⇧H)"
           aria-label="Draft History"
         >
-          <History size={14} strokeWidth={1.6} />
+          <History size={14} strokeWidth={1.5} />
         </button>
 
         <button
@@ -266,7 +277,7 @@ export function TopBar({
           onClick={onOpenPublish}
           title="Publish & Export (⌘⇧P)"
         >
-          <Send size={13} strokeWidth={1.6} />
+          <Send size={13} strokeWidth={1.5} />
           <span>Publish</span>
         </button>
 
@@ -279,7 +290,7 @@ export function TopBar({
           title="Toggle Studio Inspector"
           aria-label="Toggle Studio Inspector"
         >
-          <PanelRight size={15} strokeWidth={1.6} />
+          <PanelRight size={15} strokeWidth={1.5} />
         </button>
 
         <button
@@ -289,7 +300,7 @@ export function TopBar({
           title="Settings, Connections & Backup (⌘,)"
           aria-label="Settings"
         >
-          <Settings size={14} strokeWidth={1.6} />
+          <Settings size={14} strokeWidth={1.5} />
         </button>
       </div>
     </header>
