@@ -1,6 +1,6 @@
 export type DocKind = 'markdown' | 'fountain' | 'av';
 
-export type ThemeMode = 'paper' | 'daylight' | 'ink';
+export type ThemeMode = 'paper' | 'light' | 'graphite' | 'midnight';
 
 export type EditorFont = 'mono' | 'serif' | 'sans';
 

@@ -312,7 +312,17 @@ export function loadPreferences(): AppPreferences {
   try {
     const raw = localStorage.getItem(LS_PREFS);
     if (!raw) return DEFAULT_PREFERENCES;
-    return { ...DEFAULT_PREFERENCES, ...(JSON.parse(raw) as Partial<AppPreferences>) };
+    const parsed = JSON.parse(raw) as Partial<AppPreferences> & { theme?: string };
+    const themeMap: Record<string, AppPreferences['theme']> = {
+      paper: 'paper',
+      light: 'light',
+      daylight: 'light',
+      graphite: 'graphite',
+      ink: 'graphite',
+      midnight: 'midnight',
+    };
+    const migratedTheme = parsed.theme ? themeMap[parsed.theme] || 'paper' : DEFAULT_PREFERENCES.theme;
+    return { ...DEFAULT_PREFERENCES, ...parsed, theme: migratedTheme };
   } catch {
     return DEFAULT_PREFERENCES;
   }

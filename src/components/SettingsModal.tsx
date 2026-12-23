@@ -233,6 +233,29 @@ export function SettingsModal({
 
               <hr style={{ border: 'none', borderTop: '1px solid var(--border-hairline)', margin: '4px 0' }} />
 
+              <div className="field-group">
+                <label className="field-label">Minimal Theme</label>
+                <div className="theme-swatch-grid">
+                  {([
+                    { id: 'paper', label: 'Paper', bg: '#faf9f6', ink: '#1a1a18' },
+                    { id: 'light', label: 'Light', bg: '#ffffff', ink: '#141414' },
+                    { id: 'graphite', label: 'Graphite', bg: '#1a1a1a', ink: '#e8e8e5' },
+                    { id: 'midnight', label: 'Midnight', bg: '#0d0d0d', ink: '#e0e0dc' },
+                  ] as const).map((t) => (
+                    <button
+                      key={t.id}
+                      className={`theme-swatch-btn ${prefs.theme === t.id ? 'is-selected' : ''}`}
+                      onClick={() => onUpdatePrefs({ theme: t.id })}
+                    >
+                      <span className="theme-swatch-chip" style={{ background: t.bg, color: t.ink }}>
+                        Aa
+                      </span>
+                      <span className="theme-swatch-name">{t.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
                 <div className="field-group">
                   <label className="field-label">Editor Font Size ({prefs.fontSize}px)</label>

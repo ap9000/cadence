@@ -1,16 +1,11 @@
+import { useEffect, useRef, useState } from 'react';
 import {
-  AlignCenter,
-  BookOpen,
   Eye,
-  Focus,
   History,
   PanelLeft,
   PanelRight,
   Send,
   Settings,
-  Sparkles,
-  Type,
-  Wand2,
 } from 'lucide-react';
 import type { AppPreferences, DocKind, FocusMode, ThemeMode } from '../types';
 
@@ -37,8 +32,18 @@ const KIND_LABELS: Record<DocKind, string> = {
   av: 'AV Script',
 };
 
-const FOCUS_CYCLE: FocusMode[] = ['off', 'sentence', 'paragraph'];
-const THEME_CYCLE: ThemeMode[] = ['paper', 'daylight', 'ink'];
+const THEME_SWATCHES: { id: ThemeMode; label: string; bg: string; ink: string }[] = [
+  { id: 'paper', label: 'Paper', bg: '#faf9f6', ink: '#1a1a18' },
+  { id: 'light', label: 'Light', bg: '#ffffff', ink: '#141414' },
+  { id: 'graphite', label: 'Graphite', bg: '#1a1a1a', ink: '#e8e8e5' },
+  { id: 'midnight', label: 'Midnight', bg: '#0d0d0d', ink: '#e0e0dc' },
+];
+
+const FOCUS_OPTIONS: { id: FocusMode; label: string }[] = [
+  { id: 'off', label: 'Off' },
+  { id: 'sentence', label: 'Sentence' },
+  { id: 'paragraph', label: 'Paragraph' },
+];
 
 export function TopBar({
   docName,
@@ -56,21 +61,32 @@ export function TopBar({
   onOpenPublish,
   onOpenSettings,
 }: TopBarProps) {
-  const cycleFocus = () => {
-    const next = FOCUS_CYCLE[(FOCUS_CYCLE.indexOf(prefs.focusMode) + 1) % FOCUS_CYCLE.length];
-    onUpdatePrefs({ focusMode: next });
-  };
+  const [showAppearance, setShowAppearance] = useState(false);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
 
-  const cycleTheme = () => {
-    const next = THEME_CYCLE[(THEME_CYCLE.indexOf(prefs.theme) + 1) % THEME_CYCLE.length];
-    onUpdatePrefs({ theme: next });
-  };
+  useEffect(() => {
+    if (!showAppearance) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+        setShowAppearance(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowAppearance(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [showAppearance]);
 
-  const cycleFont = () => {
-    const fonts: AppPreferences['font'][] = ['mono', 'serif', 'sans'];
-    const next = fonts[(fonts.indexOf(prefs.font) + 1) % fonts.length];
-    onUpdatePrefs({ font: next });
-  };
+  const hasCraftActive =
+    prefs.focusMode !== 'off' ||
+    prefs.typewriterScroll ||
+    prefs.syntaxHighlight ||
+    prefs.styleCheck;
 
   return (
     <header className="topbar chrome-fade">
@@ -82,97 +98,155 @@ export function TopBar({
           title="Toggle Library (⌘\)"
           aria-label="Toggle Library"
         >
-          <PanelLeft size={16} />
+          <PanelLeft size={15} strokeWidth={1.6} />
         </button>
-
-        <div className="topbar-divider" />
 
         <div className="doc-title-bar">
           <h1 className="doc-title-heading" title={docName}>
             {docName.replace(/\.(av\.md|fountain|md|txt)$/i, '')}
           </h1>
           <span className="format-badge">{KIND_LABELS[docKind]}</span>
-          <span className="save-dot">{isSaved ? 'Saved' : 'Editing…'}</span>
+          {!isSaved && <span className="save-dot">· Editing</span>}
         </div>
       </div>
 
       <div className="topbar-right">
-        <button
-          id="btn-focus-mode"
-          className={`icon-btn ${prefs.focusMode !== 'off' ? 'is-active' : ''}`}
-          onClick={cycleFocus}
-          title="Focus Mode: Off / Sentence / Paragraph"
-        >
-          <Focus size={14} />
-          <span>
-            {prefs.focusMode === 'off'
-              ? 'Focus'
-              : prefs.focusMode === 'sentence'
-                ? 'Sentence'
-                : 'Paragraph'}
-          </span>
-        </button>
+        {/* Quiet Aa Appearance & Craft Popover */}
+        <div className="popover-anchor" ref={popoverRef}>
+          <button
+            id="btn-appearance-menu"
+            className={`icon-btn ${showAppearance || hasCraftActive ? 'is-active' : ''}`}
+            onClick={() => setShowAppearance((v) => !v)}
+            title="Themes, Typography, Focus & Craft"
+            aria-expanded={showAppearance}
+          >
+            <span style={{ fontFamily: 'var(--font-serif)', fontSize: 13.5, letterSpacing: '-0.02em' }}>
+              Aa
+            </span>
+          </button>
 
-        <button
-          id="btn-typewriter"
-          className={`icon-btn icon-only ${prefs.typewriterScroll ? 'is-active' : ''}`}
-          onClick={() => onUpdatePrefs({ typewriterScroll: !prefs.typewriterScroll })}
-          title="Typewriter Scroll (center active line)"
-          aria-label="Typewriter Scroll"
-        >
-          <AlignCenter size={15} />
-        </button>
+          {showAppearance && (
+            <div className="appearance-popover" id="appearance-popover" role="dialog" aria-label="Appearance & Craft">
+              {/* Theme Swatches */}
+              <div className="popover-section">
+                <div className="popover-label">Theme</div>
+                <div className="theme-swatch-grid">
+                  {THEME_SWATCHES.map((t) => (
+                    <button
+                      key={t.id}
+                      id={`btn-theme-${t.id}`}
+                      className={`theme-swatch-btn ${prefs.theme === t.id ? 'is-selected' : ''}`}
+                      onClick={() => onUpdatePrefs({ theme: t.id })}
+                    >
+                      <span
+                        className="theme-swatch-chip"
+                        style={{ background: t.bg, color: t.ink }}
+                      >
+                        Aa
+                      </span>
+                      <span className="theme-swatch-name">{t.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-        <button
-          id="btn-syntax-highlight"
-          className={`icon-btn ${prefs.syntaxHighlight ? 'is-active' : ''}`}
-          onClick={() => onUpdatePrefs({ syntaxHighlight: !prefs.syntaxHighlight })}
-          title="Syntax Highlighting (parts of speech)"
-        >
-          <Wand2 size={14} />
-          <span>Syntax</span>
-        </button>
+              {/* Typeface & Size */}
+              <div className="popover-section">
+                <div className="popover-label-row">
+                  <span className="popover-label">Typeface</span>
+                  <div className="size-stepper">
+                    <button
+                      className="size-step-btn"
+                      onClick={() => onUpdatePrefs({ fontSize: Math.max(13, prefs.fontSize - 1) })}
+                      aria-label="Decrease font size"
+                    >
+                      −
+                    </button>
+                    <span className="size-step-val">{prefs.fontSize}</span>
+                    <button
+                      className="size-step-btn"
+                      onClick={() => onUpdatePrefs({ fontSize: Math.min(22, prefs.fontSize + 1) })}
+                      aria-label="Increase font size"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+                <div className="segmented-row">
+                  {(['mono', 'serif', 'sans'] as const).map((f) => (
+                    <button
+                      key={f}
+                      id={`btn-font-${f}`}
+                      className={`segmented-btn ${prefs.font === f ? 'is-selected' : ''}`}
+                      onClick={() => onUpdatePrefs({ font: f })}
+                    >
+                      {f === 'mono' ? 'Mono' : f === 'serif' ? 'Serif' : 'Sans'}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-        <button
-          id="btn-style-check"
-          className={`icon-btn ${prefs.styleCheck ? 'is-active' : ''}`}
-          onClick={() => onUpdatePrefs({ styleCheck: !prefs.styleCheck })}
-          title="Style Check (clichés, filler, passive voice)"
-        >
-          <BookOpen size={14} />
-          <span>Style</span>
-        </button>
+              {/* Focus Mode */}
+              <div className="popover-section">
+                <div className="popover-label">Focus Mode</div>
+                <div className="segmented-row">
+                  {FOCUS_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      id={`btn-focus-${opt.id}`}
+                      className={`segmented-btn ${prefs.focusMode === opt.id ? 'is-selected' : ''}`}
+                      onClick={() => onUpdatePrefs({ focusMode: opt.id })}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-        <div className="topbar-divider" />
-
-        <button
-          id="btn-cycle-font"
-          className="icon-btn"
-          onClick={cycleFont}
-          title="Switch editor typeface (Mono / Serif / Sans)"
-        >
-          <Type size={14} />
-          <span style={{ textTransform: 'capitalize' }}>{prefs.font}</span>
-        </button>
-
-        <button
-          id="btn-cycle-theme"
-          className="icon-btn"
-          onClick={cycleTheme}
-          title="Switch theme (Paper / Daylight / Ink)"
-        >
-          <span style={{ textTransform: 'capitalize' }}>{prefs.theme}</span>
-        </button>
-
-        <div className="topbar-divider" />
+              {/* Craft Toggles */}
+              <div className="popover-section">
+                <div className="popover-label">Drafting Craft</div>
+                <div className="craft-toggle-list">
+                  <label className="craft-toggle-row">
+                    <span>Typewriter Scroll</span>
+                    <input
+                      id="toggle-typewriter"
+                      type="checkbox"
+                      checked={prefs.typewriterScroll}
+                      onChange={(e) => onUpdatePrefs({ typewriterScroll: e.target.checked })}
+                    />
+                  </label>
+                  <label className="craft-toggle-row">
+                    <span>Syntax Highlighting</span>
+                    <input
+                      id="toggle-syntax"
+                      type="checkbox"
+                      checked={prefs.syntaxHighlight}
+                      onChange={(e) => onUpdatePrefs({ syntaxHighlight: e.target.checked })}
+                    />
+                  </label>
+                  <label className="craft-toggle-row">
+                    <span>Style Check</span>
+                    <input
+                      id="toggle-style"
+                      type="checkbox"
+                      checked={prefs.styleCheck}
+                      onChange={(e) => onUpdatePrefs({ styleCheck: e.target.checked })}
+                    />
+                  </label>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
 
         <button
           id="btn-toggle-preview"
           className={`icon-btn ${showPreview ? 'is-active' : ''}`}
           onClick={onTogglePreview}
-          title="Toggle Formatted Preview (⌘P)"
+          title="Toggle Preview (⌘P)"
         >
-          <Eye size={14} />
+          <Eye size={14} strokeWidth={1.6} />
           <span>Preview</span>
         </button>
 
@@ -180,31 +254,32 @@ export function TopBar({
           id="btn-open-history"
           className="icon-btn icon-only"
           onClick={onOpenHistory}
-          title="Draft History & Cloud Backups (⌘⇧H)"
+          title="Draft History & Backups (⌘⇧H)"
           aria-label="Draft History"
         >
-          <History size={15} />
+          <History size={14} strokeWidth={1.6} />
         </button>
 
         <button
           id="btn-open-publish"
           className="icon-btn"
           onClick={onOpenPublish}
-          title="Publish & Smart Export (⌘⇧P)"
+          title="Publish & Export (⌘⇧P)"
         >
-          <Send size={13} />
+          <Send size={13} strokeWidth={1.6} />
           <span>Publish</span>
         </button>
 
+        <div className="topbar-divider" />
+
         <button
           id="btn-toggle-inspector"
-          className={`icon-btn ${showInspector ? 'is-active' : ''}`}
+          className={`icon-btn icon-only ${showInspector ? 'is-active' : ''}`}
           onClick={onToggleInspector}
-          title="Toggle Co-Editor & Outline"
+          title="Toggle Studio Inspector"
+          aria-label="Toggle Studio Inspector"
         >
-          <Sparkles size={14} />
-          <span>Studio</span>
-          <PanelRight size={14} />
+          <PanelRight size={15} strokeWidth={1.6} />
         </button>
 
         <button
@@ -214,7 +289,7 @@ export function TopBar({
           title="Settings, Connections & Backup (⌘,)"
           aria-label="Settings"
         >
-          <Settings size={15} />
+          <Settings size={14} strokeWidth={1.6} />
         </button>
       </div>
     </header>
