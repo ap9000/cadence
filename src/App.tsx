@@ -117,10 +117,11 @@ export default function App() {
   const [backupConfig, setBackupConfig] = useState<BackupConfig>(() => loadBackupConfig());
   const [remoteConfig, setRemoteConfig] = useState<RemoteServerConfig>(() => loadRemoteConfig());
 
-  // Layout toggles (start calm with side drawers collapsed on phones)
+  // Layout toggles (start calm with side drawers collapsed on phones; format strip shown on phones, hidden on Mac)
   const [showSidebar, setShowSidebar] = useState(() => !isNarrowScreen());
   const [showPreview, setShowPreview] = useState(false);
   const [showInspector, setShowInspector] = useState(() => !isNarrowScreen());
+  const [showFormatBar, setShowFormatBar] = useState(() => isNarrowScreen());
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('general');
   const [showVoiceModal, setShowVoiceModal] = useState(false);
@@ -685,15 +686,27 @@ export default function App() {
     setShowSettings(true);
   };
 
-  // Global keyboard shortcuts (iA Writer muscle memory + Publish / History)
+  // Global keyboard shortcuts (iA Writer muscle memory + Formatting / Publish / History)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
       const key = e.key.toLowerCase();
-      if (key === 'k') {
+      if (key === 'k' && !e.shiftKey) {
+        const activeEl = document.activeElement as HTMLTextAreaElement | null;
+        if (
+          activeEl &&
+          activeEl.id === 'cadence-editor' &&
+          activeEl.selectionStart !== activeEl.selectionEnd
+        ) {
+          // EditorCanvas handles Cmd+K as Insert Link when text is selected
+          return;
+        }
         e.preventDefault();
         setShowQuickSwitcher((v) => !v);
+      } else if (key === 'f' && e.shiftKey) {
+        e.preventDefault();
+        setShowFormatBar((v) => !v);
       } else if (e.key === '\\') {
         e.preventDefault();
         setShowSidebar((v) => !v);
@@ -832,6 +845,7 @@ export default function App() {
           showSidebar={showSidebar}
           showPreview={showPreview}
           showInspector={showInspector}
+          showFormatBar={showFormatBar}
           onToggleSidebar={handleToggleSidebar}
           onTogglePreview={() => setShowPreview((v) => !v)}
           onToggleInspector={() => {
@@ -841,6 +855,7 @@ export default function App() {
               return next;
             });
           }}
+          onToggleFormatBar={() => setShowFormatBar((v) => !v)}
           onUpdatePrefs={updatePrefs}
           onOpenHistory={() => setShowHistoryDrawer(true)}
           onOpenPublish={() => setShowPublishModal(true)}
@@ -890,6 +905,7 @@ export default function App() {
               content={activeDoc.content}
               docKind={activeDoc.kind}
               prefs={prefs}
+              showFormatBar={showFormatBar}
               styleIssues={styleIssues}
               authorshipSpans={activeDocMeta.authorship || []}
               pendingDiff={pendingDiff}
@@ -901,6 +917,7 @@ export default function App() {
               onTriggerEditorial={handleRunEditorial}
               onAcceptDiff={handleAcceptDiff}
               onRejectDiff={() => setPendingDiff(null)}
+              onCloseFormatBar={() => setShowFormatBar(false)}
             />
 
             {showPreview && (

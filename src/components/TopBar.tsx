@@ -18,9 +18,11 @@ interface TopBarProps {
   showSidebar: boolean;
   showPreview: boolean;
   showInspector: boolean;
+  showFormatBar: boolean;
   onToggleSidebar: () => void;
   onTogglePreview: () => void;
   onToggleInspector: () => void;
+  onToggleFormatBar: () => void;
   onUpdatePrefs: (patch: Partial<AppPreferences>) => void;
   onOpenHistory: () => void;
   onOpenPublish: () => void;
@@ -55,9 +57,11 @@ export function TopBar({
   showSidebar,
   showPreview,
   showInspector,
+  showFormatBar,
   onToggleSidebar,
   onTogglePreview,
   onToggleInspector,
+  onToggleFormatBar,
   onUpdatePrefs,
   onOpenHistory,
   onOpenPublish,
@@ -126,6 +130,22 @@ export function TopBar({
       <div className="topbar-drag-spacer" data-tauri-drag-region />
 
       <div className="topbar-right">
+        {/* Quiet Bear-style BIU Formatting Strip Toggle */}
+        <button
+          id="btn-toggle-format-bar"
+          className={`icon-btn ${showFormatBar ? 'is-active' : ''}`}
+          onClick={onToggleFormatBar}
+          title="Formatting Bar (⇧⌘F) · ⌘B Bold · ⌘I Italic · ⌘1–3 Headings"
+          aria-pressed={showFormatBar}
+          aria-label="Toggle Formatting Bar"
+        >
+          <span className="biu-label">
+            <strong>B</strong>
+            <em>I</em>
+            <span className="biu-u">U</span>
+          </span>
+        </button>
+
         {/* Quiet Aa Appearance & Craft Popover */}
         <div className="popover-anchor" ref={popoverRef}>
           <button
