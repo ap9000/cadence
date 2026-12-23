@@ -21,6 +21,7 @@
 
 /* 1. Paper — Warm Alabaster, near-monochrome stationery */
 :root[data-theme='paper'] {
+  color-scheme: light;
   --bg-canvas: #faf9f6;
   --bg-surface: #f4f3ef;
   --bg-elevated: #fdfcfa;
@@ -63,6 +64,7 @@
 
 /* 2. Light — Pure Swiss White, razor-clean monochrome */
 :root[data-theme='light'] {
+  color-scheme: light;
   --bg-canvas: #ffffff;
   --bg-surface: #fafafa;
   --bg-elevated: #ffffff;
@@ -103,6 +105,7 @@
 
 /* 3. Graphite — Soft Matte Charcoal for long sessions */
 :root[data-theme='graphite'] {
+  color-scheme: dark;
   --bg-canvas: #1a1a1a;
   --bg-surface: #151515;
   --bg-elevated: #212121;
@@ -143,6 +146,7 @@
 
 /* 4. Midnight — Pure Quiet OLED Black */
 :root[data-theme='midnight'] {
+  color-scheme: dark;
   --bg-canvas: #0d0d0d;
   --bg-surface: #080808;
   --bg-elevated: #141414;
