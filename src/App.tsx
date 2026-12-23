@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Sparkles } from 'lucide-react';
 import type {
   AIProviderSettings,
   AppPreferences,
+  AuthorshipSpan,
   BackupConfig,
   ConnectionsState,
   DiffProposal,
@@ -11,6 +13,7 @@ import type {
   PublicationRecord,
   RemoteServerConfig,
   SidecarMetadata,
+  StyleIssue,
   VoiceProfile,
   WorkspaceDocument,
 } from './types';
@@ -66,6 +69,9 @@ import { PublishModal } from './components/PublishModal';
 import { DraftHistoryDrawer } from './components/DraftHistoryDrawer';
 import { RemotePairGate } from './components/RemotePairGate';
 
+const EMPTY_STYLE_ISSUES: StyleIssue[] = [];
+const EMPTY_AUTHORSHIP_SPANS: AuthorshipSpan[] = [];
+
 const ACTION_LABELS: Record<EditorialActionId, string> = {
   'match-voice': 'Match Voice',
   tighten: 'Tighten',
@@ -117,10 +123,10 @@ export default function App() {
   const [backupConfig, setBackupConfig] = useState<BackupConfig>(() => loadBackupConfig());
   const [remoteConfig, setRemoteConfig] = useState<RemoteServerConfig>(() => loadRemoteConfig());
 
-  // Layout toggles (start calm with side drawers collapsed on phones; format strip shown on phones, hidden on Mac)
+  // Layout toggles: open calm with right inspector collapsed until summoned; library open on desktop
   const [showSidebar, setShowSidebar] = useState(() => !isNarrowScreen());
   const [showPreview, setShowPreview] = useState(false);
-  const [showInspector, setShowInspector] = useState(() => !isNarrowScreen());
+  const [showInspector, setShowInspector] = useState(false);
   const [showFormatBar, setShowFormatBar] = useState(() => isNarrowScreen());
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('general');
@@ -743,11 +749,6 @@ export default function App() {
     return lines.size;
   }, [activeDocMeta.authorship]);
 
-  const connectedCount = useMemo(
-    () => Object.values(connections).filter((c) => c.connected).length,
-    [connections]
-  );
-
   if (needsPairing) {
     return (
       <RemotePairGate
@@ -902,15 +903,19 @@ export default function App() {
         )}
 
         <div className="workspace-body">
-          <div className="stage-container">
+          <div className={`stage-container ${showFormatBar ? 'has-format-bar' : ''}`}>
             <EditorCanvas
               docPath={activeDoc.path}
               content={activeDoc.content}
               docKind={activeDoc.kind}
               prefs={prefs}
               showFormatBar={showFormatBar}
-              styleIssues={styleIssues}
-              authorshipSpans={activeDocMeta.authorship || []}
+              styleIssues={prefs.styleCheck ? styleIssues : EMPTY_STYLE_ISSUES}
+              authorshipSpans={
+                activeDocMeta.authorship && activeDocMeta.authorship.length > 0
+                  ? activeDocMeta.authorship
+                  : EMPTY_AUTHORSHIP_SPANS
+              }
               pendingDiff={pendingDiff}
               aiBusy={aiBusy}
               jumpToLineRequest={jumpRequest}
@@ -930,6 +935,55 @@ export default function App() {
                 speakingWpm={prefs.speakingWpm}
                 onOpenPublish={() => setShowPublishModal(true)}
               />
+            )}
+
+            {/* Quiet floating corner readout (fades out while typing) */}
+            <div className="canvas-corner-left chrome-fade">
+              <button
+                id="btn-corner-stats"
+                className="corner-stat-pill"
+                onClick={() => setShowInspector((v) => !v)}
+                title={`Rhythm: ${stats.sentenceLengthVariance} · Click to toggle Studio Inspector`}
+              >
+                <span>{stats.words} words</span>
+                <span className="corner-sep">·</span>
+                {activeDoc.kind === 'fountain' && <span>~{stats.scriptPages}p</span>}
+                {activeDoc.kind === 'av' && <span>~{formatDuration(stats.spokenDurationSec)}</span>}
+                {activeDoc.kind === 'markdown' && <span>{stats.readingMinutes} min</span>}
+                {aiLineCount > 0 && (
+                  <>
+                    <span className="corner-sep">·</span>
+                    <span className="authorship-swatch" title={`${aiLineCount} AI-assisted lines`} />
+                  </>
+                )}
+                {runtimeMode === 'remote' && (
+                  <>
+                    <span className="corner-sep">·</span>
+                    <span>
+                      {offlineQueuedCount > 0
+                        ? `${offlineQueuedCount} queued`
+                        : remoteWsConnected
+                          ? 'Live'
+                          : 'Offline'}
+                    </span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* Quiet floating Co-Editor trigger when inspector is collapsed */}
+            {!showInspector && (
+              <div className="canvas-corner-right chrome-fade">
+                <button
+                  id="btn-floating-inspector"
+                  className={`corner-ai-fab ${aiBusy ? 'is-busy' : ''}`}
+                  onClick={() => setShowInspector(true)}
+                  title="Open Co-Editor, Outline & Craft (⌘J)"
+                  aria-label="Open Studio Co-Editor"
+                >
+                  <Sparkles size={14} strokeWidth={1.7} />
+                </button>
+              </div>
             )}
           </div>
 
@@ -972,78 +1026,6 @@ export default function App() {
             />
           )}
         </div>
-
-        <footer className="statusbar chrome-fade">
-          <div className="statusbar-group">
-            <span>{stats.words} words</span>
-            {activeDoc.kind === 'fountain' && (
-              <span>
-                ~{stats.scriptPages}p · {stats.sceneCount} scenes
-              </span>
-            )}
-            {activeDoc.kind === 'av' && (
-              <span>
-                {stats.spokenWords} spoken · ~{formatDuration(stats.spokenDurationSec)}
-              </span>
-            )}
-            {activeDoc.kind === 'markdown' && <span>{stats.readingMinutes} min read</span>}
-            <span className="statusbar-hide-mobile">Rhythm: {stats.sentenceLengthVariance}</span>
-          </div>
-
-          <div className="statusbar-group">
-            {runtimeMode === 'remote' && (
-              <span>
-                {offlineQueuedCount > 0
-                  ? `Offline (${offlineQueuedCount} queued)`
-                  : remoteWsConnected
-                    ? 'Remote · Live'
-                    : 'Remote · Reconnecting'}
-              </span>
-            )}
-            {runtimeMode !== 'remote' && (
-              <button
-                id="btn-status-remote"
-                className="statusbar-hide-mobile"
-                onClick={() => openSettingsAt('remote')}
-                style={{ color: 'inherit', fontSize: 'inherit', padding: 0 }}
-                title="Remote Access (Phone & Laptop Web Companion)"
-              >
-                {remoteConfig.enabled ? 'Remote: On' : 'Remote: Off'}
-              </button>
-            )}
-            <button
-              id="btn-status-history"
-              className="statusbar-hide-mobile"
-              onClick={() => setShowHistoryDrawer(true)}
-              style={{ color: 'inherit', fontSize: 'inherit', padding: 0 }}
-              title="Open Draft History & Cloud Backups"
-            >
-              {backupConfig.githubAutoBackup || backupConfig.driveAutoBackup
-                ? 'Cloud Backup: On'
-                : 'Snapshots: Local'}
-            </button>
-            <button
-              id="btn-status-connections"
-              className="statusbar-hide-mobile"
-              onClick={() => openSettingsAt('connections')}
-              style={{ color: 'inherit', fontSize: 'inherit', padding: 0 }}
-              title="Manage Publishing & Backup Connections"
-            >
-              {connectedCount > 0 ? `${connectedCount} connected` : 'Connect accounts'}
-            </button>
-            {activeVoice && <span className="statusbar-hide-mobile">Voice: {activeVoice.name}</span>}
-            <span className="authorship-indicator">
-              {aiLineCount > 0 ? (
-                <>
-                  <span className="authorship-swatch" />
-                  <span>{aiLineCount} AI lines</span>
-                </>
-              ) : (
-                <span>Human draft</span>
-              )}
-            </span>
-          </div>
-        </footer>
       </div>
 
       {showVoiceModal && (

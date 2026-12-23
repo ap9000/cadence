@@ -443,6 +443,24 @@ export function handleSmartEnter(
     return { value: next, selStart: pos, selEnd: pos };
   }
 
+  // Heading line: "# Title"
+  const headingPrefixMatch = lineUpToCaret.match(/^(#{1,4}\s+)$/);
+  if (headingPrefixMatch) {
+    const lineEndIdx = value.indexOf('\n', selStart);
+    const fullLineEnd = lineEndIdx === -1 ? value.length : lineEndIdx;
+    const restOfLine = value.slice(selStart, fullLineEnd);
+    if (restOfLine.trim() === '') {
+      // Empty heading ("# |"): exit heading cleanly
+      const next = value.slice(0, lineStart) + value.slice(fullLineEnd);
+      return { value: next, selStart: lineStart, selEnd: lineStart };
+    }
+    // Cursor sits right after "# " at the start of heading text:
+    // insert a blank line ABOVE the heading so the title stays a heading and moves down with the cursor.
+    const next = value.slice(0, lineStart) + '\n' + value.slice(lineStart);
+    const pos = selStart + 1;
+    return { value: next, selStart: pos, selEnd: pos };
+  }
+
   // Empty blockquote line exits blockquote cleanly
   const quoteMatch = lineUpToCaret.match(/^>\s*$/);
   if (quoteMatch) {

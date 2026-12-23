@@ -19,15 +19,15 @@
   --ease-calm: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* 1. Paper — Warm Alabaster, near-monochrome stationery */
+/* 1. Paper — Warm Alabaster, near-monochrome stationery with warm terracotta accent */
 :root[data-theme='paper'] {
   color-scheme: light;
   --bg-canvas: #faf9f6;
-  --bg-surface: #f4f3ef;
+  --bg-surface: #f4f2ed;
   --bg-elevated: #fdfcfa;
-  --bg-hover: rgba(24, 24, 22, 0.04);
+  --bg-hover: rgba(24, 24, 22, 0.045);
   --bg-active: rgba(24, 24, 22, 0.075);
-  --bg-selection: rgba(34, 110, 210, 0.14);
+  --bg-selection: rgba(200, 85, 61, 0.14);
 
   --ink-primary: #1a1a18;
   --ink-secondary: #5c5a54;
@@ -37,11 +37,13 @@
   --border-hairline: rgba(24, 24, 22, 0.068);
   --border-strong: rgba(24, 24, 22, 0.14);
 
-  /* Monochrome primary button + quiet editorial caret */
+  /* Grounded primary button + warm editorial caret/accent */
   --accent: #1a1a18;
   --accent-soft: rgba(24, 24, 22, 0.065);
   --accent-ink: #faf9f6;
-  --caret-color: #2166c2;
+  --accent-highlight: #c8553d;
+  --accent-highlight-soft: rgba(200, 85, 61, 0.11);
+  --caret-color: #c8553d;
 
   /* Whisper-quiet syntax & craft tints */
   --syn-verb: #355c7d;
@@ -62,7 +64,7 @@
   --shadow-popover: 0 12px 32px rgba(20, 19, 16, 0.08), 0 1px 2px rgba(20, 19, 16, 0.05);
 }
 
-/* 2. Light — Pure Swiss White, razor-clean monochrome */
+/* 2. Light — Pure Swiss White, razor-clean monochrome with crisp cobalt accent */
 :root[data-theme='light'] {
   color-scheme: light;
   --bg-canvas: #ffffff;
@@ -70,7 +72,7 @@
   --bg-elevated: #ffffff;
   --bg-hover: rgba(0, 0, 0, 0.038);
   --bg-active: rgba(0, 0, 0, 0.07);
-  --bg-selection: rgba(31, 111, 235, 0.13);
+  --bg-selection: rgba(37, 99, 235, 0.13);
 
   --ink-primary: #141414;
   --ink-secondary: #575757;
@@ -83,7 +85,9 @@
   --accent: #141414;
   --accent-soft: rgba(0, 0, 0, 0.06);
   --accent-ink: #ffffff;
-  --caret-color: #1f6feb;
+  --accent-highlight: #2563eb;
+  --accent-highlight-soft: rgba(37, 99, 235, 0.1);
+  --caret-color: #2563eb;
 
   --syn-verb: #2b599c;
   --syn-adj: #7a572c;
@@ -103,7 +107,7 @@
   --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.075), 0 1px 2px rgba(0, 0, 0, 0.045);
 }
 
-/* 3. Graphite — Soft Matte Charcoal for long sessions */
+/* 3. Graphite — Soft Matte Charcoal with warm coral-amber caret */
 :root[data-theme='graphite'] {
   color-scheme: dark;
   --bg-canvas: #1a1a1a;
@@ -111,7 +115,7 @@
   --bg-elevated: #212121;
   --bg-hover: rgba(255, 255, 255, 0.045);
   --bg-active: rgba(255, 255, 255, 0.085);
-  --bg-selection: rgba(110, 168, 254, 0.2);
+  --bg-selection: rgba(224, 122, 95, 0.22);
 
   --ink-primary: #e8e8e5;
   --ink-secondary: #a1a19c;
@@ -124,7 +128,9 @@
   --accent: #e8e8e5;
   --accent-soft: rgba(255, 255, 255, 0.085);
   --accent-ink: #151515;
-  --caret-color: #6ea8fe;
+  --accent-highlight: #e07a5f;
+  --accent-highlight-soft: rgba(224, 122, 95, 0.16);
+  --caret-color: #e07a5f;
 
   --syn-verb: #84b0d9;
   --syn-adj: #c9a275;
@@ -144,7 +150,7 @@
   --shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.3);
 }
 
-/* 4. Midnight — Pure Quiet OLED Black */
+/* 4. Midnight — Pure Quiet OLED Black with soft iris accent */
 :root[data-theme='midnight'] {
   color-scheme: dark;
   --bg-canvas: #0d0d0d;
@@ -152,7 +158,7 @@
   --bg-elevated: #141414;
   --bg-hover: rgba(255, 255, 255, 0.045);
   --bg-active: rgba(255, 255, 255, 0.085);
-  --bg-selection: rgba(110, 168, 254, 0.22);
+  --bg-selection: rgba(157, 141, 241, 0.24);
 
   --ink-primary: #e0e0dc;
   --ink-secondary: #94948f;
@@ -165,7 +171,9 @@
   --accent: #e0e0dc;
   --accent-soft: rgba(255, 255, 255, 0.08);
   --accent-ink: #080808;
-  --caret-color: #6ea8fe;
+  --accent-highlight: #9d8df1;
+  --accent-highlight-soft: rgba(157, 141, 241, 0.16);
+  --caret-color: #9d8df1;
 
   --syn-verb: #7aa8d4;
   --syn-adj: #bfa07a;

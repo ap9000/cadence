@@ -174,7 +174,7 @@ export function Sidebar({
   const folderBasename = rootPath.split('/').filter(Boolean).pop() || 'Workspace';
 
   return (
-    <aside className="sidebar" aria-label="Document Library">
+    <aside className="sidebar chrome-fade-soft" aria-label="Document Library">
       {/* Native full-height macOS titlebar zone: traffic lights sit cleanly on the left */}
       <div
         className={`sidebar-titlebar ${isMacDesktop ? 'mac-inset' : ''}`}

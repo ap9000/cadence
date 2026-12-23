@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EditorState, Prec, Transaction } from '@codemirror/state';
-import { EditorView, keymap, placeholder as cmPlaceholder } from '@codemirror/view';
+import {
+  EditorView,
+  drawSelection,
+  keymap,
+  placeholder as cmPlaceholder,
+} from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import {
   Bold,
@@ -50,6 +55,12 @@ interface SelectionRange {
   start: number;
   end: number;
   text: string;
+}
+
+interface FloatingPillPos {
+  top: number;
+  left: number;
+  below: boolean;
 }
 
 interface EditorCanvasProps {
@@ -105,6 +116,7 @@ export function EditorCanvas({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const [selection, setSelection] = useState<SelectionRange>({ start: 0, end: 0, text: '' });
+  const [pillPos, setPillPos] = useState<FloatingPillPos | null>(null);
 
   // Latest-callback & config refs so CodeMirror extensions stay fresh without recreating EditorView
   const docKindRef = useRef(docKind);
@@ -127,14 +139,59 @@ export function EditorCanvas({
 
   const syncTypewriterScroll = useCallback((view: EditorView) => {
     if (!prefsRef.current.typewriterScroll || !scrollRef.current) return;
-    const head = view.state.selection.main.head;
-    const coords = view.coordsAtPos(head);
-    if (!coords) return;
-    const scroller = scrollRef.current;
-    const scrollerRect = scroller.getBoundingClientRect();
-    const relativeTop = coords.top - scrollerRect.top + scroller.scrollTop;
-    const desiredTop = Math.max(0, relativeTop - scroller.clientHeight * 0.36);
-    scroller.scrollTo({ top: desiredTop, behavior: 'smooth' });
+    view.requestMeasure({
+      read(v) {
+        const scroller = scrollRef.current;
+        if (!scroller) return null;
+        const head = v.state.selection.main.head;
+        const coords = v.coordsAtPos(head);
+        if (!coords) return null;
+        const scrollerRect = scroller.getBoundingClientRect();
+        const relativeTop = coords.top - scrollerRect.top + scroller.scrollTop;
+        return Math.max(0, relativeTop - scroller.clientHeight * 0.36);
+      },
+      write(desiredTop) {
+        if (desiredTop == null || !scrollRef.current) return;
+        scrollRef.current.scrollTo({ top: desiredTop, behavior: 'smooth' });
+      },
+    });
+  }, []);
+
+  const updateFloatingPillPos = useCallback((view: EditorView) => {
+    const main = view.state.selection.main;
+    if (main.empty || view.state.doc.sliceString(main.from, main.to).trim().length === 0) {
+      setPillPos(null);
+      return;
+    }
+    view.requestMeasure({
+      read(v) {
+        const scroller = scrollRef.current;
+        if (!scroller) return null;
+        const r = v.state.selection.main;
+        if (r.empty) return null;
+        const startCoords = v.coordsAtPos(r.from);
+        const endCoords = v.coordsAtPos(r.to);
+        if (!startCoords || !endCoords) return null;
+        const scrollerRect = scroller.getBoundingClientRect();
+        const topEdge = Math.min(startCoords.top, endCoords.top);
+        const bottomEdge = Math.max(startCoords.bottom, endCoords.bottom);
+        const sameLine = Math.abs(startCoords.top - endCoords.top) < 8;
+        const centerX = sameLine
+          ? (startCoords.left + endCoords.right) / 2
+          : (scrollerRect.left + scrollerRect.right) / 2;
+        const relX = centerX - scrollerRect.left;
+        const clampedX = Math.max(160, Math.min(scrollerRect.width - 160, relX));
+        const spaceAbove = topEdge - scrollerRect.top;
+        const below = spaceAbove < 56;
+        const relTop = below
+          ? bottomEdge - scrollerRect.top + scroller.scrollTop + 10
+          : topEdge - scrollerRect.top + scroller.scrollTop - 46;
+        return { top: Math.max(8, relTop), left: clampedX, below };
+      },
+      write(measured) {
+        setPillPos(measured);
+      },
+    });
   }, []);
 
   const dispatchFormatEdit = useCallback(
@@ -143,6 +200,7 @@ export function EditorCanvas({
       if (result.value === current) {
         view.dispatch({
           selection: { anchor: result.selStart, head: result.selEnd },
+          scrollIntoView: true,
         });
         view.focus();
         return;
@@ -151,6 +209,7 @@ export function EditorCanvas({
       view.dispatch({
         changes: { from: diff.start, to: diff.end, insert: diff.insert },
         selection: { anchor: result.selStart, head: result.selEnd },
+        scrollIntoView: true,
         userEvent: 'input.format',
       });
       view.focus();
@@ -341,6 +400,24 @@ export function EditorCanvas({
           },
         },
         {
+          key: 'Shift-Enter',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            const smart = handleSmartEnter(view.state.doc.toString(), from, to);
+            if (smart) {
+              dispatchFormatEdit(view, smart);
+              return true;
+            }
+            view.dispatch({
+              changes: { from, to, insert: '\n' },
+              selection: { anchor: from + 1 },
+              scrollIntoView: true,
+              userEvent: 'input',
+            });
+            return true;
+          },
+        },
+        {
           key: 'Tab',
           run: (view) => {
             const { from, to } = view.state.selection.main;
@@ -380,12 +457,13 @@ export function EditorCanvas({
           syncTypewriterScroll(update.view);
         }
       }
-      if (update.selectionSet || update.docChanged) {
+      if (update.selectionSet || update.docChanged || update.geometryChanged) {
         const main = update.state.selection.main;
         const text = main.to > main.from ? update.state.doc.sliceString(main.from, main.to) : '';
         const nextSel: SelectionRange = { start: main.from, end: main.to, text };
         setSelection(nextSel);
         onSelectionChangeRef.current(nextSel);
+        updateFloatingPillPos(update.view);
       }
     });
 
@@ -393,6 +471,7 @@ export function EditorCanvas({
       doc: initialContentRef.current,
       extensions: [
         history(),
+        drawSelection({ cursorBlinkRate: 1100 }),
         formatKeymap,
         keymap.of([...historyKeymap, ...defaultKeymap]),
         smartWrapHandler,
@@ -413,6 +492,7 @@ export function EditorCanvas({
 
     const view = new EditorView({ state, parent: host });
     viewRef.current = view;
+    setPillPos(null);
 
     // Seed live config immediately after mount
     view.dispatch({
@@ -432,7 +512,7 @@ export function EditorCanvas({
       view.destroy();
       viewRef.current = null;
     };
-  }, [docPath, dispatchFormatEdit, syncTypewriterScroll]);
+  }, [docPath, dispatchFormatEdit, syncTypewriterScroll, updateFloatingPillPos]);
 
   // Sync external content changes (AI diff acceptance, snapshot restore, remote/disk sync)
   useEffect(() => {
@@ -492,11 +572,21 @@ export function EditorCanvas({
         ref={scrollRef}
         className="editor-scroll"
         style={{ ['--editor-font-size' as string]: `${prefs.fontSize}px` }}
-        onClick={(e) => {
-          // Clicking empty paper below the text focuses the end of the document cleanly
-          if (e.target === scrollRef.current && viewRef.current) {
+        onMouseDown={(e) => {
+          // Clicking empty paper margins or space below/above text keeps editor focused at start/end
+          const target = e.target as HTMLElement | null;
+          if (
+            viewRef.current &&
+            target &&
+            !target.closest('.cm-content') &&
+            !target.closest('.selection-pill') &&
+            !target.closest('.diff-card')
+          ) {
+            e.preventDefault();
             const v = viewRef.current;
-            v.dispatch({ selection: { anchor: v.state.doc.length } });
+            const contentRect = v.contentDOM.getBoundingClientRect();
+            const pos = e.clientY < contentRect.top ? 0 : v.state.doc.length;
+            v.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
             v.focus();
           }
         }}
@@ -562,13 +652,18 @@ export function EditorCanvas({
           </div>
         )}
 
-        {/* Unified Floating Selection Bar (Formatting + AI Editorial Actions) */}
+        {/* Unified Floating Selection Bar (Anchored near selection on desktop, docked on mobile) */}
         {hasSelection && !pendingDiff && (
           <div
-            className="selection-pill"
+            className={`selection-pill ${pillPos ? 'is-anchored' : ''} ${pillPos?.below ? 'is-below' : ''}`}
             id="selection-toolbar"
             role="toolbar"
             aria-label="Selection formatting and editorial actions"
+            style={
+              pillPos
+                ? { top: `${pillPos.top}px`, left: `${pillPos.left}px` }
+                : undefined
+            }
           >
             <div className="pill-format-group">
               <button

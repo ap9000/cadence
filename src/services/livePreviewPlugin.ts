@@ -87,6 +87,12 @@ const bulletDeco = Decoration.replace({ widget: new BulletWidget() });
 const hrDeco = Decoration.replace({ widget: new HorizontalRuleWidget() });
 const hiddenMarkerDeco = Decoration.replace({});
 const visibleMarkerDeco = Decoration.mark({ class: 'cm-md-marker' });
+const headingPrefixDecos: Record<number, Decoration> = {
+  1: Decoration.mark({ class: 'cm-md-marker cm-md-heading-prefix cm-md-heading-prefix-1' }),
+  2: Decoration.mark({ class: 'cm-md-marker cm-md-heading-prefix cm-md-heading-prefix-2' }),
+  3: Decoration.mark({ class: 'cm-md-marker cm-md-heading-prefix cm-md-heading-prefix-3' }),
+  4: Decoration.mark({ class: 'cm-md-marker cm-md-heading-prefix cm-md-heading-prefix-4' }),
+};
 
 function selectionTouches(view: EditorView, from: number, to: number): boolean {
   if (!view.hasFocus) return false;
@@ -251,8 +257,14 @@ function buildDecorations(view: EditorView): DecorationSet {
               const prefixLen = headingMatch[0].length;
               lineClasses.push(`cm-md-h${level}`);
               if (lineActive) {
-                entries.push(visibleMarkerDeco.range(line.from, line.from + prefixLen));
+                entries.push(
+                  (headingPrefixDecos[level] || visibleMarkerDeco).range(
+                    line.from,
+                    line.from + prefixLen
+                  )
+                );
               } else {
+                lineClasses.push('cm-md-heading-folded');
                 entries.push(hiddenMarkerDeco.range(line.from, line.from + prefixLen));
               }
               bodyStartInLine = prefixLen;
