@@ -1,0 +1,445 @@
+import { StateEffect, StateField, type EditorState, type Range } from '@codemirror/state';
+import {
+  Decoration,
+  type DecorationSet,
+  type EditorView,
+  ViewPlugin,
+  type ViewUpdate,
+  WidgetType,
+} from '@codemirror/view';
+import type { AppPreferences, AuthorshipSpan, DocKind, StyleIssue } from '../types';
+import { classifyWord } from './styleEngine';
+
+export interface CadenceEditorConfig {
+  docKind: DocKind;
+  prefs: AppPreferences;
+  styleIssues: StyleIssue[];
+  authorshipSpans: AuthorshipSpan[];
+}
+
+export const setCadenceConfig = StateEffect.define<CadenceEditorConfig>();
+
+export const cadenceConfigField = StateField.define<CadenceEditorConfig>({
+  create() {
+    return {
+      docKind: 'markdown',
+      prefs: {
+        theme: 'paper',
+        font: 'mono',
+        fontSize: 16,
+        focusMode: 'off',
+        typewriterScroll: false,
+        syntaxHighlight: false,
+        styleCheck: false,
+        showAuthorship: true,
+        showMarkdownSyntax: false,
+        speakingWpm: 145,
+        autoFadeChrome: true,
+      },
+      styleIssues: [],
+      authorshipSpans: [],
+    };
+  },
+  update(value, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(setCadenceConfig)) {
+        return effect.value;
+      }
+    }
+    return value;
+  },
+});
+
+const SCENE_HEADING_RE = /^(INT\.|EXT\.|EST\.|INT\.\/EXT\.|I\/E\.)/i;
+const TRANSITION_RE = /^([A-Z0-9\s]+TO:|FADE IN:|FADE OUT\.|CUT TO BLACK\.)$/;
+const AV_CUE_RE = /^\[(VISUAL|B-ROLL|SFX|GFX|MUSIC|CUT|SHOT|ON SCREEN|LOWER THIRD)\s*:?.*\]$/i;
+
+// Inline Markdown syntax (single-line, strictly non-overlapping)
+const INLINE_MD_RE =
+  /(\*\*[^*\n]+\*\*|~~[^~\n]+~~|`[^`\n]+`|\[[^\]\n]+\]\([^)\n]+\)|(?<!\*)\*(?:[^*\s]|[^*\s][^*\n]*?[^*\s])\*(?!\*)|(?<![A-Za-z0-9_])_(?:[^_\s]|[^_\s][^_\n]*?[^_\s])_(?![A-Za-z0-9_]))/g;
+
+class BulletWidget extends WidgetType {
+  toDOM(): HTMLElement {
+    const span = document.createElement('span');
+    span.className = 'cm-bullet-dot';
+    span.textContent = '•';
+    span.setAttribute('aria-hidden', 'true');
+    return span;
+  }
+  eq(): boolean {
+    return true;
+  }
+}
+
+class HorizontalRuleWidget extends WidgetType {
+  toDOM(): HTMLElement {
+    const span = document.createElement('span');
+    span.className = 'cm-hr-rule';
+    span.setAttribute('aria-hidden', 'true');
+    return span;
+  }
+  eq(): boolean {
+    return true;
+  }
+}
+
+const bulletDeco = Decoration.replace({ widget: new BulletWidget() });
+const hrDeco = Decoration.replace({ widget: new HorizontalRuleWidget() });
+const hiddenMarkerDeco = Decoration.replace({});
+const visibleMarkerDeco = Decoration.mark({ class: 'cm-md-marker' });
+
+function selectionTouches(view: EditorView, from: number, to: number): boolean {
+  if (!view.hasFocus) return false;
+  for (const r of view.state.selection.ranges) {
+    if (r.from <= to && r.to >= from) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Unfolds inline markers (*, **, ~~, `, [..](url)) only when the editor has focus AND:
+ * - the cursor is collapsed inside/on the token, OR
+ * - a range selection explicitly crosses onto the raw marker characters themselves.
+ * Keeping markers hidden when a non-empty selection sits strictly inside the styled text
+ * makes selecting text + pressing Cmd+B / Cmd+I feel instantaneous (like Bear 2).
+ */
+function inlineTokenUnfolded(
+  view: EditorView,
+  tokenFrom: number,
+  tokenTo: number,
+  openLen: number,
+  closeLen: number
+): boolean {
+  if (!view.hasFocus) return false;
+  const innerFrom = tokenFrom + openLen;
+  const innerTo = tokenTo - closeLen;
+  for (const r of view.state.selection.ranges) {
+    if (r.from > tokenTo || r.to < tokenFrom) continue;
+    if (r.empty) return true;
+    if (r.from < innerFrom || r.to > innerTo) return true;
+  }
+  return false;
+}
+
+function getSentenceBounds(docText: string, cursor: number): [number, number] {
+  let start = cursor;
+  while (start > 0) {
+    const ch = docText[start - 1];
+    if (ch === '\n' || ch === '.' || ch === '!' || ch === '?') break;
+    start--;
+  }
+  while (start < cursor && /\s/.test(docText[start])) start++;
+
+  let end = cursor;
+  while (end < docText.length) {
+    const ch = docText[end];
+    if (ch === '\n') break;
+    if (ch === '.' || ch === '!' || ch === '?') {
+      end++;
+      break;
+    }
+    end++;
+  }
+  return [start, end];
+}
+
+function getParagraphLineBounds(state: EditorState, cursorLineNum: number): [number, number] {
+  const totalLines = state.doc.lines;
+  let start = cursorLineNum;
+  while (start > 1 && state.doc.line(start - 1).text.trim() !== '') start--;
+  let end = cursorLineNum;
+  while (end < totalLines && state.doc.line(end + 1).text.trim() !== '') end++;
+  return [start, end];
+}
+
+function buildDecorations(view: EditorView): DecorationSet {
+  const { state } = view;
+  const { docKind, prefs, styleIssues, authorshipSpans } = state.field(cadenceConfigField);
+  const showRawAlways = prefs.showMarkdownSyntax;
+
+  const entries: Range<Decoration>[] = [];
+  const doc = state.doc;
+  const totalLines = doc.lines;
+
+  // Compute focus bounds
+  const mainHead = state.selection.main.head;
+  const cursorLineNum = doc.lineAt(mainHead).number;
+  const [paraStart, paraEnd] =
+    prefs.focusMode === 'paragraph' ? getParagraphLineBounds(state, cursorLineNum) : [1, totalLines];
+
+  const [sentStart, sentEnd] =
+    prefs.focusMode === 'sentence' ? getSentenceBounds(doc.toString(), mainHead) : [0, doc.length];
+
+  // Authorship line lookup
+  const aiLines = new Set<number>();
+  if (prefs.showAuthorship) {
+    for (const span of authorshipSpans) {
+      for (let l = span.startLine; l <= span.endLine; l++) aiLines.add(l);
+    }
+  }
+
+  // Style check marks (apply across full document so scrolling is instant)
+  if (prefs.styleCheck && styleIssues.length > 0) {
+    for (const iss of styleIssues) {
+      const from = Math.max(0, Math.min(doc.length, iss.startOffset));
+      const to = Math.max(from, Math.min(doc.length, iss.endOffset));
+      if (to > from) {
+        entries.push(Decoration.mark({ class: 'syn-issue' }).range(from, to));
+      }
+    }
+  }
+
+  // Decorate visible viewport lines (plus generous margin via view.visibleRanges)
+  const seenLines = new Set<number>();
+  for (const { from: vFrom, to: vTo } of view.visibleRanges) {
+    let pos = vFrom;
+    while (pos <= vTo) {
+      const line = doc.lineAt(pos);
+      if (!seenLines.has(line.number)) {
+        seenLines.add(line.number);
+        const text = line.text;
+        const trimmed = text.trim();
+        const lineClasses: string[] = [];
+
+        // Authorship gutter
+        if (aiLines.has(line.number)) {
+          lineClasses.push('has-ai-authorship');
+        }
+
+        // Focus mode line dimming
+        if (prefs.focusMode === 'paragraph' && (line.number < paraStart || line.number > paraEnd)) {
+          lineClasses.push('cm-line-dimmed');
+        } else if (prefs.focusMode === 'sentence') {
+          if (line.to < sentStart || line.from > sentEnd) {
+            lineClasses.push('cm-line-dimmed');
+          } else {
+            if (sentStart > line.from) {
+              entries.push(
+                Decoration.mark({ class: 'focus-dim' }).range(line.from, Math.min(line.to, sentStart))
+              );
+            }
+            if (sentEnd < line.to) {
+              entries.push(
+                Decoration.mark({ class: 'focus-dim' }).range(Math.max(line.from, sentEnd), line.to)
+              );
+            }
+          }
+        }
+
+        const lineActive = showRawAlways || selectionTouches(view, line.from, line.to);
+        let bodyStartInLine = 0;
+
+        if (docKind === 'markdown' || docKind === 'av') {
+          // Horizontal rule: --- or ***
+          if (docKind === 'markdown' && /^(\s*)(-{3,}|\*{3,})\s*$/.test(text)) {
+            lineClasses.push('cm-md-hr-line');
+            if (!lineActive) {
+              entries.push(hrDeco.range(line.from, line.to));
+              bodyStartInLine = text.length;
+            } else {
+              entries.push(visibleMarkerDeco.range(line.from, line.to));
+              bodyStartInLine = text.length;
+            }
+          }
+          // Headings: #, ##, ###, ####
+          else {
+            const headingMatch = text.match(/^(#{1,4})(\s+)/);
+            if (headingMatch) {
+              const level = headingMatch[1].length;
+              const prefixLen = headingMatch[0].length;
+              lineClasses.push(`cm-md-h${level}`);
+              if (lineActive) {
+                entries.push(visibleMarkerDeco.range(line.from, line.from + prefixLen));
+              } else {
+                entries.push(hiddenMarkerDeco.range(line.from, line.from + prefixLen));
+              }
+              bodyStartInLine = prefixLen;
+            }
+            // AV Cue line: [VISUAL: ...]
+            else if (docKind === 'av' && AV_CUE_RE.test(trimmed)) {
+              lineClasses.push('cm-av-cue-line');
+            }
+            // Blockquote: > ...
+            else if (text.match(/^(\s*)(>\s?)/)) {
+              const qMatch = text.match(/^(\s*)(>\s?)/)!;
+              const markerFrom = line.from + qMatch[1].length;
+              const markerTo = markerFrom + qMatch[2].length;
+              lineClasses.push('cm-md-quote');
+              if (lineActive) {
+                entries.push(visibleMarkerDeco.range(markerFrom, markerTo));
+              } else {
+                entries.push(hiddenMarkerDeco.range(markerFrom, markerTo));
+              }
+              bodyStartInLine = qMatch[0].length;
+            }
+            // Unordered list: - item / * item / + item
+            else if (text.match(/^(\s*)([-*+])(\s+)/)) {
+              const listMatch = text.match(/^(\s*)([-*+])(\s+)/)!;
+              const bulletFrom = line.from + listMatch[1].length;
+              const bulletTo = bulletFrom + 1;
+              lineClasses.push('cm-md-list-item');
+              if (lineActive) {
+                entries.push(visibleMarkerDeco.range(bulletFrom, bulletTo + listMatch[3].length));
+              } else {
+                entries.push(bulletDeco.range(bulletFrom, bulletTo));
+              }
+              bodyStartInLine = listMatch[0].length;
+            }
+            // Ordered list: 1. item
+            else if (text.match(/^(\s*)(\d+\.)(\s+)/)) {
+              const olMatch = text.match(/^(\s*)(\d+\.)(\s+)/)!;
+              const numFrom = line.from + olMatch[1].length;
+              const numTo = numFrom + olMatch[2].length;
+              lineClasses.push('cm-md-list-item');
+              entries.push(Decoration.mark({ class: 'cm-md-list-num' }).range(numFrom, numTo));
+              bodyStartInLine = olMatch[0].length;
+            }
+          }
+        } else if (docKind === 'fountain' && trimmed) {
+          if (/^(Title|Credit|Author|Authors|Draft date|Date|Contact):/i.test(trimmed)) {
+            lineClasses.push('cm-ft-meta');
+          } else if (SCENE_HEADING_RE.test(trimmed) || (trimmed.startsWith('.') && trimmed.length > 1)) {
+            lineClasses.push('cm-ft-scene');
+          } else if (TRANSITION_RE.test(trimmed) || (trimmed.startsWith('>') && !trimmed.endsWith('<'))) {
+            lineClasses.push('cm-ft-trans');
+          } else if (trimmed.startsWith('(') && trimmed.endsWith(')')) {
+            lineClasses.push('cm-ft-paren');
+          } else {
+            const prevBlank = line.number === 1 || doc.line(line.number - 1).text.trim() === '';
+            const nextNonBlank =
+              line.number < totalLines && doc.line(line.number + 1).text.trim() !== '';
+            if (
+              prevBlank &&
+              nextNonBlank &&
+              trimmed.length <= 40 &&
+              /[A-Z]/.test(trimmed) &&
+              trimmed === trimmed.toUpperCase()
+            ) {
+              lineClasses.push('cm-ft-char');
+            }
+          }
+        }
+
+        if (lineClasses.length > 0) {
+          entries.push(Decoration.line({ class: lineClasses.join(' ') }).range(line.from));
+        }
+
+        // Inline Markdown decorations on the remainder of the line
+        if (bodyStartInLine < text.length) {
+          const bodySlice = text.slice(bodyStartInLine);
+          const bodyBase = line.from + bodyStartInLine;
+
+          for (const match of bodySlice.matchAll(INLINE_MD_RE)) {
+            const mStart = match.index ?? 0;
+            const token = match[0];
+            const tokenFrom = bodyBase + mStart;
+            const tokenTo = tokenFrom + token.length;
+
+            if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
+              const markerDeco =
+                showRawAlways || inlineTokenUnfolded(view, tokenFrom, tokenTo, 2, 2)
+                  ? visibleMarkerDeco
+                  : hiddenMarkerDeco;
+              entries.push(markerDeco.range(tokenFrom, tokenFrom + 2));
+              entries.push(Decoration.mark({ class: 'cm-inline-bold' }).range(tokenFrom + 2, tokenTo - 2));
+              entries.push(markerDeco.range(tokenTo - 2, tokenTo));
+            } else if (token.startsWith('~~') && token.endsWith('~~') && token.length > 4) {
+              const markerDeco =
+                showRawAlways || inlineTokenUnfolded(view, tokenFrom, tokenTo, 2, 2)
+                  ? visibleMarkerDeco
+                  : hiddenMarkerDeco;
+              entries.push(markerDeco.range(tokenFrom, tokenFrom + 2));
+              entries.push(Decoration.mark({ class: 'cm-inline-strike' }).range(tokenFrom + 2, tokenTo - 2));
+              entries.push(markerDeco.range(tokenTo - 2, tokenTo));
+            } else if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
+              const markerDeco =
+                showRawAlways || inlineTokenUnfolded(view, tokenFrom, tokenTo, 1, 1)
+                  ? visibleMarkerDeco
+                  : hiddenMarkerDeco;
+              entries.push(markerDeco.range(tokenFrom, tokenFrom + 1));
+              entries.push(Decoration.mark({ class: 'cm-inline-code' }).range(tokenFrom + 1, tokenTo - 1));
+              entries.push(markerDeco.range(tokenTo - 1, tokenTo));
+            } else if (token.startsWith('[')) {
+              const linkParts = token.match(/^(\[)([^\]\n]+)(\]\([^)\n]+\))$/);
+              if (linkParts) {
+                const labelStart = tokenFrom + 1;
+                const labelEnd = labelStart + linkParts[2].length;
+                const markerDeco =
+                  showRawAlways || inlineTokenUnfolded(view, tokenFrom, tokenTo, 1, linkParts[3].length)
+                    ? visibleMarkerDeco
+                    : hiddenMarkerDeco;
+                entries.push(markerDeco.range(tokenFrom, labelStart));
+                entries.push(Decoration.mark({ class: 'cm-inline-link' }).range(labelStart, labelEnd));
+                entries.push(markerDeco.range(labelEnd, tokenTo));
+              }
+            } else if (
+              (token.startsWith('*') && token.endsWith('*')) ||
+              (token.startsWith('_') && token.endsWith('_'))
+            ) {
+              const markerDeco =
+                showRawAlways || inlineTokenUnfolded(view, tokenFrom, tokenTo, 1, 1)
+                  ? visibleMarkerDeco
+                  : hiddenMarkerDeco;
+              entries.push(markerDeco.range(tokenFrom, tokenFrom + 1));
+              entries.push(Decoration.mark({ class: 'cm-inline-italic' }).range(tokenFrom + 1, tokenTo - 1));
+              entries.push(markerDeco.range(tokenTo - 1, tokenTo));
+            }
+          }
+
+          // Fountain inline [[notes]]
+          if (docKind === 'fountain') {
+            for (const noteMatch of bodySlice.matchAll(/\[\[[^\]\n]+\]\]/g)) {
+              const nFrom = bodyBase + (noteMatch.index ?? 0);
+              const nTo = nFrom + noteMatch[0].length;
+              entries.push(Decoration.mark({ class: 'cm-ft-note' }).range(nFrom, nTo));
+            }
+          }
+
+          // Parts-of-Speech Syntax Highlighting (iA Writer craft mode)
+          if (prefs.syntaxHighlight) {
+            for (const wordMatch of bodySlice.matchAll(/\b[A-Za-z']+\b/g)) {
+              const word = wordMatch[0];
+              const cls = classifyWord(word);
+              if (cls !== 'plain') {
+                const wFrom = bodyBase + (wordMatch.index ?? 0);
+                entries.push(Decoration.mark({ class: `syn-${cls}` }).range(wFrom, wFrom + word.length));
+              }
+            }
+          }
+        }
+      }
+      if (line.to >= doc.length) break;
+      pos = line.to + 1;
+    }
+  }
+
+  return Decoration.set(entries, true);
+}
+
+export const livePreviewPlugin = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = buildDecorations(view);
+    }
+    update(update: ViewUpdate) {
+      const configChanged = update.transactions.some((tr) =>
+        tr.effects.some((e) => e.is(setCadenceConfig))
+      );
+      if (
+        update.docChanged ||
+        update.selectionSet ||
+        update.viewportChanged ||
+        update.focusChanged ||
+        configChanged
+      ) {
+        this.decorations = buildDecorations(update.view);
+      }
+    }
+  },
+  {
+    decorations: (v) => v.decorations,
+  }
+);

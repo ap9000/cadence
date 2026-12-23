@@ -693,11 +693,13 @@ export default function App() {
       if (!mod) return;
       const key = e.key.toLowerCase();
       if (key === 'k' && !e.shiftKey) {
-        const activeEl = document.activeElement as HTMLTextAreaElement | null;
+        const activeEl = document.activeElement;
+        const winSel = window.getSelection();
         if (
           activeEl &&
-          activeEl.id === 'cadence-editor' &&
-          activeEl.selectionStart !== activeEl.selectionEnd
+          activeEl.closest('#cadence-editor') &&
+          winSel &&
+          winSel.toString().length > 0
         ) {
           // EditorCanvas handles Cmd+K as Insert Link when text is selected
           return;
@@ -902,6 +904,7 @@ export default function App() {
         <div className="workspace-body">
           <div className="stage-container">
             <EditorCanvas
+              docPath={activeDoc.path}
               content={activeDoc.content}
               docKind={activeDoc.kind}
               prefs={prefs}

@@ -78,6 +78,7 @@ export interface AppPreferences {
   syntaxHighlight: boolean;
   styleCheck: boolean;
   showAuthorship: boolean;
+  showMarkdownSyntax: boolean; // false = Bear/Obsidian Live Preview; true = iA Writer dimmed syntax
   speakingWpm: number; // default 145
   autoFadeChrome: boolean;
 }

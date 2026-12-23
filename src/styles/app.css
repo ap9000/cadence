@@ -751,47 +751,66 @@ button {
   font-family: var(--font-script);
 }
 
-.editor-backdrop {
-  position: relative;
-  pointer-events: none;
-  color: var(--ink-primary);
-  margin: 0;
-  padding: 0;
-}
+/* ================= CODEMIRROR 6 LIVE PREVIEW EDITOR ================= */
 
-.editor-textarea {
-  position: absolute;
-  inset: 0;
+.cm-cadence-host {
   width: 100%;
-  height: 100%;
-  margin: 0;
-  padding: 0;
-  border: none;
-  outline: none;
-  resize: none;
-  overflow: hidden;
+  min-height: 62vh;
+}
+
+.cm-cadence-host .cm-editor {
   background: transparent;
-  color: transparent;
+  color: var(--ink-primary);
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  outline: none;
+}
+
+.cm-cadence-host .cm-editor.cm-focused {
+  outline: none;
+}
+
+.cm-cadence-host .cm-scroller {
+  overflow: visible;
+  font-family: inherit;
+  line-height: inherit;
+}
+
+.cm-cadence-host .cm-content {
+  padding: 0;
   caret-color: var(--caret-color);
-  -webkit-text-fill-color: transparent;
+  font-family: inherit;
+  min-height: 62vh;
 }
 
-.editor-textarea::selection {
-  background: var(--bg-selection);
+.cm-cadence-host .cm-cursor,
+.cm-cadence-host .cm-dropCursor {
+  border-left-color: var(--caret-color);
+  border-left-width: 1.5px;
 }
 
-/* Line rendering & authorship gutter */
-.ed-line {
+.cm-cadence-host .cm-selectionBackground,
+.cm-cadence-host .cm-content ::selection {
+  background: var(--bg-selection) !important;
+}
+
+.cm-cadence-host .cm-placeholder {
+  color: var(--ink-faint);
+}
+
+.cm-cadence-host .cm-line {
   position: relative;
-  min-height: 1.82em;
+  padding: 0;
   transition: opacity 180ms ease;
 }
 
-.ed-line.is-dimmed {
-  opacity: 0.3;
+.cm-cadence-host .cm-line.cm-line-dimmed {
+  opacity: 0.28;
 }
 
-.ed-line.has-ai-authorship::before {
+.cm-cadence-host .cm-line.has-ai-authorship::before {
   content: '';
   position: absolute;
   left: -18px;
@@ -803,47 +822,162 @@ button {
   opacity: 0.72;
 }
 
-/* Markdown / Fountain / AV semantic cues inside plain-text mirror */
-.ed-md-heading {
-  font-weight: 600;
+/* Live Preview Headings (Bear / Obsidian real typographic scale) */
+.cm-cadence-host .cm-line.cm-md-h1 {
+  font-size: 1.58em;
+  font-weight: 700;
+  line-height: 1.32;
+  letter-spacing: -0.025em;
+  padding-top: 0.15em;
+  padding-bottom: 0.2em;
   color: var(--ink-primary);
 }
 
-.ed-md-quote {
+.cm-cadence-host .cm-line.cm-md-h2 {
+  font-size: 1.28em;
+  font-weight: 600;
+  line-height: 1.38;
+  letter-spacing: -0.018em;
+  padding-top: 0.35em;
+  padding-bottom: 0.1em;
+  color: var(--ink-primary);
+}
+
+.cm-cadence-host .cm-line.cm-md-h3 {
+  font-size: 1.12em;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: -0.01em;
+  padding-top: 0.25em;
+  color: var(--ink-primary);
+}
+
+.cm-cadence-host .cm-line.cm-md-h4 {
+  font-size: 1.02em;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+/* Editorial Blockquote */
+.cm-cadence-host .cm-line.cm-md-quote {
+  border-left: 2.5px solid var(--border-strong);
+  padding-left: 14px;
   color: var(--ink-secondary);
   font-style: italic;
 }
 
-.ed-ft-scene {
+/* Crisp Bullets & Lists */
+.cm-cadence-host .cm-line.cm-md-list-item {
+  padding-left: 4px;
+}
+
+.cm-bullet-dot {
+  display: inline-block;
+  color: var(--ink-muted);
   font-weight: 600;
+  margin-right: 1px;
+  user-select: none;
+}
+
+.cm-md-list-num {
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hairline Horizontal Rule */
+.cm-cadence-host .cm-line.cm-md-hr-line {
+  padding: 6px 0;
+}
+
+.cm-hr-rule {
+  display: inline-block;
+  width: 100%;
+  height: 1px;
+  vertical-align: middle;
+  background: var(--border-strong);
+}
+
+/* Dimmed unfolded Markdown syntax markers (visible only at cursor or when Show Markdown Syntax is on) */
+.cm-md-marker {
+  color: var(--ink-faint);
+  font-weight: 400;
+  font-style: normal;
+}
+
+/* Real Inline Typography (native CodeMirror caret measurement = 0px drift) */
+.cm-inline-bold {
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.cm-inline-italic {
+  font-style: italic;
+}
+
+.cm-inline-strike {
+  text-decoration: line-through;
+  color: var(--ink-muted);
+}
+
+.cm-inline-code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: 4px;
+  padding: 0.04em 0.32em;
+}
+
+.cm-inline-link {
+  color: var(--ink-primary);
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+}
+
+/* Fountain Screenplay & Spoken AV Script Live Preview */
+.cm-cadence-host .cm-line.cm-ft-scene {
+  font-weight: 700;
   color: var(--syn-script-heading);
   letter-spacing: 0.02em;
 }
 
-.ed-ft-char {
+.cm-cadence-host .cm-line.cm-ft-char {
   font-weight: 600;
   color: var(--accent);
 }
 
-.ed-ft-trans {
+.cm-cadence-host .cm-line.cm-ft-paren {
+  color: var(--ink-muted);
+  font-style: italic;
+}
+
+.cm-cadence-host .cm-line.cm-ft-trans {
   color: var(--ink-muted);
   font-weight: 500;
 }
 
-.ed-ft-meta {
+.cm-cadence-host .cm-line.cm-ft-meta {
   color: var(--ink-muted);
 }
 
-.ed-av-cue {
-  color: var(--syn-script-cue);
-  background: var(--accent-soft);
+.cm-ft-note {
+  color: var(--ink-muted);
+  background: var(--bg-surface);
   border-radius: 3px;
   padding: 0 3px;
 }
 
+.cm-cadence-host .cm-line.cm-av-cue-line {
+  color: var(--syn-script-cue);
+  background: var(--accent-soft);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
 /* Focus mode sentence dimming */
 .focus-dim {
-  opacity: 0.3;
+  opacity: 0.28;
   transition: opacity 160ms ease;
 }
 
@@ -864,41 +998,6 @@ button {
   background: var(--syn-issue-bg);
   border-bottom: 1.5px wavy var(--syn-issue-line);
   border-radius: 2px;
-}
-
-.ed-md-divider {
-  color: var(--ink-faint);
-}
-
-/* Inline Markdown styling inside mirror backdrop (0px caret drift) */
-.font-mono .ed-inline-bold {
-  font-weight: 600;
-}
-
-.font-serif .ed-inline-bold,
-.font-sans .ed-inline-bold {
-  text-shadow: 0.022em 0 0 currentColor;
-}
-
-.ed-inline-italic {
-  font-style: italic;
-}
-
-.ed-inline-strike {
-  text-decoration: line-through;
-  color: var(--ink-muted);
-}
-
-.ed-inline-code {
-  background: var(--bg-surface);
-  border-radius: 3px;
-  box-shadow: inset 0 0 0 1px var(--border-hairline);
-}
-
-.ed-inline-link-text {
-  text-decoration: underline;
-  text-decoration-color: var(--border-strong);
-  text-underline-offset: 3px;
 }
 
 .biu-label {

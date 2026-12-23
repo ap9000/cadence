@@ -106,9 +106,50 @@ function toggleInlineWrap(
       const next = value.slice(0, s) + marker + marker + value.slice(e);
       return { value: next, selStart: s + mLen, selEnd: s + mLen };
     }
+  } else {
+    // Trim leading/trailing newlines & spaces from selection so triple-clicking a paragraph
+    // never drops the closing marker onto the next line!
+    while (s < e && /\s/.test(value[s])) s++;
+    while (e > s && /\s/.test(value[e - 1])) e--;
+    if (s === e) {
+      const next = value.slice(0, selStart) + marker + marker + value.slice(selStart);
+      return { value: next, selStart: selStart + mLen, selEnd: selStart + mLen };
+    }
   }
 
   const selected = value.slice(s, e);
+
+  // If selection spans multiple lines, wrap/unwrap each non-empty line independently
+  if (selected.includes('\n')) {
+    const parts = selected.split('\n');
+    const nonEmpty = parts.filter((p) => p.trim().length > 0);
+    const allWrapped =
+      nonEmpty.length > 0 &&
+      nonEmpty.every((p) => {
+        const t = p.trim();
+        return (
+          t.length >= mLen * 2 &&
+          t.startsWith(marker) &&
+          t.endsWith(marker) &&
+          !(disallowDoubleMarker && t.startsWith(marker + marker) && t.endsWith(marker + marker))
+        );
+      });
+
+    const transformed = parts.map((line) => {
+      const leadWs = line.match(/^\s*/)?.[0] ?? '';
+      const trailWs = line.match(/\s*$/)?.[0] ?? '';
+      const core = line.slice(leadWs.length, line.length - trailWs.length);
+      if (!core) return line;
+      if (allWrapped) {
+        return leadWs + core.slice(mLen, core.length - mLen) + trailWs;
+      }
+      return leadWs + marker + core + marker + trailWs;
+    });
+
+    const nextChunk = transformed.join('\n');
+    const next = value.slice(0, s) + nextChunk + value.slice(e);
+    return { value: next, selStart: s, selEnd: s + nextChunk.length };
+  }
 
   // Case 1: markers are immediately outside selection
   const before = value.slice(Math.max(0, s - mLen), s);
@@ -135,7 +176,7 @@ function toggleInlineWrap(
     return { value: next, selStart: s, selEnd: s + inner.length };
   }
 
-  // Otherwise wrap selection
+  // Otherwise wrap selection cleanly
   const next = value.slice(0, s) + marker + selected + marker + value.slice(e);
   return { value: next, selStart: s + mLen, selEnd: e + mLen };
 }

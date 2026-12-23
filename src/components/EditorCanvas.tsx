@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { EditorState, Prec, Transaction } from '@codemirror/state';
+import { EditorView, keymap, placeholder as cmPlaceholder } from '@codemirror/view';
+import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import {
   Bold,
   Check,
@@ -27,7 +30,6 @@ import type {
   EditorialActionId,
   StyleIssue,
 } from '../types';
-import { classifyWord } from '../services/styleEngine';
 import { computeWordDiff } from '../services/diffEngine';
 import {
   applyFormatAction,
@@ -38,6 +40,11 @@ import {
   type FormatActionId,
   type FormatEditResult,
 } from '../services/formatEngine';
+import {
+  cadenceConfigField,
+  livePreviewPlugin,
+  setCadenceConfig,
+} from '../services/livePreviewPlugin';
 
 interface SelectionRange {
   start: number;
@@ -46,6 +53,7 @@ interface SelectionRange {
 }
 
 interface EditorCanvasProps {
+  docPath: string;
   content: string;
   docKind: DocKind;
   prefs: AppPreferences;
@@ -64,45 +72,18 @@ interface EditorCanvasProps {
   onCloseFormatBar: () => void;
 }
 
-const SCENE_HEADING_RE = /^(INT\.|EXT\.|EST\.|INT\.\/EXT\.|I\/E\.)/i;
-const TRANSITION_RE = /^([A-Z0-9\s]+TO:|FADE IN:|FADE OUT\.|CUT TO BLACK\.)$/;
-const AV_CUE_RE = /^\[(VISUAL|B-ROLL|SFX|GFX|MUSIC|CUT|SHOT|ON SCREEN|LOWER THIRD)\s*:?.*\]$/i;
-
-// Matches inline Markdown constructs while preserving exact character count & offsets
-const INLINE_MD_RE =
-  /(\*\*[^*\n]+\*\*|~~[^~\n]+~~|`[^`\n]+`|\[[^\]\n]+\]\([^)\n]+\)|(?<!\*)\*(?:[^*\s]|[^*\s][^*\n]*?[^*\s])\*(?!\*)|(?<![A-Za-z0-9_])_(?:[^_\s]|[^_\s][^_\n]*?[^_\s])_(?![A-Za-z0-9_]))/g;
-
-function getSentenceBounds(text: string, cursor: number): [number, number] {
-  let start = cursor;
-  while (start > 0) {
-    const ch = text[start - 1];
-    if (ch === '\n' || ch === '.' || ch === '!' || ch === '?') break;
-    start--;
+function getPlaceholderText(docKind: DocKind): string {
+  if (docKind === 'fountain') {
+    return 'FADE IN:\n\nINT. ROOM - NIGHT\n\nStart writing your scene…';
   }
-  while (start < cursor && /\s/.test(text[start])) start++;
-
-  let end = cursor;
-  while (end < text.length) {
-    const ch = text[end];
-    if (ch === '\n') break;
-    if (ch === '.' || ch === '!' || ch === '?') {
-      end++;
-      break;
-    }
-    end++;
+  if (docKind === 'av') {
+    return '# Script Title\n\n## 01 — Hook\n\n[VISUAL: Describe the opening shot]\n\nWrite what you will say out loud…';
   }
-  return [start, end];
-}
-
-function getParagraphBounds(lines: string[], cursorLineIdx: number): [number, number] {
-  let start = cursorLineIdx;
-  while (start > 0 && lines[start - 1].trim() !== '') start--;
-  let end = cursorLineIdx;
-  while (end < lines.length - 1 && lines[end + 1].trim() !== '') end++;
-  return [start, end];
+  return 'Start writing…';
 }
 
 export function EditorCanvas({
+  docPath,
   content,
   docKind,
   prefs,
@@ -121,502 +102,388 @@ export function EditorCanvas({
   onCloseFormatBar,
 }: EditorCanvasProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const [cursorPos, setCursorPos] = useState(0);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const viewRef = useRef<EditorView | null>(null);
   const [selection, setSelection] = useState<SelectionRange>({ start: 0, end: 0, text: '' });
 
-  const lines = useMemo(() => content.split('\n'), [content]);
+  // Latest-callback & config refs so CodeMirror extensions stay fresh without recreating EditorView
+  const docKindRef = useRef(docKind);
+  const prefsRef = useRef(prefs);
+  const styleIssuesRef = useRef(styleIssues);
+  const authorshipSpansRef = useRef(authorshipSpans);
+  const onChangeRef = useRef(onChange);
+  const onSelectionChangeRef = useRef(onSelectionChange);
+  const onTypingActivityRef = useRef(onTypingActivity);
 
-  // Compute 0-indexed line for each character offset and line start offsets
-  const lineStarts = useMemo(() => {
-    const starts: number[] = [];
-    let offset = 0;
-    for (const line of lines) {
-      starts.push(offset);
-      offset += line.length + 1;
-    }
-    return starts;
-  }, [lines]);
+  useEffect(() => {
+    docKindRef.current = docKind;
+    prefsRef.current = prefs;
+    styleIssuesRef.current = styleIssues;
+    authorshipSpansRef.current = authorshipSpans;
+    onChangeRef.current = onChange;
+    onSelectionChangeRef.current = onSelectionChange;
+    onTypingActivityRef.current = onTypingActivity;
+  }, [docKind, prefs, styleIssues, authorshipSpans, onChange, onSelectionChange, onTypingActivity]);
 
-  const cursorLineIdx = useMemo(() => {
-    let idx = 0;
-    for (let i = 0; i < lineStarts.length; i++) {
-      if (lineStarts[i] <= cursorPos) idx = i;
-      else break;
-    }
-    return idx;
-  }, [lineStarts, cursorPos]);
+  const syncTypewriterScroll = useCallback((view: EditorView) => {
+    if (!prefsRef.current.typewriterScroll || !scrollRef.current) return;
+    const head = view.state.selection.main.head;
+    const coords = view.coordsAtPos(head);
+    if (!coords) return;
+    const scroller = scrollRef.current;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const relativeTop = coords.top - scrollerRect.top + scroller.scrollTop;
+    const desiredTop = Math.max(0, relativeTop - scroller.clientHeight * 0.36);
+    scroller.scrollTo({ top: desiredTop, behavior: 'smooth' });
+  }, []);
 
-  const activeParagraph = useMemo(
-    () => getParagraphBounds(lines, cursorLineIdx),
-    [lines, cursorLineIdx]
-  );
-
-  const activeSentence = useMemo(
-    () => getSentenceBounds(content, cursorPos),
-    [content, cursorPos]
-  );
-
-  // Set of 1-indexed lines with AI authorship gutter marks
-  const aiAuthoredLines = useMemo(() => {
-    const set = new Set<number>();
-    if (!prefs.showAuthorship) return set;
-    for (const span of authorshipSpans) {
-      for (let l = span.startLine; l <= span.endLine; l++) {
-        set.add(l);
+  const dispatchFormatEdit = useCallback(
+    (view: EditorView, result: FormatEditResult) => {
+      const current = view.state.doc.toString();
+      if (result.value === current) {
+        view.dispatch({
+          selection: { anchor: result.selStart, head: result.selEnd },
+        });
+        view.focus();
+        return;
       }
-    }
-    return set;
-  }, [authorshipSpans, prefs.showAuthorship]);
+      const diff = computeMinimalDiff(current, result.value);
+      view.dispatch({
+        changes: { from: diff.start, to: diff.end, insert: diff.insert },
+        selection: { anchor: result.selStart, head: result.selEnd },
+        userEvent: 'input.format',
+      });
+      view.focus();
+      syncTypewriterScroll(view);
+    },
+    [syncTypewriterScroll]
+  );
 
-  // Map style issues by 1-indexed line for fast highlight rendering
-  const issuesByLine = useMemo(() => {
-    const map = new Map<number, StyleIssue[]>();
-    if (!prefs.styleCheck) return map;
-    for (const iss of styleIssues) {
-      const list = map.get(iss.line) || [];
-      list.push(iss);
-      map.set(iss.line, list);
+  const runFormat = useCallback(
+    (action: FormatActionId) => {
+      const view = viewRef.current;
+      if (!view) return;
+      const value = view.state.doc.toString();
+      const main = view.state.selection.main;
+      const res = applyFormatAction(action, value, main.from, main.to, docKindRef.current);
+      dispatchFormatEdit(view, res);
+    },
+    [dispatchFormatEdit]
+  );
+
+  // Mount CodeMirror 6 per document path (gives each document its own clean Cmd+Z undo history)
+  const initialContentRef = useRef(content);
+  useEffect(() => {
+    initialContentRef.current = content;
+  }, [content]);
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+
+    const formatKeymap = Prec.highest(
+      keymap.of([
+        {
+          key: 'Mod-b',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            dispatchFormatEdit(
+              view,
+              applyFormatAction('bold', view.state.doc.toString(), from, to, docKindRef.current)
+            );
+            return true;
+          },
+        },
+        {
+          key: 'Mod-i',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            dispatchFormatEdit(
+              view,
+              applyFormatAction('italic', view.state.doc.toString(), from, to, docKindRef.current)
+            );
+            return true;
+          },
+        },
+        {
+          key: 'Mod-Shift-k',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            dispatchFormatEdit(
+              view,
+              applyFormatAction('link', view.state.doc.toString(), from, to, docKindRef.current)
+            );
+            return true;
+          },
+        },
+        {
+          key: 'Mod-k',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            if (from === to) return false; // Let App.tsx open Quick Switcher when nothing is selected
+            dispatchFormatEdit(
+              view,
+              applyFormatAction('link', view.state.doc.toString(), from, to, docKindRef.current)
+            );
+            return true;
+          },
+        },
+        {
+          key: 'Mod-Shift-x',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            dispatchFormatEdit(
+              view,
+              applyFormatAction('strike', view.state.doc.toString(), from, to, docKindRef.current)
+            );
+            return true;
+          },
+        },
+        {
+          key: 'Mod-Alt-u',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            dispatchFormatEdit(
+              view,
+              applyFormatAction('strike', view.state.doc.toString(), from, to, docKindRef.current)
+            );
+            return true;
+          },
+        },
+        {
+          key: 'Mod-e',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            dispatchFormatEdit(
+              view,
+              applyFormatAction('code', view.state.doc.toString(), from, to, docKindRef.current)
+            );
+            return true;
+          },
+        },
+        {
+          key: 'Mod-1',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            const act: FormatActionId = docKindRef.current === 'fountain' ? 'ft-scene' : 'h1';
+            dispatchFormatEdit(
+              view,
+              applyFormatAction(act, view.state.doc.toString(), from, to, docKindRef.current)
+            );
+            return true;
+          },
+        },
+        {
+          key: 'Mod-2',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            const act: FormatActionId = docKindRef.current === 'fountain' ? 'ft-character' : 'h2';
+            dispatchFormatEdit(
+              view,
+              applyFormatAction(act, view.state.doc.toString(), from, to, docKindRef.current)
+            );
+            return true;
+          },
+        },
+        {
+          key: 'Mod-3',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            const act: FormatActionId = docKindRef.current === 'fountain' ? 'ft-parenthetical' : 'h3';
+            dispatchFormatEdit(
+              view,
+              applyFormatAction(act, view.state.doc.toString(), from, to, docKindRef.current)
+            );
+            return true;
+          },
+        },
+        {
+          key: 'Mod-Shift-8',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            dispatchFormatEdit(
+              view,
+              applyFormatAction('bullet-list', view.state.doc.toString(), from, to, docKindRef.current)
+            );
+            return true;
+          },
+        },
+        {
+          key: 'Mod-Shift-7',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            dispatchFormatEdit(
+              view,
+              applyFormatAction('numbered-list', view.state.doc.toString(), from, to, docKindRef.current)
+            );
+            return true;
+          },
+        },
+        {
+          key: 'Mod-Shift-.',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            dispatchFormatEdit(
+              view,
+              applyFormatAction('quote', view.state.doc.toString(), from, to, docKindRef.current)
+            );
+            return true;
+          },
+        },
+        {
+          key: 'Enter',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            const smart = handleSmartEnter(view.state.doc.toString(), from, to);
+            if (!smart) return false;
+            dispatchFormatEdit(view, smart);
+            return true;
+          },
+        },
+        {
+          key: 'Tab',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            const smart = handleSmartListTab(view.state.doc.toString(), from, to, false);
+            if (!smart) return false;
+            dispatchFormatEdit(view, smart);
+            return true;
+          },
+        },
+        {
+          key: 'Shift-Tab',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            const smart = handleSmartListTab(view.state.doc.toString(), from, to, true);
+            if (!smart) return false;
+            dispatchFormatEdit(view, smart);
+            return true;
+          },
+        },
+      ])
+    );
+
+    const smartWrapHandler = EditorView.inputHandler.of((view, from, to, text) => {
+      if (from === to || text.length !== 1) return false;
+      const wrapped = handleSmartWrapKey(text, view.state.doc.toString(), from, to);
+      if (!wrapped) return false;
+      dispatchFormatEdit(view, wrapped);
+      return true;
+    });
+
+    const updateListener = EditorView.updateListener.of((update) => {
+      if (update.docChanged) {
+        const isRemote = update.transactions.some((tr) => tr.annotation(Transaction.remote));
+        if (!isRemote) {
+          onChangeRef.current(update.state.doc.toString());
+          onTypingActivityRef.current();
+          syncTypewriterScroll(update.view);
+        }
+      }
+      if (update.selectionSet || update.docChanged) {
+        const main = update.state.selection.main;
+        const text = main.to > main.from ? update.state.doc.sliceString(main.from, main.to) : '';
+        const nextSel: SelectionRange = { start: main.from, end: main.to, text };
+        setSelection(nextSel);
+        onSelectionChangeRef.current(nextSel);
+      }
+    });
+
+    const state = EditorState.create({
+      doc: initialContentRef.current,
+      extensions: [
+        history(),
+        formatKeymap,
+        keymap.of([...historyKeymap, ...defaultKeymap]),
+        smartWrapHandler,
+        EditorView.lineWrapping,
+        EditorView.contentAttributes.of({
+          id: 'cadence-editor',
+          spellcheck: 'true',
+          autocorrect: 'on',
+          autocapitalize: 'sentences',
+          'aria-label': 'Writing Canvas Editor',
+        }),
+        cmPlaceholder(getPlaceholderText(docKindRef.current)),
+        cadenceConfigField,
+        livePreviewPlugin,
+        updateListener,
+      ],
+    });
+
+    const view = new EditorView({ state, parent: host });
+    viewRef.current = view;
+
+    // Seed live config immediately after mount
+    view.dispatch({
+      effects: setCadenceConfig.of({
+        docKind: docKindRef.current,
+        prefs: prefsRef.current,
+        styleIssues: styleIssuesRef.current,
+        authorshipSpans: authorshipSpansRef.current,
+      }),
+    });
+
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
     }
-    return map;
-  }, [styleIssues, prefs.styleCheck]);
+
+    return () => {
+      view.destroy();
+      viewRef.current = null;
+    };
+  }, [docPath, dispatchFormatEdit, syncTypewriterScroll]);
+
+  // Sync external content changes (AI diff acceptance, snapshot restore, remote/disk sync)
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const current = view.state.doc.toString();
+    if (current === content) return;
+    const diff = computeMinimalDiff(current, content);
+    view.dispatch({
+      changes: { from: diff.start, to: diff.end, insert: diff.insert },
+      annotations: Transaction.remote.of(true),
+    });
+  }, [content]);
+
+  // Sync dynamic Live Preview & Craft config into CodeMirror state cleanly
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: setCadenceConfig.of({
+        docKind,
+        prefs,
+        styleIssues,
+        authorshipSpans,
+      }),
+    });
+  }, [docKind, prefs, styleIssues, authorshipSpans]);
 
   // Handle jump-to-line from Outline or Style Check clicks
   useEffect(() => {
-    if (!jumpToLineRequest || !textareaRef.current || !scrollRef.current) return;
-    const targetIdx = Math.max(0, Math.min(lines.length - 1, jumpToLineRequest.line - 1));
-    const offset = lineStarts[targetIdx] ?? 0;
-    const ta = textareaRef.current;
-    ta.focus();
-    ta.setSelectionRange(offset, offset);
-    setCursorPos(offset);
-
-    const lineHeightPx = prefs.fontSize * 1.82;
-    const targetY = Math.max(0, targetIdx * lineHeightPx - scrollRef.current.clientHeight * 0.3);
-    scrollRef.current.scrollTo({ top: targetY, behavior: 'smooth' });
-  }, [jumpToLineRequest, lineStarts, lines.length, prefs.fontSize]);
-
-  // Typewriter Scroll: keep active line smoothly centered
-  const syncTypewriterScroll = useCallback(
-    (pos: number) => {
-      if (!prefs.typewriterScroll || !scrollRef.current) return;
-      let lIdx = 0;
-      for (let i = 0; i < lineStarts.length; i++) {
-        if (lineStarts[i] <= pos) lIdx = i;
-        else break;
-      }
-      const lineHeightPx = prefs.fontSize * 1.82;
-      const desiredTop = Math.max(0, lIdx * lineHeightPx - scrollRef.current.clientHeight * 0.36);
-      scrollRef.current.scrollTo({ top: desiredTop, behavior: 'smooth' });
-    },
-    [prefs.typewriterScroll, prefs.fontSize, lineStarts]
-  );
-
-  const syncSelection = useCallback(
-    (ta: HTMLTextAreaElement) => {
-      const start = ta.selectionStart ?? 0;
-      const end = ta.selectionEnd ?? 0;
-      setCursorPos(start);
-      const nextSel: SelectionRange = {
-        start,
-        end,
-        text: end > start ? ta.value.slice(start, end) : '',
-      };
-      setSelection(nextSel);
-      onSelectionChange(nextSel);
-    },
-    [onSelectionChange]
-  );
-
-  /**
-   * Applies a programmatic edit while preserving native Cmd+Z undo whenever possible
-   * and cleanly restoring the caret/selection range.
-   */
-  const commitFormatEdit = useCallback(
-    (result: FormatEditResult) => {
-      const ta = textareaRef.current;
-      if (!ta) {
-        onChange(result.value);
-        return;
-      }
-
-      const prevValue = ta.value;
-      if (result.value === prevValue) {
-        ta.focus();
-        ta.setSelectionRange(result.selStart, result.selEnd);
-        syncSelection(ta);
-        return;
-      }
-
-      const diff = computeMinimalDiff(prevValue, result.value);
-      ta.focus();
-      ta.setSelectionRange(diff.start, diff.end);
-
-      let appliedViaExecCommand = false;
-      try {
-        if (typeof document.execCommand === 'function') {
-          appliedViaExecCommand = document.execCommand('insertText', false, diff.insert);
-        }
-      } catch {
-        appliedViaExecCommand = false;
-      }
-
-      if (!appliedViaExecCommand || ta.value !== result.value) {
-        onChange(result.value);
-      }
-
-      const nextSel: SelectionRange = {
-        start: result.selStart,
-        end: result.selEnd,
-        text: result.selEnd > result.selStart ? result.value.slice(result.selStart, result.selEnd) : '',
-      };
-      setCursorPos(result.selStart);
-      setSelection(nextSel);
-      onSelectionChange(nextSel);
-
-      requestAnimationFrame(() => {
-        if (!textareaRef.current) return;
-        textareaRef.current.focus();
-        textareaRef.current.setSelectionRange(result.selStart, result.selEnd);
-        syncTypewriterScroll(result.selStart);
-      });
-    },
-    [onChange, onSelectionChange, syncSelection, syncTypewriterScroll]
-  );
-
-  const handleFormatAction = useCallback(
-    (action: FormatActionId) => {
-      const ta = textareaRef.current;
-      const value = ta ? ta.value : content;
-      const s = ta ? (ta.selectionStart ?? selection.start) : selection.start;
-      const e = ta ? (ta.selectionEnd ?? selection.end) : selection.end;
-      const result = applyFormatAction(action, value, s, e, docKind);
-      commitFormatEdit(result);
-    },
-    [content, selection.start, selection.end, docKind, commitFormatEdit]
-  );
-
-  const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    const ta = e.currentTarget;
-    const s = ta.selectionStart ?? 0;
-    const end = ta.selectionEnd ?? 0;
-    const mod = e.metaKey || e.ctrlKey;
-
-    if (mod) {
-      const key = e.key.toLowerCase();
-      if (key === 'b' && !e.shiftKey && !e.altKey) {
-        e.preventDefault();
-        handleFormatAction('bold');
-        return;
-      }
-      if (key === 'i' && !e.shiftKey && !e.altKey) {
-        e.preventDefault();
-        handleFormatAction('italic');
-        return;
-      }
-      if (key === 'k' && (e.shiftKey || s !== end)) {
-        // Cmd+K with selected text (or Shift+Cmd+K anytime) inserts a Markdown link
-        e.preventDefault();
-        e.stopPropagation();
-        handleFormatAction('link');
-        return;
-      }
-      if ((key === 'x' && e.shiftKey) || (key === 'u' && e.altKey)) {
-        e.preventDefault();
-        handleFormatAction('strike');
-        return;
-      }
-      if (key === 'e' && !e.shiftKey && !e.altKey) {
-        e.preventDefault();
-        handleFormatAction('code');
-        return;
-      }
-      if (e.key === '1' && !e.shiftKey && !e.altKey) {
-        e.preventDefault();
-        handleFormatAction(docKind === 'fountain' ? 'ft-scene' : 'h1');
-        return;
-      }
-      if (e.key === '2' && !e.shiftKey && !e.altKey) {
-        e.preventDefault();
-        handleFormatAction(docKind === 'fountain' ? 'ft-character' : 'h2');
-        return;
-      }
-      if (e.key === '3' && !e.shiftKey && !e.altKey) {
-        e.preventDefault();
-        handleFormatAction(docKind === 'fountain' ? 'ft-parenthetical' : 'h3');
-        return;
-      }
-      if (e.shiftKey && (e.key === '8' || e.key === '*')) {
-        e.preventDefault();
-        handleFormatAction('bullet-list');
-        return;
-      }
-      if (e.shiftKey && (e.key === '7' || e.key === '&')) {
-        e.preventDefault();
-        handleFormatAction('numbered-list');
-        return;
-      }
-      if (e.shiftKey && (e.key === '.' || e.key === '>')) {
-        e.preventDefault();
-        handleFormatAction('quote');
-        return;
-      }
-      return;
-    }
-
-    // Smart Enter for lists & blockquotes
-    if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
-      const smartEnter = handleSmartEnter(ta.value, s, end);
-      if (smartEnter) {
-        e.preventDefault();
-        commitFormatEdit(smartEnter);
-        return;
-      }
-    }
-
-    // Tab / Shift+Tab for list indentation
-    if (e.key === 'Tab') {
-      const smartTab = handleSmartListTab(ta.value, s, end, e.shiftKey);
-      if (smartTab) {
-        e.preventDefault();
-        commitFormatEdit(smartTab);
-        return;
-      }
-    }
-
-    // Smart pair-wrapping when text is selected
-    if (!e.altKey && s !== end && e.key.length === 1) {
-      const wrapped = handleSmartWrapKey(e.key, ta.value, s, end);
-      if (wrapped) {
-        e.preventDefault();
-        commitFormatEdit(wrapped);
-      }
-    }
-  };
+    if (!jumpToLineRequest || !viewRef.current) return;
+    const view = viewRef.current;
+    const clampedLine = Math.max(1, Math.min(view.state.doc.lines, jumpToLineRequest.line));
+    const line = view.state.doc.line(clampedLine);
+    view.dispatch({
+      selection: { anchor: line.from },
+      scrollIntoView: true,
+    });
+    view.focus();
+  }, [jumpToLineRequest]);
 
   const diffSegments = useMemo(() => {
     if (!pendingDiff) return [];
     return computeWordDiff(pendingDiff.originalText, pendingDiff.proposedText);
   }, [pendingDiff]);
 
-  const renderWordTokens = (
-    text: string,
-    startOffset: number,
-    lineIssues: StyleIssue[],
-    keyPrefix: string
-  ) => {
-    const parts = text.split(/(\s+|[.,!?;:()[\]"'—–]+)/);
-    let cursor = startOffset;
-
-    return parts.map((part, idx) => {
-      const partStart = cursor;
-      const partEnd = cursor + part.length;
-      cursor = partEnd;
-      if (!part) return null;
-
-      const isOutsideSentence =
-        prefs.focusMode === 'sentence' &&
-        (partEnd <= activeSentence[0] || partStart >= activeSentence[1]);
-
-      const hasStyleIssue =
-        prefs.styleCheck &&
-        lineIssues.some((iss) => partStart < iss.endOffset && partEnd > iss.startOffset);
-
-      let synClass = '';
-      if (prefs.syntaxHighlight && /^[A-Za-z']+$/.test(part)) {
-        const cls = classifyWord(part);
-        if (cls !== 'plain') synClass = `syn-${cls}`;
-      }
-
-      const classes = [
-        isOutsideSentence ? 'focus-dim' : '',
-        synClass,
-        hasStyleIssue ? 'syn-issue' : '',
-      ]
-        .filter(Boolean)
-        .join(' ');
-
-      return classes ? (
-        <span key={`${keyPrefix}-${idx}`} className={classes}>
-          {part}
-        </span>
-      ) : (
-        <span key={`${keyPrefix}-${idx}`}>{part}</span>
-      );
-    });
-  };
-
-  const renderStyledTokens = (text: string, lineStartOffset: number, lineIssues: StyleIssue[]) => {
-    if (!text) return '\u200b';
-
-    // Gently dim Markdown structural prefixes (#, ##, >, -, 1.) with identical character advance width
-    let prefixNode: React.ReactNode = null;
-    let bodyText = text;
-    let bodyOffset = lineStartOffset;
-
-    if (docKind === 'markdown' || docKind === 'av') {
-      const prefixMatch = text.match(/^(\s*(?:#{1,4}\s+|>\s?|[-*+]\s+|\d+\.\s+))/);
-      if (prefixMatch) {
-        const prefix = prefixMatch[1];
-        prefixNode = <span className="ed-md-marker">{prefix}</span>;
-        bodyText = text.slice(prefix.length);
-        bodyOffset = lineStartOffset + prefix.length;
-      }
-    }
-
-    // Parse inline Markdown constructs (**bold**, *italic*, ~~strike~~, `code`, [text](url))
-    // while keeping 100% identical character advance width so caret alignment stays exact.
-    const nodes: React.ReactNode[] = [];
-    let lastIdx = 0;
-    let segIdx = 0;
-
-    for (const match of bodyText.matchAll(INLINE_MD_RE)) {
-      const mStart = match.index ?? 0;
-      const token = match[0];
-
-      if (mStart > lastIdx) {
-        const plain = bodyText.slice(lastIdx, mStart);
-        nodes.push(
-          <span key={`p-${segIdx++}`}>
-            {renderWordTokens(plain, bodyOffset + lastIdx, lineIssues, `pw-${segIdx}`)}
-          </span>
-        );
-      }
-
-      const tokenOffset = bodyOffset + mStart;
-      if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
-        const inner = token.slice(2, -2);
-        nodes.push(
-          <span key={`b-${segIdx++}`}>
-            <span className="ed-md-marker">**</span>
-            <span className="ed-inline-bold">
-              {renderWordTokens(inner, tokenOffset + 2, lineIssues, `bw-${segIdx}`)}
-            </span>
-            <span className="ed-md-marker">**</span>
-          </span>
-        );
-      } else if (token.startsWith('~~') && token.endsWith('~~') && token.length > 4) {
-        const inner = token.slice(2, -2);
-        nodes.push(
-          <span key={`s-${segIdx++}`}>
-            <span className="ed-md-marker">~~</span>
-            <span className="ed-inline-strike">
-              {renderWordTokens(inner, tokenOffset + 2, lineIssues, `sw-${segIdx}`)}
-            </span>
-            <span className="ed-md-marker">~~</span>
-          </span>
-        );
-      } else if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
-        const inner = token.slice(1, -1);
-        nodes.push(
-          <span key={`c-${segIdx++}`} className="ed-inline-code">
-            <span className="ed-md-marker">`</span>
-            {renderWordTokens(inner, tokenOffset + 1, lineIssues, `cw-${segIdx}`)}
-            <span className="ed-md-marker">`</span>
-          </span>
-        );
-      } else if (token.startsWith('[')) {
-        const linkParts = token.match(/^(\[)([^\]\n]+)(\]\()([^)\n]+)(\))$/);
-        if (linkParts) {
-          const [, openBr, label, mid, url, closeParen] = linkParts;
-          nodes.push(
-            <span key={`l-${segIdx++}`}>
-              <span className="ed-md-marker">{openBr}</span>
-              <span className="ed-inline-link-text">
-                {renderWordTokens(label, tokenOffset + 1, lineIssues, `lw-${segIdx}`)}
-              </span>
-              <span className="ed-md-marker">
-                {mid}
-                {url}
-                {closeParen}
-              </span>
-            </span>
-          );
-        } else {
-          nodes.push(
-            <span key={`lp-${segIdx++}`}>
-              {renderWordTokens(token, tokenOffset, lineIssues, `lpw-${segIdx}`)}
-            </span>
-          );
-        }
-      } else if (
-        (token.startsWith('*') && token.endsWith('*')) ||
-        (token.startsWith('_') && token.endsWith('_'))
-      ) {
-        const delim = token[0];
-        const inner = token.slice(1, -1);
-        nodes.push(
-          <span key={`i-${segIdx++}`}>
-            <span className="ed-md-marker">{delim}</span>
-            <span className="ed-inline-italic">
-              {renderWordTokens(inner, tokenOffset + 1, lineIssues, `iw-${segIdx}`)}
-            </span>
-            <span className="ed-md-marker">{delim}</span>
-          </span>
-        );
-      }
-
-      lastIdx = mStart + token.length;
-    }
-
-    if (lastIdx < bodyText.length) {
-      const tail = bodyText.slice(lastIdx);
-      nodes.push(
-        <span key={`t-${segIdx++}`}>
-          {renderWordTokens(tail, bodyOffset + lastIdx, lineIssues, `tw-${segIdx}`)}
-        </span>
-      );
-    }
-
-    return (
-      <>
-        {prefixNode}
-        {nodes}
-      </>
-    );
-  };
-
-  const getSemanticLineClass = (line: string, idx: number): string => {
-    const trimmed = line.trim();
-    if (!trimmed) return '';
-    if (docKind === 'markdown') {
-      if (/^#{1,4}\s+/.test(trimmed)) return 'ed-md-heading';
-      if (trimmed.startsWith('>')) return 'ed-md-quote';
-      if (/^---+$/.test(trimmed)) return 'ed-md-divider';
-      return '';
-    }
-    if (docKind === 'av') {
-      if (/^#{1,4}\s+/.test(trimmed)) return 'ed-md-heading';
-      if (AV_CUE_RE.test(trimmed)) return 'ed-av-cue';
-      return '';
-    }
-    // Fountain
-    if (/^(Title|Credit|Author|Authors|Draft date|Date|Contact):/i.test(trimmed)) return 'ed-ft-meta';
-    if (SCENE_HEADING_RE.test(trimmed) || (trimmed.startsWith('.') && trimmed.length > 1)) {
-      return 'ed-ft-scene';
-    }
-    if (TRANSITION_RE.test(trimmed) || (trimmed.startsWith('>') && !trimmed.endsWith('<'))) {
-      return 'ed-ft-trans';
-    }
-    const prevBlank = idx === 0 || lines[idx - 1].trim() === '';
-    const nextNonBlank = idx + 1 < lines.length && lines[idx + 1].trim() !== '';
-    if (
-      prevBlank &&
-      nextNonBlank &&
-      trimmed.length <= 40 &&
-      /[A-Z]/.test(trimmed) &&
-      trimmed === trimmed.toUpperCase()
-    ) {
-      return 'ed-ft-char';
-    }
-    return '';
-  };
-
   const typographyClass = `editor-typography font-${prefs.font} kind-${docKind}`;
   const hasSelection = selection.text.trim().length > 0;
   const hasEditorialSelection = selection.text.trim().length > 6;
 
-  // Prevent toolbar clicks from blurring textarea or dropping text selection
+  // Prevent toolbar clicks from blurring CodeMirror or clearing selection
   const keepEditorFocus = (e: React.MouseEvent) => e.preventDefault();
 
   return (
@@ -625,73 +492,17 @@ export function EditorCanvas({
         ref={scrollRef}
         className="editor-scroll"
         style={{ ['--editor-font-size' as string]: `${prefs.fontSize}px` }}
+        onClick={(e) => {
+          // Clicking empty paper below the text focuses the end of the document cleanly
+          if (e.target === scrollRef.current && viewRef.current) {
+            const v = viewRef.current;
+            v.dispatch({ selection: { anchor: v.state.doc.length } });
+            v.focus();
+          }
+        }}
       >
         <div className="editor-measure">
-          <div className="editor-layer-wrap">
-            {/* Mirror Backdrop: Focus Mode, Inline Markdown, Syntax Highlighting, Style Check, Authorship Gutter */}
-            <div className={`editor-backdrop ${typographyClass}`} aria-hidden="true">
-              {lines.map((line, idx) => {
-                const lineNum = idx + 1;
-                const isDimmedParagraph =
-                  prefs.focusMode === 'paragraph' &&
-                  (idx < activeParagraph[0] || idx > activeParagraph[1]);
-                const isDimmedSentenceLine =
-                  prefs.focusMode === 'sentence' &&
-                  (lineStarts[idx] + line.length < activeSentence[0] ||
-                    lineStarts[idx] > activeSentence[1]);
-                const isAiLine = aiAuthoredLines.has(lineNum);
-                const semanticCls = getSemanticLineClass(line, idx);
-                const lineIssues = issuesByLine.get(lineNum) || [];
-
-                return (
-                  <div
-                    key={idx}
-                    className={[
-                      'ed-line',
-                      isDimmedParagraph || isDimmedSentenceLine ? 'is-dimmed' : '',
-                      isAiLine ? 'has-ai-authorship' : '',
-                      semanticCls,
-                    ]
-                      .filter(Boolean)
-                      .join(' ')}
-                  >
-                    {renderStyledTokens(line, lineStarts[idx], lineIssues)}
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Interactive Plain-Text Textarea */}
-            <textarea
-              id="cadence-editor"
-              ref={textareaRef}
-              className={`editor-textarea ${typographyClass}`}
-              value={content}
-              spellCheck={true}
-              placeholder={
-                docKind === 'fountain'
-                  ? 'FADE IN:\n\nINT. ROOM - NIGHT\n\nStart writing your scene…'
-                  : docKind === 'av'
-                    ? '# Script Title\n\n## 01 — Hook\n\n[VISUAL: Describe the opening shot]\n\nWrite what you will say out loud…'
-                    : 'Start writing…'
-              }
-              onKeyDown={handleEditorKeyDown}
-              onChange={(e) => {
-                onChange(e.target.value);
-                onTypingActivity();
-                syncSelection(e.target);
-                syncTypewriterScroll(e.target.selectionStart ?? 0);
-              }}
-              onSelect={(e) => syncSelection(e.currentTarget)}
-              onKeyUp={(e) => {
-                syncSelection(e.currentTarget);
-                if (prefs.typewriterScroll) {
-                  syncTypewriterScroll(e.currentTarget.selectionStart ?? 0);
-                }
-              }}
-              onClick={(e) => syncSelection(e.currentTarget)}
-            />
-          </div>
+          <div ref={hostRef} className={`cm-cadence-host ${typographyClass}`} />
         </div>
 
         {/* Inline Diff Review Card (Never silently overwrites your prose) */}
@@ -753,12 +564,17 @@ export function EditorCanvas({
 
         {/* Unified Floating Selection Bar (Formatting + AI Editorial Actions) */}
         {hasSelection && !pendingDiff && (
-          <div className="selection-pill" id="selection-toolbar" role="toolbar" aria-label="Selection formatting and editorial actions">
+          <div
+            className="selection-pill"
+            id="selection-toolbar"
+            role="toolbar"
+            aria-label="Selection formatting and editorial actions"
+          >
             <div className="pill-format-group">
               <button
                 className="pill-icon-btn"
                 onMouseDown={keepEditorFocus}
-                onClick={() => handleFormatAction('bold')}
+                onClick={() => runFormat('bold')}
                 title="Bold (⌘B)"
                 aria-label="Bold"
               >
@@ -767,7 +583,7 @@ export function EditorCanvas({
               <button
                 className="pill-icon-btn"
                 onMouseDown={keepEditorFocus}
-                onClick={() => handleFormatAction('italic')}
+                onClick={() => runFormat('italic')}
                 title="Italic (⌘I)"
                 aria-label="Italic"
               >
@@ -776,7 +592,7 @@ export function EditorCanvas({
               <button
                 className="pill-icon-btn"
                 onMouseDown={keepEditorFocus}
-                onClick={() => handleFormatAction('strike')}
+                onClick={() => runFormat('strike')}
                 title="Strikethrough (⇧⌘X)"
                 aria-label="Strikethrough"
               >
@@ -787,7 +603,7 @@ export function EditorCanvas({
                   <button
                     className="pill-icon-btn"
                     onMouseDown={keepEditorFocus}
-                    onClick={() => handleFormatAction('link')}
+                    onClick={() => runFormat('link')}
                     title="Link (⌘K)"
                     aria-label="Insert Link"
                   >
@@ -796,7 +612,7 @@ export function EditorCanvas({
                   <button
                     className="pill-icon-btn"
                     onMouseDown={keepEditorFocus}
-                    onClick={() => handleFormatAction('h2')}
+                    onClick={() => runFormat('h2')}
                     title="Heading (⌘2)"
                     aria-label="Heading"
                   >
@@ -805,7 +621,7 @@ export function EditorCanvas({
                   <button
                     className="pill-icon-btn"
                     onMouseDown={keepEditorFocus}
-                    onClick={() => handleFormatAction('quote')}
+                    onClick={() => runFormat('quote')}
                     title="Quote (⇧⌘.)"
                     aria-label="Quote"
                   >
@@ -818,7 +634,7 @@ export function EditorCanvas({
                   <button
                     className="pill-action"
                     onMouseDown={keepEditorFocus}
-                    onClick={() => handleFormatAction('ft-scene')}
+                    onClick={() => runFormat('ft-scene')}
                     title="Scene Heading (⌘1)"
                   >
                     <span>INT.</span>
@@ -826,7 +642,7 @@ export function EditorCanvas({
                   <button
                     className="pill-action"
                     onMouseDown={keepEditorFocus}
-                    onClick={() => handleFormatAction('ft-character')}
+                    onClick={() => runFormat('ft-character')}
                     title="Character Cue (⌘2)"
                   >
                     <span>CHAR</span>
@@ -884,46 +700,46 @@ export function EditorCanvas({
           <div className="format-strip-scroll">
             {docKind === 'markdown' && (
               <>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('h1')} title="Heading 1 (⌘1)">
+                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('h1')} title="Heading 1 (⌘1)">
                   <Heading1 size={13.5} strokeWidth={1.7} />
                 </button>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('h2')} title="Heading 2 (⌘2)">
+                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('h2')} title="Heading 2 (⌘2)">
                   <Heading2 size={13.5} strokeWidth={1.7} />
                 </button>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('h3')} title="Heading 3 (⌘3)">
+                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('h3')} title="Heading 3 (⌘3)">
                   <Heading3 size={13.5} strokeWidth={1.7} />
                 </button>
 
                 <span className="fmt-sep" />
 
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('bold')} title="Bold (⌘B)">
+                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('bold')} title="Bold (⌘B)">
                   <Bold size={13} strokeWidth={2} />
                 </button>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('italic')} title="Italic (⌘I)">
+                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('italic')} title="Italic (⌘I)">
                   <Italic size={13} strokeWidth={1.8} />
                 </button>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('strike')} title="Strikethrough (⇧⌘X)">
+                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('strike')} title="Strikethrough (⇧⌘X)">
                   <Strikethrough size={13} strokeWidth={1.7} />
                 </button>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('code')} title="Inline Code (⌘E)">
+                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('code')} title="Inline Code (⌘E)">
                   <Code size={13} strokeWidth={1.7} />
                 </button>
 
                 <span className="fmt-sep" />
 
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('quote')} title="Blockquote (⇧⌘.)">
+                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('quote')} title="Blockquote (⇧⌘.)">
                   <Quote size={12.5} strokeWidth={1.7} />
                 </button>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('bullet-list')} title="Bullet List (⇧⌘8)">
+                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('bullet-list')} title="Bullet List (⇧⌘8)">
                   <List size={13.5} strokeWidth={1.7} />
                 </button>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('numbered-list')} title="Numbered List (⇧⌘7)">
+                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('numbered-list')} title="Numbered List (⇧⌘7)">
                   <ListOrdered size={13.5} strokeWidth={1.7} />
                 </button>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('link')} title="Link (⌘K on selection or ⇧⌘K)">
+                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('link')} title="Link (⌘K on selection or ⇧⌘K)">
                   <Link2 size={13} strokeWidth={1.7} />
                 </button>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('divider')} title="Horizontal Rule">
+                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('divider')} title="Horizontal Rule">
                   <Minus size={13} strokeWidth={1.7} />
                 </button>
               </>
@@ -931,28 +747,28 @@ export function EditorCanvas({
 
             {docKind === 'fountain' && (
               <>
-                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('ft-scene')} title="Scene Heading (⌘1)">
+                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('ft-scene')} title="Scene Heading (⌘1)">
                   INT./EXT.
                 </button>
-                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('ft-character')} title="Character Cue (⌘2)">
+                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('ft-character')} title="Character Cue (⌘2)">
                   Character
                 </button>
-                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('ft-parenthetical')} title="Parenthetical (⌘3)">
+                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('ft-parenthetical')} title="Parenthetical (⌘3)">
                   (Paren)
                 </button>
-                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('ft-transition')} title="Transition">
+                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('ft-transition')} title="Transition">
                   CUT TO:
                 </button>
-                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('ft-note')} title="Script Note [[...]]">
+                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('ft-note')} title="Script Note [[...]]">
                   [[Note]]
                 </button>
 
                 <span className="fmt-sep" />
 
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('bold')} title="Bold (⌘B)">
+                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('bold')} title="Bold (⌘B)">
                   <Bold size={13} strokeWidth={2} />
                 </button>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('italic')} title="Italic (⌘I)">
+                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('italic')} title="Italic (⌘I)">
                   <Italic size={13} strokeWidth={1.8} />
                 </button>
               </>
@@ -960,31 +776,31 @@ export function EditorCanvas({
 
             {docKind === 'av' && (
               <>
-                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('av-beat')} title="New Beat Section">
+                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('av-beat')} title="New Beat Section">
                   ## Beat
                 </button>
-                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('av-visual')} title="Insert Visual Cue">
+                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('av-visual')} title="Insert Visual Cue">
                   [VISUAL]
                 </button>
-                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('av-broll')} title="Insert B-Roll Cue">
+                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('av-broll')} title="Insert B-Roll Cue">
                   [B-ROLL]
                 </button>
-                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('av-sfx')} title="Insert Sound Effect Cue">
+                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('av-sfx')} title="Insert Sound Effect Cue">
                   [SFX]
                 </button>
-                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('av-gfx')} title="Insert Graphic Cue">
+                <button className="fmt-btn fmt-text-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('av-gfx')} title="Insert Graphic Cue">
                   [GFX]
                 </button>
 
                 <span className="fmt-sep" />
 
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('bold')} title="Bold (⌘B)">
+                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('bold')} title="Bold (⌘B)">
                   <Bold size={13} strokeWidth={2} />
                 </button>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('italic')} title="Italic (⌘I)">
+                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('italic')} title="Italic (⌘I)">
                   <Italic size={13} strokeWidth={1.8} />
                 </button>
-                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => handleFormatAction('bullet-list')} title="Bullet List (⇧⌘8)">
+                <button className="fmt-btn" onMouseDown={keepEditorFocus} onClick={() => runFormat('bullet-list')} title="Bullet List (⇧⌘8)">
                   <List size={13.5} strokeWidth={1.7} />
                 </button>
               </>

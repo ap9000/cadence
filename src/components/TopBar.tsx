@@ -265,6 +265,15 @@ export function TopBar({
                       onChange={(e) => onUpdatePrefs({ styleCheck: e.target.checked })}
                     />
                   </label>
+                  <label className="craft-toggle-row">
+                    <span>Show Markdown Syntax</span>
+                    <input
+                      id="toggle-show-syntax"
+                      type="checkbox"
+                      checked={prefs.showMarkdownSyntax}
+                      onChange={(e) => onUpdatePrefs({ showMarkdownSyntax: e.target.checked })}
+                    />
+                  </label>
                 </div>
               </div>
             </div>
