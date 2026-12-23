@@ -1,4 +1,4 @@
-# Cadence — Local-First Writing & Script Studio (v1)
+# Cadence — Local-First Writing & Script Studio (v1.1)
 
 A calm, distraction-free desktop studio for prose, screenplays, and spoken AV scripts—inspired by **iA Writer** and plain-text screenwriting tools (**Highland / Fountain**), built with **Tauri 2 + React + TypeScript + Rust**.
 
@@ -6,13 +6,13 @@ A calm, distraction-free desktop studio for prose, screenplays, and spoken AV sc
 
 ## Features
 
-- **Distraction-Free Writing Surface:** Auto-fading chrome while typing, **Focus Mode** (Sentence / Paragraph), **Typewriter Scroll**, **Paper / Daylight / Ink** themes, Mono / Serif / Sans typefaces, local **Syntax Highlighting**, and **Style Check** (filler, clichés, AI-tells, passive voice, overlong sentences).
+- **Distraction-Free Writing Surface:** Auto-fading chrome while typing, **Focus Mode** (Sentence / Paragraph), **Typewriter Scroll**, four ultra-minimal monochrome themes (**Paper / Light / Graphite / Midnight**), a compact **`Aa` Appearance & Craft popover**, Mono / Serif / Sans typefaces, local **Syntax Highlighting**, and **Style Check** (filler, clichés, AI-tells, passive voice, overlong sentences).
 - **Prose + Fountain + AV Scripts in One Plain-Text Library:**
   - **Markdown (`.md`)** with editorial typeset preview and heading outline.
   - **Fountain Screenplays (`.fountain`)** with live Courier screenplay preview, scene outline, ~1 page/min estimator, and PDF/Print export.
   - **Spoken AV Video Scripts (`.av.md`)** with `[VISUAL:]` / `[B-ROLL:]` / `[SFX:]` cues, two-column AV preview, spoken-only WPM runtime calculator, one-click **Teleprompter Copy**, and automatic **YouTube Chapters** generation.
 - **Voice Profiles & BYOK AI Co-Editor:**
-  - Bring your own API key for **Google Gemini**, **Anthropic Claude**, or **OpenAI** (sent directly from the native Rust backend—no proxy servers or lock-in).
+  - Bring your own API key for **Google Gemini** (including `gemini-helium`), **Anthropic Claude**, or **OpenAI** (sent directly from the native Rust backend—no proxy servers or lock-in).
   - **Voice Profiles** with one-click *"Extract from Current Doc"* (with local heuristic fallback when offline).
   - **Diff-First Editing:** Every AI pass (*Match Voice*, *Tighten*, *Punch Dialogue*, *Spoken Flow*, *Custom*) opens a word-level inline diff—never silently overwriting your draft.
   - **Authorship Gutter:** Subtle margin indicator distinguishing AI-assisted lines from 100% human prose.
@@ -29,6 +29,11 @@ A calm, distraction-free desktop studio for prose, screenplays, and spoken AV sc
   - **Draft History Drawer** with side-by-side word-level diffs, *Open as Copy*, and safe one-click restore.
   - Optional **GitHub Private Auto-Backup** (`cadence-vault`) and **Google Drive Cloud Mirror** (`Cadence Backups`).
   - Live **Disk Watcher** detects external edits cleanly when syncing folders through iCloud Drive, Dropbox, or Google Drive.
+- **Remote Companion Server (Phone & Laptop Web Access):**
+  - Opt-in embedded Rust `axum` HTTP/WebSocket server (`Settings → Remote Access`) serving Cadence as a responsive **mobile PWA** (`Add to Home Screen` on iOS/Android).
+  - **QR Code & 6-Digit One-Time Pairing** exchanging for revocable `HttpOnly` device sessions—AI & OAuth secrets never leave your desktop OS Keychain.
+  - **Conflict-Safe Saves (`baseRev` + HTTP 409)** that automatically preserve competing edits into Draft History, plus an **offline edit queue** for cellular drops.
+  - Auto-detects **Wi-Fi LAN** and **Tailscale Serve HTTPS** (`tailscale serve --bg 4789`) for zero-port-forwarding access from anywhere.
 
 ---
 

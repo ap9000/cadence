@@ -9,6 +9,7 @@ import type {
   EditorialActionId,
   MarginNote,
   PublicationRecord,
+  RemoteServerConfig,
   SidecarMetadata,
   VoiceProfile,
   WorkspaceDocument,
@@ -36,6 +37,18 @@ import {
   saveBackupConfig,
   startDiskWatcher,
 } from './services/backup';
+import {
+  RemoteConflictError,
+  checkRemoteSession,
+  connectRemoteWebSocket,
+  detectRemoteCompanionMode,
+  flushOfflineQueue,
+  loadOfflineQueue,
+  loadRemoteConfig,
+  saveRemoteConfig,
+  startRemoteServer,
+  syncDesktopAiBridge,
+} from './services/remoteClient';
 import { extractMarkdownOutline } from './services/markdown';
 import { parseFountain } from './services/fountain';
 import { formatDuration, parseAvScript } from './services/avScript';
@@ -51,6 +64,7 @@ import { SettingsModal, type SettingsTabId } from './components/SettingsModal';
 import { QuickSwitcher } from './components/QuickSwitcher';
 import { PublishModal } from './components/PublishModal';
 import { DraftHistoryDrawer } from './components/DraftHistoryDrawer';
+import { RemotePairGate } from './components/RemotePairGate';
 
 const ACTION_LABELS: Record<EditorialActionId, string> = {
   'match-voice': 'Match Voice',
@@ -69,9 +83,17 @@ function offsetToLine(text: string, offset: number): number {
   return line;
 }
 
+function isNarrowScreen(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth <= 820;
+}
+
 export default function App() {
   const [rootPath, setRootPath] = useState('');
-  const [runtimeMode, setRuntimeMode] = useState<'tauri' | 'browser'>('browser');
+  const [runtimeMode, setRuntimeMode] = useState<'tauri' | 'remote' | 'browser'>('browser');
+  const [needsPairing, setNeedsPairing] = useState(false);
+  const [remoteWsConnected, setRemoteWsConnected] = useState(false);
+  const [offlineQueuedCount, setOfflineQueuedCount] = useState(() => loadOfflineQueue().length);
+
   const [folders, setFolders] = useState<string[]>([]);
   const [documents, setDocuments] = useState<WorkspaceDocument[]>([]);
   const [meta, setMeta] = useState<SidecarMetadata>({ version: 1, docs: {}, voices: [] });
@@ -83,11 +105,12 @@ export default function App() {
   const [aiSettings, setAiSettings] = useState<AIProviderSettings>(() => loadAISettings());
   const [connections, setConnections] = useState<ConnectionsState>(() => loadConnections());
   const [backupConfig, setBackupConfig] = useState<BackupConfig>(() => loadBackupConfig());
+  const [remoteConfig, setRemoteConfig] = useState<RemoteServerConfig>(() => loadRemoteConfig());
 
-  // Layout toggles
-  const [showSidebar, setShowSidebar] = useState(true);
+  // Layout toggles (start calm with side drawers collapsed on phones)
+  const [showSidebar, setShowSidebar] = useState(() => !isNarrowScreen());
   const [showPreview, setShowPreview] = useState(false);
-  const [showInspector, setShowInspector] = useState(true);
+  const [showInspector, setShowInspector] = useState(() => !isNarrowScreen());
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('general');
   const [showVoiceModal, setShowVoiceModal] = useState(false);
@@ -95,7 +118,7 @@ export default function App() {
   const [showPublishModal, setShowPublishModal] = useState(false);
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
 
-  // External file-change notice (for iCloud Drive / Dropbox / Drive Desktop sync)
+  // External file-change / conflict notice (iCloud, Dropbox, or remote phone edit)
   const [externalNotice, setExternalNotice] = useState<string | null>(null);
 
   // Typing flow auto-fade state
@@ -117,10 +140,20 @@ export default function App() {
     document.documentElement.setAttribute('data-theme', prefs.theme);
   }, [prefs.theme]);
 
-  // Initial local workspace load
+  // Initial local/remote workspace boot
   const hydrateWorkspace = useCallback(async (explicitRoot?: string) => {
     setLoading(true);
     try {
+      const isRemote = await detectRemoteCompanionMode();
+      if (isRemote) {
+        const session = await checkRemoteSession();
+        if (!session.authenticated) {
+          setNeedsPairing(true);
+          setRuntimeMode('remote');
+          return;
+        }
+        setNeedsPairing(false);
+      }
       const ws = await loadWorkspace(explicitRoot);
       setRootPath(ws.rootPath);
       setRuntimeMode(ws.mode);
@@ -130,6 +163,10 @@ export default function App() {
       setActivePath((prev) =>
         ws.documents.some((d) => d.path === prev) ? prev : ws.documents[0]?.path || ''
       );
+    } catch (err) {
+      if (err instanceof Error && err.message === 'UNAUTHORIZED') {
+        setNeedsPairing(true);
+      }
     } finally {
       setLoading(false);
     }
@@ -139,28 +176,88 @@ export default function App() {
     hydrateWorkspace();
   }, [hydrateWorkspace]);
 
-  // Watch local disk folder for external sync edits (iCloud / Dropbox / Drive)
+  // Desktop mode: sync AI bridge & auto-start Companion Server if enabled
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void syncDesktopAiBridge(aiSettings);
+  }, [aiSettings]);
+
+  useEffect(() => {
+    if (!isTauriRuntime() || !rootPath || !remoteConfig.enabled) return;
+    void startRemoteServer(rootPath, remoteConfig.bindMode, remoteConfig.port).catch(() => {});
+  }, [rootPath, remoteConfig.enabled, remoteConfig.bindMode, remoteConfig.port]);
+
+  // Desktop mode: watch local disk folder AND remote phone edits
   useEffect(() => {
     if (!rootPath || runtimeMode !== 'tauri') return;
     let active = true;
-    let cleanup: (() => void) | null = null;
+    let cleanupDisk: (() => void) | null = null;
+    let cleanupRemote: (() => void) | null = null;
+
     startDiskWatcher(rootPath, (relPath) => {
       if (!active) return;
-      // Ignore our own saves within the last 1.5s
       if (Date.now() - lastLocalSaveRef.current < 1500) return;
       setExternalNotice(`External update detected in "${relPath}".`);
     })
       .then((unlisten) => {
-        if (active) cleanup = unlisten;
+        if (active) cleanupDisk = unlisten;
+        else unlisten();
+      })
+      .catch(() => {});
+
+    import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen<{ path?: string; source?: string }>('cadence://remote-change', (ev) => {
+          if (!active) return;
+          const who = ev.payload?.source || 'Remote device';
+          const p = ev.payload?.path || 'workspace';
+          setExternalNotice(`${who} updated "${p}".`);
+        })
+      )
+      .then((unlisten) => {
+        if (active) cleanupRemote = unlisten;
         else unlisten();
       })
       .catch(() => {});
 
     return () => {
       active = false;
-      cleanup?.();
+      cleanupDisk?.();
+      cleanupRemote?.();
     };
   }, [rootPath, runtimeMode]);
+
+  // Remote Companion Mode: WebSocket live sync + offline queue flushing
+  useEffect(() => {
+    if (runtimeMode !== 'remote' || needsPairing) return;
+
+    const flush = () => {
+      flushOfflineQueue()
+        .then(({ remaining }) => setOfflineQueuedCount(remaining))
+        .catch(() => {});
+    };
+
+    const disconnect = connectRemoteWebSocket(
+      (evt) => {
+        if (evt.type === 'doc-updated' && evt.path) {
+          if (Date.now() - lastLocalSaveRef.current < 1200) return;
+          setExternalNotice(`${evt.source || 'Desktop'} updated "${evt.path}".`);
+        } else if (evt.type === 'workspace-changed' || evt.type === 'meta-updated') {
+          setExternalNotice('Workspace updated on desktop.');
+        }
+      },
+      (connected) => {
+        setRemoteWsConnected(connected);
+        if (connected) flush();
+      }
+    );
+
+    window.addEventListener('online', flush);
+    return () => {
+      disconnect();
+      window.removeEventListener('online', flush);
+    };
+  }, [runtimeMode, needsPairing]);
 
   // Periodic background cloud backup in Tauri desktop mode
   useEffect(() => {
@@ -197,12 +294,15 @@ export default function App() {
     [documents, activePath]
   );
 
-  // Clear stale diff / notes when switching documents
+  // Clear stale diff / notes when switching documents (and auto-close mobile sidebar drawer)
   const handleSelectDoc = useCallback((path: string) => {
     setActivePath(path);
     setPendingDiff(null);
     setMarginNotes([]);
     setAiError(null);
+    if (isNarrowScreen()) {
+      setShowSidebar(false);
+    }
   }, []);
 
   const updatePrefs = useCallback((patch: Partial<AppPreferences>) => {
@@ -223,6 +323,11 @@ export default function App() {
     saveBackupConfig(next);
   }, []);
 
+  const handleUpdateRemoteConfig = useCallback((next: RemoteServerConfig) => {
+    setRemoteConfig(next);
+    saveRemoteConfig(next);
+  }, []);
+
   const persistMeta = useCallback(
     (updater: (prev: SidecarMetadata) => SidecarMetadata) => {
       setMeta((prev) => {
@@ -234,7 +339,7 @@ export default function App() {
     [rootPath]
   );
 
-  // Handle text edits with smooth debounced local persistence
+  // Handle text edits with smooth debounced persistence + conflict/offline safety
   const handleContentChange = useCallback(
     (nextContent: string) => {
       if (!activeDoc) return;
@@ -250,8 +355,17 @@ export default function App() {
         saveTimerRef.current = window.setTimeout(() => {
           lastLocalSaveRef.current = Date.now();
           saveDocumentContent(rootPath, targetPath, nextContent, updated)
-            .then(() => setIsSaved(true))
-            .catch(() => {});
+            .then((res) => {
+              setIsSaved(true);
+              if (res?.queuedOffline) {
+                setOfflineQueuedCount(loadOfflineQueue().length);
+              }
+            })
+            .catch((err) => {
+              if (err instanceof RemoteConflictError) {
+                setExternalNotice(err.message);
+              }
+            });
         }, 320);
         return updated;
       });
@@ -468,7 +582,6 @@ export default function App() {
   const handleAcceptDiff = () => {
     if (!activeDoc || !pendingDiff) return;
 
-    // Auto-snapshot before accepting an AI edit so any revision is 100% reversible
     if (backupConfig.localAutoSnapshot) {
       createSnapshot(
         rootPath,
@@ -592,16 +705,29 @@ export default function App() {
     [connections]
   );
 
+  if (needsPairing) {
+    return (
+      <RemotePairGate
+        onPaired={() => {
+          setNeedsPairing(false);
+          hydrateWorkspace();
+        }}
+      />
+    );
+  }
+
   if (loading || !activeDoc) {
     return (
       <div
         className="studio-shell"
         style={{ alignItems: 'center', justifyContent: 'center', color: 'var(--ink-muted)' }}
       >
-        Opening local workspace…
+        Opening workspace…
       </div>
     );
   }
+
+  const anyMobileDrawerOpen = showSidebar || showInspector;
 
   return (
     <div
@@ -618,9 +744,21 @@ export default function App() {
         showSidebar={showSidebar}
         showPreview={showPreview}
         showInspector={showInspector}
-        onToggleSidebar={() => setShowSidebar((v) => !v)}
+        onToggleSidebar={() => {
+          setShowSidebar((v) => {
+            const next = !v;
+            if (next && isNarrowScreen()) setShowInspector(false);
+            return next;
+          });
+        }}
         onTogglePreview={() => setShowPreview((v) => !v)}
-        onToggleInspector={() => setShowInspector((v) => !v)}
+        onToggleInspector={() => {
+          setShowInspector((v) => {
+            const next = !v;
+            if (next && isNarrowScreen()) setShowSidebar(false);
+            return next;
+          });
+        }}
         onUpdatePrefs={updatePrefs}
         onOpenHistory={() => setShowHistoryDrawer(true)}
         onOpenPublish={() => setShowPublishModal(true)}
@@ -638,10 +776,11 @@ export default function App() {
             alignItems: 'center',
             justifyContent: 'space-between',
             padding: '7px 16px',
+            gap: 10,
           }}
         >
-          <span>{externalNotice} Reload workspace to pull external disk changes.</span>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <span>{externalNotice}</span>
+          <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
             <button
               className="primary-btn"
               style={{ height: 26, fontSize: 11.5 }}
@@ -650,7 +789,7 @@ export default function App() {
                 hydrateWorkspace(rootPath);
               }}
             >
-              Reload Folder
+              Reload
             </button>
             <button
               className="secondary-btn"
@@ -664,6 +803,16 @@ export default function App() {
       )}
 
       <div className="workspace-body">
+        {anyMobileDrawerOpen && (
+          <div
+            className="mobile-drawer-scrim"
+            onClick={() => {
+              setShowSidebar(false);
+              setShowInspector(false);
+            }}
+          />
+        )}
+
         {showSidebar && (
           <Sidebar
             rootPath={rootPath}
@@ -780,17 +929,37 @@ export default function App() {
           )}
           {activeDoc.kind === 'av' && (
             <span>
-              {stats.spokenWords} spoken · ~{formatDuration(stats.spokenDurationSec)} @{' '}
-              {prefs.speakingWpm} WPM
+              {stats.spokenWords} spoken · ~{formatDuration(stats.spokenDurationSec)}
             </span>
           )}
           {activeDoc.kind === 'markdown' && <span>{stats.readingMinutes} min read</span>}
-          <span>Rhythm: {stats.sentenceLengthVariance}</span>
+          <span className="statusbar-hide-mobile">Rhythm: {stats.sentenceLengthVariance}</span>
         </div>
 
         <div className="statusbar-group">
+          {runtimeMode === 'remote' && (
+            <span>
+              {offlineQueuedCount > 0
+                ? `Offline (${offlineQueuedCount} queued)`
+                : remoteWsConnected
+                  ? 'Remote · Live'
+                  : 'Remote · Reconnecting'}
+            </span>
+          )}
+          {runtimeMode !== 'remote' && (
+            <button
+              id="btn-status-remote"
+              className="statusbar-hide-mobile"
+              onClick={() => openSettingsAt('remote')}
+              style={{ color: 'inherit', fontSize: 'inherit', padding: 0 }}
+              title="Remote Access (Phone & Laptop Web Companion)"
+            >
+              {remoteConfig.enabled ? 'Remote: On' : 'Remote: Off'}
+            </button>
+          )}
           <button
             id="btn-status-history"
+            className="statusbar-hide-mobile"
             onClick={() => setShowHistoryDrawer(true)}
             style={{ color: 'inherit', fontSize: 'inherit', padding: 0 }}
             title="Open Draft History & Cloud Backups"
@@ -801,21 +970,22 @@ export default function App() {
           </button>
           <button
             id="btn-status-connections"
+            className="statusbar-hide-mobile"
             onClick={() => openSettingsAt('connections')}
             style={{ color: 'inherit', fontSize: 'inherit', padding: 0 }}
             title="Manage Publishing & Backup Connections"
           >
             {connectedCount > 0 ? `${connectedCount} connected` : 'Connect accounts'}
           </button>
-          {activeVoice && <span>Voice: {activeVoice.name}</span>}
+          {activeVoice && <span className="statusbar-hide-mobile">Voice: {activeVoice.name}</span>}
           <span className="authorship-indicator">
             {aiLineCount > 0 ? (
               <>
                 <span className="authorship-swatch" />
-                <span>{aiLineCount} AI-assisted lines</span>
+                <span>{aiLineCount} AI lines</span>
               </>
             ) : (
-              <span>100% Human draft</span>
+              <span>Human draft</span>
             )}
           </span>
         </div>
@@ -893,6 +1063,7 @@ export default function App() {
           prefs={prefs}
           connections={connections}
           backupConfig={backupConfig}
+          remoteConfig={remoteConfig}
           onSaveAI={(next) => {
             setAiSettings(next);
             saveAISettings(next);
@@ -900,6 +1071,7 @@ export default function App() {
           onUpdatePrefs={updatePrefs}
           onUpdateConnections={handleUpdateConnections}
           onUpdateBackupConfig={handleUpdateBackupConfig}
+          onUpdateRemoteConfig={handleUpdateRemoteConfig}
           onClose={() => setShowSettings(false)}
         />
       )}

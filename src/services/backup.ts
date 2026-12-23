@@ -1,5 +1,10 @@
 import type { BackupConfig, SnapshotEntry } from '../types';
 import { isTauriRuntime } from './storage';
+import {
+  isRemoteCompanionCached,
+  remoteCreateSnapshot,
+  remoteListSnapshots,
+} from './remoteClient';
 
 const LS_BACKUP_CONFIG = 'cadence.v1.backupConfig';
 const LS_SNAPSHOTS = 'cadence.v1.snapshots';
@@ -153,6 +158,10 @@ export async function createSnapshot(
 ): Promise<SnapshotEntry> {
   const cleanLabel = label.trim() || 'Auto-snapshot';
 
+  if (isRemoteCompanionCached()) {
+    return remoteCreateSnapshot(docPath, cleanLabel, content);
+  }
+
   if (isTauriRuntime()) {
     return tauriInvoke<SnapshotEntry>('create_local_snapshot', {
       root: rootPath,
@@ -184,6 +193,10 @@ export async function listSnapshots(
   rootPath: string,
   docPath: string
 ): Promise<SnapshotEntry[]> {
+  if (isRemoteCompanionCached()) {
+    return remoteListSnapshots(docPath);
+  }
+
   if (isTauriRuntime()) {
     const entries = await tauriInvoke<SnapshotEntry[]>('list_local_snapshots', {
       root: rootPath,

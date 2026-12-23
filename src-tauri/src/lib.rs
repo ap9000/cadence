@@ -2,12 +2,16 @@ mod ai;
 mod backup;
 mod oauth;
 mod publish;
+mod remote_server;
 mod secrets;
 mod workspace;
+
+use remote_server::RemoteServerManager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(RemoteServerManager::new())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
@@ -36,6 +40,14 @@ pub fn run() {
             backup::backup_workspace_to_github,
             backup::backup_workspace_to_drive,
             backup::start_workspace_watcher,
+            remote_server::remote_start_server,
+            remote_server::remote_stop_server,
+            remote_server::remote_get_status,
+            remote_server::remote_regenerate_pairing,
+            remote_server::remote_revoke_device,
+            remote_server::remote_revoke_all_devices,
+            remote_server::remote_sync_ai_bridge,
+            remote_server::remote_notify_desktop_save,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Cadence");

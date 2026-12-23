@@ -1,17 +1,19 @@
 import { useState } from 'react';
-import { CheckCircle2, Cloud, KeyRound, Link2, SlidersHorizontal, X } from 'lucide-react';
+import { CheckCircle2, Cloud, KeyRound, Link2, SlidersHorizontal, Wifi, X } from 'lucide-react';
 import type {
   AIProviderId,
   AIProviderSettings,
   AppPreferences,
   BackupConfig,
   ConnectionsState,
+  RemoteServerConfig,
 } from '../types';
 import { PROVIDER_CATALOG, runAICompletion } from '../services/aiClient';
 import { ConnectionsTab } from './ConnectionsTab';
 import { BackupSettingsPanel } from './BackupSettingsPanel';
+import { RemoteAccessTab } from './RemoteAccessTab';
 
-export type SettingsTabId = 'general' | 'connections' | 'backup';
+export type SettingsTabId = 'general' | 'connections' | 'backup' | 'remote';
 
 interface SettingsModalProps {
   rootPath: string;
@@ -20,10 +22,12 @@ interface SettingsModalProps {
   prefs: AppPreferences;
   connections: ConnectionsState;
   backupConfig: BackupConfig;
+  remoteConfig: RemoteServerConfig;
   onSaveAI: (next: AIProviderSettings) => void;
   onUpdatePrefs: (patch: Partial<AppPreferences>) => void;
   onUpdateConnections: (next: ConnectionsState) => void;
   onUpdateBackupConfig: (next: BackupConfig) => void;
+  onUpdateRemoteConfig: (next: RemoteServerConfig) => void;
   onClose: () => void;
 }
 
@@ -36,10 +40,12 @@ export function SettingsModal({
   prefs,
   connections,
   backupConfig,
+  remoteConfig,
   onSaveAI,
   onUpdatePrefs,
   onUpdateConnections,
   onUpdateBackupConfig,
+  onUpdateRemoteConfig,
   onClose,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
@@ -78,7 +84,7 @@ export function SettingsModal({
     <div className="modal-backdrop" onClick={onClose}>
       <div
         className="modal-panel"
-        style={{ maxWidth: 740 }}
+        style={{ maxWidth: 760 }}
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-label="Cadence Settings"
@@ -90,7 +96,7 @@ export function SettingsModal({
           </button>
         </div>
 
-        {/* Quiet 3-tab navigation bar */}
+        {/* Quiet 4-tab navigation bar */}
         <div className="inspector-tabs" style={{ padding: '4px 20px 0', background: 'var(--bg-surface)' }}>
           <button
             id="tab-settings-general"
@@ -106,7 +112,7 @@ export function SettingsModal({
             onClick={() => setActiveTab('connections')}
           >
             <Link2 size={13} />
-            <span>Connections &amp; OAuth</span>
+            <span>Connections</span>
           </button>
           <button
             id="tab-settings-backup"
@@ -114,7 +120,15 @@ export function SettingsModal({
             onClick={() => setActiveTab('backup')}
           >
             <Cloud size={13} />
-            <span>Cloud Backup</span>
+            <span>Backup</span>
+          </button>
+          <button
+            id="tab-settings-remote"
+            className={`inspector-tab ${activeTab === 'remote' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('remote')}
+          >
+            <Wifi size={13} />
+            <span>Remote Access</span>
           </button>
         </div>
 
@@ -318,6 +332,14 @@ export function SettingsModal({
               connections={connections}
               onUpdateBackupConfig={onUpdateBackupConfig}
               onOpenConnections={() => setActiveTab('connections')}
+            />
+          )}
+
+          {activeTab === 'remote' && (
+            <RemoteAccessTab
+              rootPath={rootPath}
+              config={remoteConfig}
+              onUpdateConfig={onUpdateRemoteConfig}
             />
           )}
         </div>

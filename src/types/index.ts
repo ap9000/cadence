@@ -183,3 +183,33 @@ export interface MarginNote {
   note: string;
   severity: 'voice' | 'pacing' | 'clarity' | 'subtext';
 }
+
+export interface PairedDevice {
+  id: string;
+  label: string;
+  userAgent: string;
+  createdAt: string;
+  lastSeenAt: string;
+}
+
+export interface RemoteServerStatus {
+  running: boolean;
+  bindMode: 'loopback' | 'lan';
+  port: number;
+  localUrl: string;
+  lanUrl: string | null;
+  tailscaleUrl: string | null;
+  tailscaleCommand: string;
+  pairingCode: string | null;
+  pairingToken: string | null;
+  pairingExpiresAt: string | null;
+  connectedClients: number;
+  devices: PairedDevice[];
+}
+
+export interface RemoteServerConfig {
+  enabled: boolean;
+  bindMode: 'loopback' | 'lan';
+  port: number;
+}
+

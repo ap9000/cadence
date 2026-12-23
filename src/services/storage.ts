@@ -14,9 +14,19 @@ import {
   getNameFromPath,
 } from './seedWorkspace';
 
+import {
+  fetchRemoteWorkspace,
+  isRemoteCompanionCached,
+  notifyDesktopSaveToRemote,
+  remoteCreateFolder,
+  remoteDeleteEntry,
+  remoteSaveMeta,
+  remoteWriteDoc,
+} from './remoteClient';
+
 export interface LoadedWorkspace {
   rootPath: string;
-  mode: 'tauri' | 'browser';
+  mode: 'tauri' | 'remote' | 'browser';
   folders: string[];
   documents: WorkspaceDocument[];
   meta: SidecarMetadata;
@@ -66,6 +76,14 @@ export async function pickLocalFolder(): Promise<string | null> {
 }
 
 export async function loadWorkspace(explicitRoot?: string): Promise<LoadedWorkspace> {
+  if (isRemoteCompanionCached()) {
+    const remote = await fetchRemoteWorkspace();
+    return {
+      ...remote,
+      mode: 'remote',
+    };
+  }
+
   if (isTauriRuntime()) {
     let root = explicitRoot || localStorage.getItem(LS_ROOT) || '';
     if (!root) {
@@ -180,15 +198,20 @@ export async function saveDocumentContent(
   relPath: string,
   content: string,
   allDocs: WorkspaceDocument[]
-): Promise<void> {
+): Promise<{ queuedOffline?: boolean }> {
+  if (isRemoteCompanionCached()) {
+    return remoteWriteDoc(relPath, content);
+  }
   if (isTauriRuntime()) {
     await tauriInvoke('write_document', { root: rootPath, relPath, content });
-    return;
+    void notifyDesktopSaveToRemote(relPath, content);
+    return {};
   }
   const updated = allDocs.map((d) =>
     d.path === relPath ? { ...d, content, updatedAt: new Date().toISOString() } : d
   );
   localStorage.setItem(LS_DOCS, JSON.stringify(updated));
+  return {};
 }
 
 export async function createDocumentOnDisk(
@@ -210,8 +233,11 @@ export async function createDocumentOnDisk(
 
   const nextFolders = folder && !allFolders.includes(folder) ? [...allFolders, folder].sort() : allFolders;
 
-  if (isTauriRuntime()) {
+  if (isRemoteCompanionCached()) {
+    await remoteWriteDoc(relPath, content, true);
+  } else if (isTauriRuntime()) {
     await tauriInvoke('write_document', { root: rootPath, relPath, content });
+    void notifyDesktopSaveToRemote(relPath, content);
   } else {
     localStorage.setItem(LS_DOCS, JSON.stringify([...allDocs, doc]));
     localStorage.setItem(LS_FOLDERS, JSON.stringify(nextFolders));
@@ -227,11 +253,13 @@ export async function createFolderOnDisk(
 ): Promise<string[]> {
   const cleaned = folderPath.trim().replace(/^\/+|\/+$/g, '');
   if (!cleaned) return allFolders;
-  if (isTauriRuntime()) {
+  if (isRemoteCompanionCached()) {
+    await remoteCreateFolder(cleaned);
+  } else if (isTauriRuntime()) {
     await tauriInvoke('create_folder', { root: rootPath, relPath: cleaned });
   }
   const next = allFolders.includes(cleaned) ? allFolders : [...allFolders, cleaned].sort();
-  if (!isTauriRuntime()) {
+  if (!isTauriRuntime() && !isRemoteCompanionCached()) {
     localStorage.setItem(LS_FOLDERS, JSON.stringify(next));
   }
   return next;
@@ -258,7 +286,7 @@ export async function renameDocumentOnDisk(
         }
       : d
   );
-  if (!isTauriRuntime()) {
+  if (!isTauriRuntime() && !isRemoteCompanionCached()) {
     localStorage.setItem(LS_DOCS, JSON.stringify(updated));
   }
   return updated;
@@ -269,11 +297,13 @@ export async function deleteDocumentOnDisk(
   relPath: string,
   allDocs: WorkspaceDocument[]
 ): Promise<WorkspaceDocument[]> {
-  if (isTauriRuntime()) {
+  if (isRemoteCompanionCached()) {
+    await remoteDeleteEntry(relPath);
+  } else if (isTauriRuntime()) {
     await tauriInvoke('delete_entry', { root: rootPath, relPath });
   }
   const remaining = allDocs.filter((d) => d.path !== relPath);
-  if (!isTauriRuntime()) {
+  if (!isTauriRuntime() && !isRemoteCompanionCached()) {
     localStorage.setItem(LS_DOCS, JSON.stringify(remaining));
   }
   return remaining;
@@ -281,7 +311,9 @@ export async function deleteDocumentOnDisk(
 
 export async function saveSidecarMeta(rootPath: string, meta: SidecarMetadata): Promise<void> {
   const json = JSON.stringify(meta, null, 2);
-  if (isTauriRuntime()) {
+  if (isRemoteCompanionCached()) {
+    await remoteSaveMeta(json);
+  } else if (isTauriRuntime()) {
     await tauriInvoke('write_sidecar_meta', { root: rootPath, jsonContent: json });
   } else {
     localStorage.setItem(LS_META, json);

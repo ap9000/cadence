@@ -17,7 +17,7 @@ import type { DocKind, SidecarMetadata, WorkspaceDocument } from '../types';
 
 interface SidebarProps {
   rootPath: string;
-  runtimeMode: 'tauri' | 'browser';
+  runtimeMode: 'tauri' | 'remote' | 'browser';
   folders: string[];
   documents: WorkspaceDocument[];
   activePath: string;

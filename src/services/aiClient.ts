@@ -8,6 +8,7 @@ import type {
   WorkspaceDocument,
 } from '../types';
 import { isTauriRuntime } from './storage';
+import { isRemoteCompanionCached, remoteAiComplete } from './remoteClient';
 import { computeCadenceStats } from './styleEngine';
 
 interface AiCompletePayload {
@@ -33,7 +34,7 @@ export const PROVIDER_CATALOG: Record<
   gemini: {
     label: 'Google Gemini',
     placeholder: 'AIza...',
-    models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
+    models: ['gemini-helium', 'gemini-2.5-flash', 'gemini-2.5-pro'],
     docsUrl: 'https://aistudio.google.com/apikey',
   },
   anthropic: {
@@ -56,6 +57,15 @@ export async function runAICompletion(
   userPrompt: string,
   maxTokens = 2048
 ): Promise<AiCompleteResult> {
+  if (isRemoteCompanionCached()) {
+    return remoteAiComplete({
+      systemPrompt,
+      userPrompt,
+      temperature: settings.temperature,
+      maxTokens,
+    });
+  }
+
   const provider = settings.activeProvider;
   const apiKey = (settings.keys[provider] || '').trim();
   const model = settings.models[provider];
