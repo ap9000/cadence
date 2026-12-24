@@ -840,11 +840,16 @@ button {
 .cm-cadence-host .cm-line {
   position: relative;
   padding: 0;
-  transition: opacity 180ms ease;
+  transition: opacity 220ms var(--ease-calm);
 }
 
 .cm-cadence-host .cm-line.cm-line-dimmed {
-  opacity: 0.28;
+  opacity: 0.4;
+}
+
+.cm-cadence-host .focus-dim {
+  opacity: 0.4;
+  transition: opacity 220ms var(--ease-calm);
 }
 
 .cm-cadence-host .cm-line.has-ai-authorship::before {
@@ -895,16 +900,17 @@ button {
   color: var(--ink-secondary);
 }
 
-/* Outdented heading # markers hang in the left margin so heading text never shifts sideways on click */
+/* Outdented heading # markers hang in the left margin so heading text never shifts sideways */
 .cm-md-heading-prefix {
   display: inline;
   font-family: var(--font-mono);
   font-size: 0.82em;
   font-weight: 400;
   letter-spacing: 0;
-  color: var(--accent-highlight);
-  opacity: 0.48;
+  color: var(--ink-syntax);
+  opacity: 0.72;
   vertical-align: baseline;
+  transition: color 180ms ease, opacity 180ms ease;
 }
 
 .cm-md-heading-prefix-1 {
@@ -963,16 +969,18 @@ button {
   font-style: italic;
 }
 
-/* Outdented quote > prefix hangs quietly in the quote gutter so text never jumps on focus */
+/* Outdented quote > prefix hangs cleanly to the left of the quote bar so text never overlaps or jumps */
 .cm-md-quote-prefix {
   display: inline;
   font-family: var(--font-mono);
   font-size: 0.85em;
   font-style: normal;
   font-weight: 400;
-  color: var(--accent-highlight);
-  opacity: 0.45;
-  margin-left: -2ch;
+  color: var(--ink-syntax);
+  opacity: 0.72;
+  margin-left: -3.4ch;
+  margin-right: 1.4ch;
+  transition: color 180ms ease, opacity 180ms ease;
 }
 
 /* Crisp Bullets & Lists */
@@ -994,7 +1002,7 @@ button {
   display: inline-block;
   width: 1ch;
   text-align: center;
-  color: var(--ink-faint);
+  color: var(--ink-syntax);
   font-weight: 400;
 }
 
@@ -1016,11 +1024,12 @@ button {
   background: var(--border-strong);
 }
 
-/* Dimmed unfolded Markdown syntax markers (visible only at collapsed caret or when Show Markdown Syntax is on) */
+/* Whisper Syntax: soft, low-contrast Markdown markers (*, **, ~~, `, <u>) that stay calmly in place */
 .cm-md-marker {
-  color: var(--ink-faint);
+  color: var(--ink-syntax);
   font-weight: 400;
   font-style: normal;
+  transition: color 180ms ease, opacity 180ms ease;
 }
 
 /* Real Inline Typography (native CodeMirror caret measurement = 0px drift) */

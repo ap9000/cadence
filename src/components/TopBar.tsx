@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Eye,
+  Focus,
   History,
   PanelLeft,
   PanelRight,
@@ -89,10 +90,12 @@ export function TopBar({
   }, [showAppearance]);
 
   const hasCraftActive =
-    prefs.focusMode !== 'off' ||
-    prefs.typewriterScroll ||
-    prefs.syntaxHighlight ||
-    prefs.styleCheck;
+    prefs.typewriterScroll || prefs.syntaxHighlight || prefs.styleCheck;
+
+  const focusActive = prefs.focusMode !== 'off';
+  const toggleFocusQuick = () => {
+    onUpdatePrefs({ focusMode: focusActive ? 'off' : 'paragraph' });
+  };
 
   // When the full-height sidebar is collapsed on macOS, reserve the 78px traffic-light zone
   const needsMacInset = isMacDesktop && !showSidebar;
@@ -130,6 +133,23 @@ export function TopBar({
       <div className="topbar-drag-spacer" data-tauri-drag-region />
 
       <div className="topbar-right">
+        {/* 1-Click iA Writer Focus Mode toggle (brings current paragraph to forefront) */}
+        <button
+          id="btn-toggle-focus-mode"
+          className={`icon-btn ${focusActive ? 'is-active' : ''}`}
+          onClick={toggleFocusQuick}
+          title={
+            focusActive
+              ? `Focus Mode: ${prefs.focusMode === 'sentence' ? 'Sentence' : 'Paragraph'} (⌘D to turn off)`
+              : 'Focus Mode — bring current paragraph to forefront (⌘D)'
+          }
+          aria-pressed={focusActive}
+          aria-label="Toggle Focus Mode"
+        >
+          <Focus size={14} strokeWidth={1.5} />
+          <span>Focus</span>
+        </button>
+
         {/* Quiet Bear-style BIU Formatting Strip Toggle */}
         <button
           id="btn-toggle-format-bar"
@@ -265,8 +285,11 @@ export function TopBar({
                       onChange={(e) => onUpdatePrefs({ styleCheck: e.target.checked })}
                     />
                   </label>
-                  <label className="craft-toggle-row">
-                    <span>Show Markdown Syntax</span>
+                  <label
+                    className="craft-toggle-row"
+                    title="Keep Markdown markers (*, **, #, >) softly dimmed in place with zero text jumping. Uncheck to hide markers until clicked."
+                  >
+                    <span>Whisper Syntax</span>
                     <input
                       id="toggle-show-syntax"
                       type="checkbox"

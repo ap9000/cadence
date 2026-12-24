@@ -301,7 +301,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   syntaxHighlight: false,
   styleCheck: false,
   showAuthorship: true,
-  showMarkdownSyntax: false,
+  showMarkdownSyntax: true,
   speakingWpm: 145,
   autoFadeChrome: true,
 };

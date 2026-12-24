@@ -351,7 +351,10 @@ export function loadPreferences(): AppPreferences {
   try {
     const raw = localStorage.getItem(LS_PREFS);
     if (!raw) return DEFAULT_PREFERENCES;
-    const parsed = JSON.parse(raw) as Partial<AppPreferences> & { theme?: string };
+    const parsed = JSON.parse(raw) as Partial<AppPreferences> & {
+      theme?: string;
+      whisperDefaultApplied?: boolean;
+    };
     const themeMap: Record<string, AppPreferences['theme']> = {
       paper: 'paper',
       light: 'light',
@@ -361,12 +364,28 @@ export function loadPreferences(): AppPreferences {
       midnight: 'midnight',
     };
     const migratedTheme = parsed.theme ? themeMap[parsed.theme] || 'paper' : DEFAULT_PREFERENCES.theme;
-    return { ...DEFAULT_PREFERENCES, ...parsed, theme: migratedTheme };
+    // One-time upgrade so existing users get iA-style Whisper Syntax enabled by default
+    const showMarkdownSyntax = parsed.whisperDefaultApplied
+      ? Boolean(parsed.showMarkdownSyntax)
+      : true;
+    const next: AppPreferences = {
+      ...DEFAULT_PREFERENCES,
+      ...parsed,
+      theme: migratedTheme,
+      showMarkdownSyntax,
+    };
+    if (!parsed.whisperDefaultApplied) {
+      savePreferences(next);
+    }
+    return next;
   } catch {
     return DEFAULT_PREFERENCES;
   }
 }
 
 export function savePreferences(prefs: AppPreferences): void {
-  localStorage.setItem(LS_PREFS, JSON.stringify(prefs));
+  localStorage.setItem(
+    LS_PREFS,
+    JSON.stringify({ ...prefs, whisperDefaultApplied: true })
+  );
 }

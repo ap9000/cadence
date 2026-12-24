@@ -33,6 +33,7 @@
   --ink-secondary: #5c5a54;
   --ink-muted: #918e86;
   --ink-faint: #c4c0b7;
+  --ink-syntax: #b5b0a5;
 
   --border-hairline: rgba(24, 24, 22, 0.068);
   --border-strong: rgba(24, 24, 22, 0.14);
@@ -78,6 +79,7 @@
   --ink-secondary: #575757;
   --ink-muted: #8f8f8f;
   --ink-faint: #c7c7c7;
+  --ink-syntax: #b4b4b4;
 
   --border-hairline: rgba(0, 0, 0, 0.065);
   --border-strong: rgba(0, 0, 0, 0.14);
@@ -121,6 +123,7 @@
   --ink-secondary: #a1a19c;
   --ink-muted: #6f6f6b;
   --ink-faint: #42423f;
+  --ink-syntax: #6c6c68;
 
   --border-hairline: rgba(255, 255, 255, 0.068);
   --border-strong: rgba(255, 255, 255, 0.14);
@@ -164,6 +167,7 @@
   --ink-secondary: #94948f;
   --ink-muted: #63635f;
   --ink-faint: #363633;
+  --ink-syntax: #5c5c58;
 
   --border-hairline: rgba(255, 255, 255, 0.06);
   --border-strong: rgba(255, 255, 255, 0.13);

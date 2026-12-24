@@ -796,6 +796,16 @@ export default function App() {
         e.preventDefault();
         setSettingsTab('general');
         setShowSettings((v) => !v);
+      } else if (key === 'd' && !e.shiftKey) {
+        e.preventDefault();
+        setPrefs((prev) => {
+          const next: AppPreferences = {
+            ...prev,
+            focusMode: prev.focusMode === 'off' ? 'paragraph' : 'off',
+          };
+          savePreferences(next);
+          return next;
+        });
       } else if (key === 'j') {
         e.preventDefault();
         handleRunEditorial('match-voice');

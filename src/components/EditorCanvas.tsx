@@ -46,7 +46,12 @@ import {
   type FormatActionId,
   type FormatEditResult,
 } from '../services/formatEngine';
-import { detectActiveFormats, type ActiveFormats } from '../services/inlineMarkdown';
+import {
+  detectActiveFormats,
+  parseInlineMarkdown,
+  type ActiveFormats,
+  type InlineNode,
+} from '../services/inlineMarkdown';
 import {
   cadenceConfigField,
   clearTextAnim,
@@ -697,6 +702,53 @@ export function EditorCanvas({
                   flashTextAnim(update.view, 'paste', minFrom, maxTo);
                 }
               });
+            }
+          } else {
+            // Subtle whisper ink-settle when typing a closing *, **, ~~, `, or </u> completes an inline span
+            const typeTr = update.transactions.find((tr) => tr.isUserEvent('input.type'));
+            if (typeTr && docKindRef.current !== 'fountain') {
+              let insertedChar = '';
+              let insertEnd = -1;
+              typeTr.changes.iterChanges((_fromA, _toA, fromB, toB, inserted) => {
+                if (toB - fromB === 1) {
+                  insertedChar = inserted.toString();
+                  insertEnd = toB;
+                }
+              });
+              if (
+                insertEnd > 0 &&
+                (insertedChar === '*' ||
+                  insertedChar === '~' ||
+                  insertedChar === '`' ||
+                  insertedChar === '>')
+              ) {
+                const line = update.state.doc.lineAt(insertEnd);
+                const relEnd = insertEnd - line.from;
+                const findClosedNode = (nodes: InlineNode[]): InlineNode | null => {
+                  for (const n of nodes) {
+                    if (n.to === relEnd && n.to - n.closeLen > n.from + n.openLen) {
+                      return n;
+                    }
+                    if (n.children) {
+                      const nested = findClosedNode(n.children);
+                      if (nested) return nested;
+                    }
+                  }
+                  return null;
+                };
+                const closed = findClosedNode(parseInlineMarkdown(line.text));
+                if (closed) {
+                  const animKind: TextAnimKind =
+                    closed.kind === 'bold-italic' ? 'bold' : closed.kind;
+                  const animFrom = line.from + closed.from + closed.openLen;
+                  const animTo = line.from + closed.to - closed.closeLen;
+                  window.requestAnimationFrame(() => {
+                    if (viewRef.current === update.view) {
+                      flashTextAnim(update.view, animKind, animFrom, animTo);
+                    }
+                  });
+                }
+              }
             }
           }
         }

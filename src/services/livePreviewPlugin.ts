@@ -55,7 +55,7 @@ export const cadenceConfigField = StateField.define<CadenceEditorConfig>({
         syntaxHighlight: false,
         styleCheck: false,
         showAuthorship: true,
-        showMarkdownSyntax: false,
+        showMarkdownSyntax: true,
         speakingWpm: 145,
         autoFadeChrome: true,
       },
@@ -305,6 +305,21 @@ function getSentenceBounds(docText: string, cursor: number): [number, number] {
 
 function getParagraphLineBounds(state: EditorState, cursorLineNum: number): [number, number] {
   const totalLines = state.doc.lines;
+  const cursorEmpty = state.doc.line(cursorLineNum).text.trim() === '';
+  if (cursorEmpty) {
+    const prevNonEmpty =
+      cursorLineNum > 1 && state.doc.line(cursorLineNum - 1).text.trim() !== '';
+    const nextEmptyOrEof =
+      cursorLineNum === totalLines || state.doc.line(cursorLineNum + 1).text.trim() === '';
+    // Single Enter at the end of a paragraph keeps that paragraph lit (just like iA Writer);
+    // Double Enter or clicking a blank separator dims surrounding paragraphs.
+    if (prevNonEmpty && nextEmptyOrEof) {
+      let start = cursorLineNum - 1;
+      while (start > 1 && state.doc.line(start - 1).text.trim() !== '') start--;
+      return [start, cursorLineNum];
+    }
+    return [cursorLineNum, cursorLineNum];
+  }
   let start = cursorLineNum;
   while (start > 1 && state.doc.line(start - 1).text.trim() !== '') start--;
   let end = cursorLineNum;
