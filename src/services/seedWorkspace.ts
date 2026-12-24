@@ -268,13 +268,28 @@ export const DEFAULT_AI_SETTINGS: AIProviderSettings = {
     gemini: '',
     anthropic: '',
     openai: '',
+    openrouter: '',
   },
   models: {
+    'agy-cli': 'default',
+    'claude-cli': 'default',
+    'codex-cli': 'default',
+    'gemini-cli': 'default',
+    ollama: 'llama3.2',
+    lmstudio: 'default',
+    openrouter: 'anthropic/claude-sonnet-4',
     gemini: 'gemini-2.5-flash',
     anthropic: 'claude-sonnet-4-20250514',
     openai: 'gpt-4.1',
   },
   temperature: 0.45,
+  cliPaths: {},
+  localEndpoints: {
+    ollama: 'http://127.0.0.1:11434',
+    lmstudio: 'http://127.0.0.1:1234',
+  },
+  openrouterConnected: false,
+  openrouterLabel: undefined,
 };
 
 export const DEFAULT_PREFERENCES: AppPreferences = {

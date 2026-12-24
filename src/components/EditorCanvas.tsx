@@ -148,6 +148,12 @@ export function EditorCanvas({
   const viewRef = useRef<EditorView | null>(null);
   const animSeqRef = useRef(1);
   const toastTimerRef = useRef<number | null>(null);
+  const caretSolidTimerRef = useRef<number | null>(null);
+  const typewriterRafRef = useRef<number | null>(null);
+  const typewriterTargetRef = useRef<number | null>(null);
+  const lastEmittedContentRef = useRef<string | null>(null);
+  const hadNonEmptySelRef = useRef(false);
+  const pillVisibleRef = useRef(false);
 
   const [selection, setSelection] = useState<SelectionRange>({ start: 0, end: 0, text: '' });
   const [activeFormats, setActiveFormats] = useState<ActiveFormats>(DEFAULT_ACTIVE_FORMATS);
@@ -157,6 +163,7 @@ export function EditorCanvas({
   // Latest-callback & config refs so CodeMirror extensions stay fresh without recreating EditorView
   const docKindRef = useRef(docKind);
   const prefsRef = useRef(prefs);
+  const showFormatBarRef = useRef(showFormatBar);
   const styleIssuesRef = useRef(styleIssues);
   const authorshipSpansRef = useRef(authorshipSpans);
   const onChangeRef = useRef(onChange);
@@ -166,12 +173,78 @@ export function EditorCanvas({
   useEffect(() => {
     docKindRef.current = docKind;
     prefsRef.current = prefs;
+    showFormatBarRef.current = showFormatBar;
     styleIssuesRef.current = styleIssues;
     authorshipSpansRef.current = authorshipSpans;
     onChangeRef.current = onChange;
     onSelectionChangeRef.current = onSelectionChange;
     onTypingActivityRef.current = onTypingActivity;
-  }, [docKind, prefs, styleIssues, authorshipSpans, onChange, onSelectionChange, onTypingActivity]);
+  }, [
+    docKind,
+    prefs,
+    showFormatBar,
+    styleIssues,
+    authorshipSpans,
+    onChange,
+    onSelectionChange,
+    onTypingActivity,
+  ]);
+
+  const cancelTypewriterSpring = useCallback(() => {
+    if (typewriterRafRef.current !== null) {
+      window.cancelAnimationFrame(typewriterRafRef.current);
+      typewriterRafRef.current = null;
+    }
+    typewriterTargetRef.current = null;
+  }, []);
+
+  const animateScrollTo = useCallback(
+    (desiredTop: number) => {
+      const scroller = scrollRef.current;
+      if (!scroller) return;
+      const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      const clamped = Math.max(0, Math.min(maxTop, desiredTop));
+      if (Math.abs(scroller.scrollTop - clamped) < 0.75) {
+        return;
+      }
+      typewriterTargetRef.current = clamped;
+      if (typewriterRafRef.current !== null) return;
+
+      let lastTs = performance.now();
+      const step = (now: number) => {
+        const el = scrollRef.current;
+        const target = typewriterTargetRef.current;
+        if (!el || target === null) {
+          typewriterRafRef.current = null;
+          return;
+        }
+        const dt = Math.min(0.05, Math.max(0.004, (now - lastTs) / 1000));
+        lastTs = now;
+        const delta = target - el.scrollTop;
+        if (Math.abs(delta) < 0.6) {
+          el.scrollTop = target;
+          typewriterTargetRef.current = null;
+          typewriterRafRef.current = null;
+          return;
+        }
+        // Critically damped exponential smoothing — responsive & silky at 60Hz/120Hz with zero restart stutter
+        el.scrollTop += delta * (1 - Math.exp(-dt * 16));
+        typewriterRafRef.current = window.requestAnimationFrame(step);
+      };
+      typewriterRafRef.current = window.requestAnimationFrame(step);
+    },
+    []
+  );
+
+  // Keep caret rock-solid while actively typing/navigating; gently breathe only when idle (zero React re-renders)
+  const pulseCaretSolid = useCallback((view: EditorView) => {
+    view.dom.classList.add('cm-typing-active');
+    if (caretSolidTimerRef.current) window.clearTimeout(caretSolidTimerRef.current);
+    caretSolidTimerRef.current = window.setTimeout(() => {
+      view.dom.classList.remove('cm-typing-active');
+      caretSolidTimerRef.current = null;
+    }, 520);
+  }, []);
 
   const showWhisperToast = useCallback((label: string) => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -185,7 +258,7 @@ export function EditorCanvas({
       view.dispatch({
         effects: triggerTextAnim.of({ id, kind, from, to, lineMode }),
       });
-      const durationMs = kind === 'paste' || kind === 'quote' ? 500 : 390;
+      const durationMs = kind === 'paste' || kind === 'quote' ? 400 : 340;
       window.setTimeout(() => {
         if (viewRef.current === view) {
           view.dispatch({ effects: clearTextAnim.of(id) });
@@ -195,30 +268,36 @@ export function EditorCanvas({
     []
   );
 
-  const syncTypewriterScroll = useCallback((view: EditorView) => {
-    if (!prefsRef.current.typewriterScroll || !scrollRef.current) return;
-    view.requestMeasure({
-      read(v) {
-        const scroller = scrollRef.current;
-        if (!scroller) return null;
-        const head = v.state.selection.main.head;
-        const coords = v.coordsAtPos(head);
-        if (!coords) return null;
-        const scrollerRect = scroller.getBoundingClientRect();
-        const relativeTop = coords.top - scrollerRect.top + scroller.scrollTop;
-        return Math.max(0, relativeTop - scroller.clientHeight * 0.36);
-      },
-      write(desiredTop) {
-        if (desiredTop == null || !scrollRef.current) return;
-        scrollRef.current.scrollTo({ top: desiredTop, behavior: 'smooth' });
-      },
-    });
-  }, []);
+  const syncTypewriterScroll = useCallback(
+    (view: EditorView) => {
+      if (!prefsRef.current.typewriterScroll || !scrollRef.current) return;
+      view.requestMeasure({
+        read(v) {
+          const scroller = scrollRef.current;
+          if (!scroller) return null;
+          const head = v.state.selection.main.head;
+          const coords = v.coordsAtPos(head);
+          if (!coords) return null;
+          const scrollerRect = scroller.getBoundingClientRect();
+          const relativeTop = coords.top - scrollerRect.top + scroller.scrollTop;
+          return Math.max(0, relativeTop - scroller.clientHeight * 0.38);
+        },
+        write(desiredTop) {
+          if (desiredTop == null) return;
+          animateScrollTo(desiredTop);
+        },
+      });
+    },
+    [animateScrollTo]
+  );
 
   const updateFloatingPillPos = useCallback((view: EditorView) => {
     const main = view.state.selection.main;
     if (main.empty || view.state.doc.sliceString(main.from, main.to).trim().length === 0) {
-      setPillPos(null);
+      if (pillVisibleRef.current) {
+        pillVisibleRef.current = false;
+        setPillPos(null);
+      }
       return;
     }
     view.requestMeasure({
@@ -247,6 +326,7 @@ export function EditorCanvas({
         return { top: Math.max(8, relTop), left: clampedX, below };
       },
       write(measured) {
+        pillVisibleRef.current = measured !== null;
         setPillPos(measured);
       },
     });
@@ -574,11 +654,29 @@ export function EditorCanvas({
       },
     });
 
+    const sameActiveFormats = (a: ActiveFormats, b: ActiveFormats) =>
+      a.bold === b.bold &&
+      a.italic === b.italic &&
+      a.underline === b.underline &&
+      a.strike === b.strike &&
+      a.code === b.code &&
+      a.headingLevel === b.headingLevel &&
+      a.quote === b.quote;
+
     const updateListener = EditorView.updateListener.of((update) => {
+      let cachedDocStr: string | null = null;
+      const getDocStr = () => {
+        if (cachedDocStr === null) cachedDocStr = update.state.doc.toString();
+        return cachedDocStr;
+      };
+
       if (update.docChanged) {
         const isRemote = update.transactions.some((tr) => tr.annotation(Transaction.remote));
         if (!isRemote) {
-          onChangeRef.current(update.state.doc.toString());
+          pulseCaretSolid(update.view);
+          const nextText = getDocStr();
+          lastEmittedContentRef.current = nextText;
+          onChangeRef.current(nextText);
           onTypingActivityRef.current();
           syncTypewriterScroll(update.view);
 
@@ -602,16 +700,35 @@ export function EditorCanvas({
             }
           }
         }
+      } else if (update.selectionSet) {
+        pulseCaretSolid(update.view);
+        const isPointer = update.transactions.some((tr) => tr.isUserEvent('select.pointer'));
+        if (!isPointer) {
+          syncTypewriterScroll(update.view);
+        }
       }
+
       if (update.selectionSet || update.docChanged || update.geometryChanged) {
         const main = update.state.selection.main;
-        const docStr = update.state.doc.toString();
-        const text = main.to > main.from ? update.state.doc.sliceString(main.from, main.to) : '';
-        const nextSel: SelectionRange = { start: main.from, end: main.to, text };
-        setSelection(nextSel);
-        setActiveFormats(detectActiveFormats(docStr, main.from, main.to));
-        onSelectionChangeRef.current(nextSel);
-        updateFloatingPillPos(update.view);
+        const isNonEmpty = main.to > main.from;
+
+        // Avoid per-keystroke React state churn when typing with a collapsed caret
+        if (isNonEmpty || hadNonEmptySelRef.current) {
+          hadNonEmptySelRef.current = isNonEmpty;
+          const text = isNonEmpty ? update.state.doc.sliceString(main.from, main.to) : '';
+          const nextSel: SelectionRange = { start: main.from, end: main.to, text };
+          setSelection(nextSel);
+          onSelectionChangeRef.current(nextSel);
+        }
+
+        if (isNonEmpty || showFormatBarRef.current) {
+          const nextFormats = detectActiveFormats(getDocStr(), main.from, main.to);
+          setActiveFormats((prev) => (sameActiveFormats(prev, nextFormats) ? prev : nextFormats));
+        }
+
+        if (isNonEmpty || pillVisibleRef.current) {
+          updateFloatingPillPos(update.view);
+        }
       }
     });
 
@@ -619,12 +736,13 @@ export function EditorCanvas({
       doc: initialContentRef.current,
       extensions: [
         history(),
-        drawSelection({ cursorBlinkRate: 1100 }),
+        drawSelection({ cursorBlinkRate: 0 }),
         formatKeymap,
         keymap.of([...historyKeymap, ...defaultKeymap]),
         smartWrapHandler,
         clipboardHandlers,
         EditorView.lineWrapping,
+        EditorView.scrollMargins.of(() => ({ top: 72, bottom: 96 })),
         EditorView.contentAttributes.of({
           id: 'cadence-editor',
           spellcheck: 'true',
@@ -642,6 +760,9 @@ export function EditorCanvas({
 
     const view = new EditorView({ state, parent: host });
     viewRef.current = view;
+    lastEmittedContentRef.current = initialContentRef.current;
+    hadNonEmptySelRef.current = false;
+    pillVisibleRef.current = false;
     setPillPos(null);
 
     // Seed live config immediately after mount
@@ -655,29 +776,62 @@ export function EditorCanvas({
     });
 
     if (scrollRef.current) {
+      cancelTypewriterSpring();
       scrollRef.current.scrollTop = 0;
     }
 
     return () => {
+      cancelTypewriterSpring();
+      if (caretSolidTimerRef.current) {
+        window.clearTimeout(caretSolidTimerRef.current);
+        caretSolidTimerRef.current = null;
+      }
       view.destroy();
       viewRef.current = null;
     };
   }, [
     docPath,
+    cancelTypewriterSpring,
     dispatchFormatEdit,
     flashTextAnim,
+    pulseCaretSolid,
     showWhisperToast,
     syncTypewriterScroll,
     updateFloatingPillPos,
   ]);
 
+  // Keep BIU strip active states fresh the moment the format bar opens
+  useEffect(() => {
+    if (!showFormatBar || !viewRef.current) return;
+    const view = viewRef.current;
+    const main = view.state.selection.main;
+    const nextFormats = detectActiveFormats(view.state.doc.toString(), main.from, main.to);
+    setActiveFormats((prev) =>
+      prev.bold === nextFormats.bold &&
+      prev.italic === nextFormats.italic &&
+      prev.underline === nextFormats.underline &&
+      prev.strike === nextFormats.strike &&
+      prev.code === nextFormats.code &&
+      prev.headingLevel === nextFormats.headingLevel &&
+      prev.quote === nextFormats.quote
+        ? prev
+        : nextFormats
+    );
+  }, [showFormatBar]);
+
   // Sync external content changes (AI diff acceptance, snapshot restore, remote/disk sync)
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
+    // Fast-path: skip doc serialization completely for our own local keystrokes
+    if (content === lastEmittedContentRef.current) return;
     const current = view.state.doc.toString();
-    if (current === content) return;
+    if (current === content) {
+      lastEmittedContentRef.current = content;
+      return;
+    }
     const diff = computeMinimalDiff(current, content);
+    lastEmittedContentRef.current = content;
     view.dispatch({
       changes: { from: diff.start, to: diff.end, insert: diff.insert },
       annotations: Transaction.remote.of(true),
@@ -706,10 +860,23 @@ export function EditorCanvas({
     const line = view.state.doc.line(clampedLine);
     view.dispatch({
       selection: { anchor: line.from },
-      scrollIntoView: true,
+    });
+    view.requestMeasure({
+      read(v) {
+        const scroller = scrollRef.current;
+        if (!scroller) return null;
+        const coords = v.coordsAtPos(line.from);
+        if (!coords) return null;
+        const rect = scroller.getBoundingClientRect();
+        const relativeTop = coords.top - rect.top + scroller.scrollTop;
+        return Math.max(0, relativeTop - scroller.clientHeight * 0.25);
+      },
+      write(targetTop) {
+        if (targetTop != null) animateScrollTo(targetTop);
+      },
     });
     view.focus();
-  }, [jumpToLineRequest]);
+  }, [jumpToLineRequest, animateScrollTo]);
 
   const diffSegments = useMemo(() => {
     if (!pendingDiff) return [];
@@ -739,7 +906,9 @@ export function EditorCanvas({
         ref={scrollRef}
         className="editor-scroll"
         style={{ ['--editor-font-size' as string]: `${prefs.fontSize}px` }}
+        onWheel={cancelTypewriterSpring}
         onMouseDown={(e) => {
+          cancelTypewriterSpring();
           // Clicking empty paper margins or space below/above text keeps editor focused at start/end
           const target = e.target as HTMLElement | null;
           if (

@@ -330,6 +330,13 @@ export function loadAISettings(): AIProviderSettings {
       keys: { ...DEFAULT_AI_SETTINGS.keys, ...(parsed.keys || {}) },
       models: { ...DEFAULT_AI_SETTINGS.models, ...(parsed.models || {}) },
       temperature: typeof parsed.temperature === 'number' ? parsed.temperature : DEFAULT_AI_SETTINGS.temperature,
+      cliPaths: { ...(parsed.cliPaths || {}) },
+      localEndpoints: {
+        ...DEFAULT_AI_SETTINGS.localEndpoints,
+        ...(parsed.localEndpoints || {}),
+      },
+      openrouterConnected: Boolean(parsed.openrouterConnected),
+      openrouterLabel: parsed.openrouterLabel,
     };
   } catch {
     return DEFAULT_AI_SETTINGS;

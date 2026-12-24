@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Plus, Sparkles, Trash2, X } from 'lucide-react';
 import type { AIProviderSettings, VoiceProfile, WorkspaceDocument } from '../types';
-import { extractVoiceFromSample } from '../services/aiClient';
+import { extractVoiceFromSample, isAIProviderReady } from '../services/aiClient';
 
 interface VoiceProfilesModalProps {
   voices: VoiceProfile[];
@@ -60,11 +60,11 @@ export function VoiceProfilesModal({
       const created: VoiceProfile = { id, ...extracted };
       setDrafts((prev) => [...prev, created]);
       setSelectedId(id);
-      const hasKey = Boolean((aiSettings.keys[aiSettings.activeProvider] || '').trim());
+      const ready = isAIProviderReady(aiSettings);
       setStatusNote(
-        hasKey
-          ? `Extracted voice from "${activeDoc.name}" using ${aiSettings.models[aiSettings.activeProvider]}.`
-          : `Analyzed "${activeDoc.name}" locally (add an API key in Settings for deep AI stylistics).`
+        ready
+          ? `Extracted voice from "${activeDoc.name}" using ${aiSettings.models[aiSettings.activeProvider] || aiSettings.activeProvider}.`
+          : `Analyzed "${activeDoc.name}" locally (connect a local CLI, OpenRouter, or API key in Settings for deep AI stylistics).`
       );
     } catch (err) {
       setStatusNote(err instanceof Error ? err.message : 'Failed to extract voice.');

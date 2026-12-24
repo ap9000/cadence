@@ -12,10 +12,12 @@ import {
   Lock,
   RefreshCw,
   ShieldCheck,
+  Terminal,
   Unlink,
 } from 'lucide-react';
-import type { ConnectedAccount, ConnectionsState, PublishProviderId } from '../types';
+import type { ConnectedAccount, ConnectionsState, LocalToolStatus, PublishProviderId } from '../types';
 import {
+  connectGithubCli,
   connectGoogleOAuth,
   disconnectProvider,
   pollGithubDeviceFlow,
@@ -28,6 +30,8 @@ import { isTauriRuntime } from '../services/storage';
 export interface ConnectionsTabProps {
   connections: ConnectionsState;
   onUpdateConnections: (next: ConnectionsState) => void;
+  ghTool?: LocalToolStatus;
+  onRescanTools?: () => void;
 }
 
 interface ProviderFeedback {
@@ -50,12 +54,19 @@ function normalizeSiteUrl(url: string): string {
   return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
 }
 
-export function ConnectionsTab({ connections, onUpdateConnections }: ConnectionsTabProps) {
+export function ConnectionsTab({
+  connections,
+  onUpdateConnections,
+  ghTool,
+  onRescanTools,
+}: ConnectionsTabProps) {
   const inTauri = isTauriRuntime();
 
   // Ephemeral secret inputs (never persisted to localStorage)
   const [googleClientSecret, setGoogleClientSecret] = useState('');
-  const [githubAuthMode, setGithubAuthMode] = useState<'device' | 'pat'>('device');
+  const [githubAuthMode, setGithubAuthMode] = useState<'cli' | 'device' | 'pat'>(() =>
+    ghTool?.installed ? 'cli' : 'device'
+  );
   const [githubPat, setGithubPat] = useState('');
   const [githubPatHandle, setGithubPatHandle] = useState(
     connections.github.accountLabel || ''
@@ -197,6 +208,32 @@ export function ConnectionsTab({ connections, onUpdateConnections }: Connections
       setProviderFeedback('github', {
         ok: true,
         text: 'Browser opened to GitHub. Enter the one-time code below to authorize Cadence.',
+      });
+    } catch (err) {
+      setProviderFeedback('github', {
+        ok: false,
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setProviderBusy('github', false);
+    }
+  };
+
+  const handleConnectGithubCli = async () => {
+    setProviderFeedback('github', undefined);
+    setProviderBusy('github', true);
+    try {
+      const res = await connectGithubCli();
+      updateProvider('github', {
+        connected: true,
+        accountLabel: res.accountLabel,
+        branch: connections.github.branch?.trim() || 'main',
+        targetPath: connections.github.targetPath?.trim() || 'content/posts',
+        connectedAt: new Date().toISOString(),
+      });
+      setProviderFeedback('github', {
+        ok: true,
+        text: `Connected GitHub as @${res.accountLabel} via GitHub CLI (gh). Token stored securely in OS Keychain.`,
       });
     } catch (err) {
       setProviderFeedback('github', {
@@ -670,17 +707,25 @@ export function ConnectionsTab({ connections, onUpdateConnections }: Connections
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: '1fr 1fr',
+            gridTemplateColumns: '1fr 1fr 1fr',
             gap: 6,
           }}
         >
+          <button
+            type="button"
+            className={`provider-pill ${githubAuthMode === 'cli' ? 'is-active' : ''}`}
+            style={{ padding: '7px 10px', fontSize: 12 }}
+            onClick={() => setGithubAuthMode('cli')}
+          >
+            GitHub CLI (gh){ghTool?.ready ? ' · Ready' : ''}
+          </button>
           <button
             type="button"
             className={`provider-pill ${githubAuthMode === 'device' ? 'is-active' : ''}`}
             style={{ padding: '7px 10px', fontSize: 12 }}
             onClick={() => setGithubAuthMode('device')}
           >
-            OAuth Device Flow (Recommended)
+            OAuth Device Flow
           </button>
           <button
             type="button"
@@ -692,7 +737,64 @@ export function ConnectionsTab({ connections, onUpdateConnections }: Connections
           </button>
         </div>
 
-        {githubAuthMode === 'device' ? (
+        {githubAuthMode === 'cli' ? (
+          <div className="oauth-connect-card">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-primary)' }}>
+                  Local GitHub CLI (gh)
+                </strong>
+                <span
+                  className={`local-tool-badge ${
+                    ghTool?.ready ? 'is-ready' : ghTool?.installed ? 'is-installed' : 'is-missing'
+                  }`}
+                >
+                  {ghTool?.ready && <span className="local-tool-dot" />}
+                  <span>
+                    {ghTool?.ready
+                      ? `@${ghTool.accountLabel || 'signed-in'}`
+                      : ghTool?.installed
+                        ? 'Installed · Sign in required'
+                        : 'Not detected'}
+                  </span>
+                </span>
+              </div>
+              <span className="local-tool-sub">
+                {ghTool?.hint ||
+                  'Reuses your local gh CLI login with zero OAuth App setup or manual token copying.'}
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              {onRescanTools && (
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={onRescanTools}
+                  title="Rescan local gh CLI"
+                >
+                  <RefreshCw size={13} />
+                </button>
+              )}
+              <button
+                id="btn-connect-github-cli"
+                type="button"
+                className="primary-btn"
+                disabled={Boolean(busy.github)}
+                onClick={() => void handleConnectGithubCli()}
+              >
+                <Terminal size={13} />
+                <span>
+                  {busy.github
+                    ? 'Connecting…'
+                    : connections.github.connected
+                      ? 'Sync from gh CLI'
+                      : 'Connect via gh CLI'}
+                </span>
+              </button>
+            </div>
+          </div>
+        ) : githubAuthMode === 'device' ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div className="field-group">
               <label className="field-label" htmlFor="conn-github-client-id">

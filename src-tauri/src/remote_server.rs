@@ -1,4 +1,4 @@
-use crate::ai::{ai_complete, AiRequest};
+use crate::ai::{ai_complete, provider_requires_explicit_key, AiRequest};
 use crate::backup::{create_local_snapshot, list_local_snapshots};
 use crate::publish::{
     publish_to_ghost, publish_to_github, publish_to_google_docs, publish_to_wordpress,
@@ -71,6 +71,8 @@ pub struct DesktopAiBridge {
     pub model: String,
     pub api_key: String,
     pub temperature: f32,
+    pub cli_path: Option<String>,
+    pub base_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -721,12 +723,14 @@ async fn api_ai_complete(
         .read()
         .ok()
         .and_then(|g| g.ai_bridge.clone())
-        .filter(|b| !b.api_key.trim().is_empty())
+        .filter(|b| {
+            !provider_requires_explicit_key(&b.provider) || !b.api_key.trim().is_empty()
+        })
         .ok_or_else(|| {
             (
                 StatusCode::PRECONDITION_FAILED,
                 Json(json!({
-                    "error": "No AI API key configured on your desktop Cadence app. Add a Gemini, Anthropic, or OpenAI key on desktop Settings."
+                    "error": "No AI provider configured on your desktop Cadence app. Select a detected CLI, OpenRouter, Ollama, or API key in desktop Settings."
                 })),
             )
         })?;
@@ -739,6 +743,8 @@ async fn api_ai_complete(
         user_prompt: body.user_prompt,
         temperature: body.temperature.or(Some(bridge.temperature)),
         max_tokens: body.max_tokens,
+        cli_path: bridge.cli_path,
+        base_url: bridge.base_url,
     })
     .await
     .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))))?;
@@ -1046,6 +1052,8 @@ pub fn remote_sync_ai_bridge(
     model: String,
     api_key: String,
     temperature: f32,
+    cli_path: Option<String>,
+    base_url: Option<String>,
 ) -> Result<(), String> {
     let mut guard = state.inner().inner.write().expect("remote server lock poisoned");
     guard.ai_bridge = Some(DesktopAiBridge {
@@ -1053,6 +1061,8 @@ pub fn remote_sync_ai_bridge(
         model,
         api_key,
         temperature,
+        cli_path,
+        base_url,
     });
     Ok(())
 }

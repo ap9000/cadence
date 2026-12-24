@@ -11,6 +11,7 @@ use std::net::TcpListener;
 use std::time::{Duration, Instant};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::local_tools;
 use crate::secrets;
 
 pub const GOOGLE_ACCESS_TOKEN_KEY: &str = "oauth:google:access_token";
@@ -18,6 +19,7 @@ pub const GOOGLE_REFRESH_TOKEN_KEY: &str = "oauth:google:refresh_token";
 pub const GOOGLE_CLIENT_ID_KEY: &str = "oauth:google:client_id";
 pub const GOOGLE_CLIENT_SECRET_KEY: &str = "oauth:google:client_secret";
 pub const GITHUB_ACCESS_TOKEN_KEY: &str = "oauth:github:access_token";
+pub const OPENROUTER_API_KEY_KEY: &str = "oauth:openrouter:api_key";
 
 const GOOGLE_SCOPES: &str =
     "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email";
@@ -600,6 +602,246 @@ pub async fn oauth_poll_github_device(
     })
 }
 
+fn wait_for_openrouter_callback(
+    listener: TcpListener,
+    timeout: Duration,
+) -> Result<String, String> {
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("Failed to configure OpenRouter callback listener: {}", e))?;
+
+    let deadline = Instant::now() + timeout;
+
+    while Instant::now() < deadline {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+                let mut buf = [0u8; 8192];
+                let bytes_read = match stream.read(&mut buf) {
+                    Ok(n) if n > 0 => n,
+                    _ => continue,
+                };
+
+                let request = String::from_utf8_lossy(&buf[..bytes_read]);
+                let request_line = request.lines().next().unwrap_or("");
+                let target = request_line.split_whitespace().nth(1).unwrap_or("");
+
+                if !target.starts_with("/callback") {
+                    let not_found =
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(not_found.as_bytes());
+                    let _ = stream.flush();
+                    continue;
+                }
+
+                let params = parse_query_params(target);
+
+                if let Some(err_code) = params.get("error") {
+                    let detail = params
+                        .get("error_description")
+                        .cloned()
+                        .unwrap_or_else(|| err_code.clone());
+                    let resp = build_html_response(
+                        "400 Bad Request",
+                        "Sign-in Cancelled",
+                        "OpenRouter did not complete sign-in. You can close this tab and return to Cadence.",
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                    return Err(format!("OpenRouter OAuth error: {}", detail));
+                }
+
+                let Some(code) = params.get("code").filter(|c| !c.is_empty()).cloned() else {
+                    let resp = build_html_response(
+                        "400 Bad Request",
+                        "Missing Authorization Code",
+                        "OpenRouter did not return an authorization code. Please close this tab and try again.",
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                    return Err("OpenRouter OAuth callback did not contain a code.".into());
+                };
+
+                let resp = build_html_response(
+                    "200 OK",
+                    "Connected to Cadence",
+                    "OpenRouter is connected to Cadence — you can close this tab and return to your desk.",
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                return Ok(code);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => {
+                return Err(format!("OpenRouter callback listener error: {}", e));
+            }
+        }
+    }
+
+    Err("Timed out waiting for OpenRouter sign-in in your browser (180s).".into())
+}
+
+#[tauri::command]
+pub async fn oauth_start_openrouter(app: tauri::AppHandle) -> Result<OAuthAccountResult, String> {
+    let code_verifier = random_urlsafe_token(32);
+    let code_challenge = pkce_s256_challenge(&code_verifier);
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Failed to open localhost OAuth callback listener: {}", e))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed to read OAuth listener port: {}", e))?
+        .port();
+    let callback_url = format!("http://127.0.0.1:{}/callback", port);
+
+    let auth_url = format!(
+        "https://openrouter.ai/auth?callback_url={}&code_challenge={}&code_challenge_method=S256",
+        urlencoding::encode(&callback_url),
+        urlencoding::encode(&code_challenge),
+    );
+
+    app.opener()
+        .open_url(&auth_url, None::<&str>)
+        .map_err(|e| format!("Failed to open system browser for OpenRouter sign-in: {}", e))?;
+
+    let code = tokio::task::spawn_blocking(move || {
+        wait_for_openrouter_callback(listener, Duration::from_secs(180))
+    })
+    .await
+    .map_err(|e| format!("OpenRouter OAuth wait task failed: {}", e))??;
+
+    let client = Client::new();
+    let resp = client
+        .post("https://openrouter.ai/api/v1/auth/keys")
+        .header("content-type", "application/json")
+        .header("user-agent", USER_AGENT)
+        .json(&serde_json::json!({
+            "code": code,
+            "code_verifier": code_verifier,
+            "code_challenge_method": "S256"
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("OpenRouter key exchange network error: {}", e))?;
+
+    let status = resp.status();
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse OpenRouter key exchange response: {}", e))?;
+
+    if !status.is_success() {
+        let msg = val["error"]["message"]
+            .as_str()
+            .or_else(|| val["error"].as_str())
+            .unwrap_or("OpenRouter key exchange failed");
+        return Err(format!("OpenRouter OAuth failed ({}): {}", status, msg));
+    }
+
+    let api_key = val["key"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "OpenRouter did not return an API key.".to_string())?;
+
+    secrets::store_secret(OPENROUTER_API_KEY_KEY, api_key)?;
+
+    // Optional label lookup (best-effort)
+    let mut account_label = "OpenRouter OAuth".to_string();
+    if let Ok(info_resp) = client
+        .get("https://openrouter.ai/api/v1/auth/key")
+        .bearer_auth(api_key)
+        .header("user-agent", USER_AGENT)
+        .send()
+        .await
+    {
+        if info_resp.status().is_success() {
+            if let Ok(info_val) = info_resp.json::<Value>().await {
+                if let Some(label) = info_val["data"]["label"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    account_label = label.to_string();
+                }
+            }
+        }
+    }
+
+    Ok(OAuthAccountResult {
+        provider: "openrouter".into(),
+        account_label,
+    })
+}
+
+#[tauri::command]
+pub async fn oauth_connect_github_cli() -> Result<OAuthAccountResult, String> {
+    let bin = local_tools::resolve_binary("gh", None)
+        .await
+        .ok_or_else(|| "GitHub CLI (`gh`) was not found on this machine.".to_string())?;
+
+    let mut cmd = tokio::process::Command::new(&bin);
+    cmd.args(["auth", "token"])
+        .env("PATH", local_tools::augmented_path_env())
+        .stdin(std::process::Stdio::null());
+
+    let out = tokio::time::timeout(Duration::from_secs(5), cmd.output())
+        .await
+        .map_err(|_| "Timed out reading token from GitHub CLI (`gh`).".to_string())?
+        .map_err(|e| format!("Failed to invoke GitHub CLI (`gh`): {}", e))?;
+
+    if !out.status.success() {
+        return Err(
+            "GitHub CLI (`gh`) is not signed in yet. Run `gh auth login` in your terminal first."
+                .into(),
+        );
+    }
+
+    let token = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if token.is_empty() {
+        return Err("GitHub CLI returned an empty token. Try `gh auth login` again.".into());
+    }
+
+    let client = Client::new();
+    let user_resp = client
+        .get("https://api.github.com/user")
+        .bearer_auth(&token)
+        .header("user-agent", USER_AGENT)
+        .header("accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("Failed to verify GitHub CLI session: {}", e))?;
+
+    let user_status = user_resp.status();
+    let user_val: Value = user_resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse GitHub user profile: {}", e))?;
+
+    if !user_status.is_success() {
+        let msg = user_val["message"]
+            .as_str()
+            .unwrap_or("GitHub CLI token could not be verified");
+        return Err(format!("GitHub verification failed ({}): {}", user_status, msg));
+    }
+
+    let login = user_val["login"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("github-user")
+        .to_string();
+
+    secrets::store_secret(GITHUB_ACCESS_TOKEN_KEY, &token)?;
+
+    Ok(OAuthAccountResult {
+        provider: "github".into(),
+        account_label: login,
+    })
+}
+
 #[tauri::command]
 pub fn oauth_disconnect(provider: String) -> Result<(), String> {
     match provider.trim().to_lowercase().as_str() {
@@ -611,6 +853,7 @@ pub fn oauth_disconnect(provider: String) -> Result<(), String> {
             Ok(())
         }
         "github" => secrets::remove_secret(GITHUB_ACCESS_TOKEN_KEY),
+        "openrouter" => secrets::remove_secret(OPENROUTER_API_KEY_KEY),
         "ghost" => secrets::remove_secret("secret:ghost:admin_key"),
         "wordpress" => secrets::remove_secret("secret:wordpress:app_password"),
         other => Err(format!("Unsupported provider for disconnect: {}", other)),

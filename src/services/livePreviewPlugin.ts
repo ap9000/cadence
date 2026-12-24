@@ -198,6 +198,8 @@ const bulletDeco = Decoration.replace({ widget: new BulletWidget() });
 const hrDeco = Decoration.replace({ widget: new HorizontalRuleWidget() });
 const hiddenMarkerDeco = Decoration.replace({});
 const visibleMarkerDeco = Decoration.mark({ class: 'cm-md-marker' });
+const quotePrefixDeco = Decoration.mark({ class: 'cm-md-marker cm-md-quote-prefix' });
+const listBulletDeco = Decoration.mark({ class: 'cm-md-list-bullet' });
 const headingPrefixDecos: Record<number, Decoration> = {
   1: Decoration.mark({ class: 'cm-md-marker cm-md-heading-prefix cm-md-heading-prefix-1' }),
   2: Decoration.mark({ class: 'cm-md-marker cm-md-heading-prefix cm-md-heading-prefix-2' }),
@@ -227,15 +229,15 @@ function selectionTouches(view: EditorView, from: number, to: number): boolean {
 
 /**
  * Unfolds inline markers (**, *, ~~, <u>, `, [..](url)) ONLY when the editor has focus
- * AND a collapsed caret sits inside/adjacent to the token.
- * Keeping markers hidden during any non-empty range selection guarantees that dragging
- * to highlight across formatted words NEVER shifts text horizontally under the pointer.
+ * AND a collapsed caret sits strictly inside the token (not merely brushing its outer edge).
+ * Keeping markers hidden on outer-edge clicks and non-empty drags guarantees typing next to
+ * formatted words or dragging a highlight never jolts prose horizontally.
  */
 function inlineTokenUnfolded(view: EditorView, tokenFrom: number, tokenTo: number): boolean {
   if (!view.hasFocus) return false;
   for (const r of view.state.selection.ranges) {
     if (!r.empty) continue;
-    if (r.from >= tokenFrom && r.to <= tokenTo) {
+    if (r.from > tokenFrom && r.to < tokenTo) {
       return true;
     }
   }
@@ -433,7 +435,12 @@ function buildDecorations(view: EditorView): DecorationSet {
               const markerTo = markerFrom + qMatch[2].length;
               lineClasses.push('cm-md-quote');
               if (lineActive) {
-                entries.push(visibleMarkerDeco.range(markerFrom, markerTo));
+                entries.push(
+                  (qMatch[1].length === 0 ? quotePrefixDeco : visibleMarkerDeco).range(
+                    markerFrom,
+                    markerTo
+                  )
+                );
               } else {
                 entries.push(hiddenMarkerDeco.range(markerFrom, markerTo));
               }
@@ -446,7 +453,7 @@ function buildDecorations(view: EditorView): DecorationSet {
               const bulletTo = bulletFrom + 1;
               lineClasses.push('cm-md-list-item');
               if (lineActive) {
-                entries.push(visibleMarkerDeco.range(bulletFrom, bulletTo + listMatch[3].length));
+                entries.push(listBulletDeco.range(bulletFrom, bulletTo));
               } else {
                 entries.push(bulletDeco.range(bulletFrom, bulletTo));
               }

@@ -6,9 +6,39 @@ export type EditorFont = 'mono' | 'serif' | 'sans';
 
 export type FocusMode = 'off' | 'sentence' | 'paragraph';
 
-export type AIProviderId = 'gemini' | 'anthropic' | 'openai';
+export type AIProviderId =
+  | 'agy-cli'
+  | 'claude-cli'
+  | 'codex-cli'
+  | 'gemini-cli'
+  | 'ollama'
+  | 'lmstudio'
+  | 'openrouter'
+  | 'gemini'
+  | 'anthropic'
+  | 'openai';
 
 export type PublishProviderId = 'google' | 'github' | 'ghost' | 'wordpress';
+
+export interface LocalToolStatus {
+  id: string;
+  kind: 'ai-cli' | 'ai-server' | 'integration-cli';
+  label: string;
+  installed: boolean;
+  ready: boolean;
+  path?: string | null;
+  version?: string | null;
+  accountLabel?: string | null;
+  models: string[];
+  hint: string;
+}
+
+export interface LocalToolsReport {
+  tools: LocalToolStatus[];
+  openrouterConnected: boolean;
+  openrouterLabel?: string | null;
+  scannedAt: string;
+}
 
 export interface WorkspaceDocument {
   path: string; // Relative path inside workspace, e.g. "Essays/On Quiet Software.md"
@@ -64,9 +94,16 @@ export interface SidecarMetadata {
 
 export interface AIProviderSettings {
   activeProvider: AIProviderId;
-  keys: Record<AIProviderId, string>;
+  keys: Partial<Record<AIProviderId, string>>;
   models: Record<AIProviderId, string>;
   temperature: number;
+  cliPaths?: Partial<Record<AIProviderId, string>>;
+  localEndpoints?: {
+    ollama?: string;
+    lmstudio?: string;
+  };
+  openrouterConnected?: boolean;
+  openrouterLabel?: string;
 }
 
 export interface AppPreferences {

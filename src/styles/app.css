@@ -716,7 +716,7 @@ button {
   flex: 1;
   overflow-y: auto;
   position: relative;
-  scroll-behavior: smooth;
+  overscroll-behavior-y: contain;
 }
 
 .editor-measure {
@@ -803,7 +803,28 @@ button {
   border-left: 2px solid var(--caret-color);
   border-radius: 1px;
   margin-left: -0.5px;
-  transition: top 55ms var(--ease-calm), left 45ms var(--ease-calm);
+  will-change: opacity;
+}
+
+.cm-cadence-host .cm-editor.cm-focused:not(.cm-typing-active) .cm-cursor {
+  animation: cadenceCaretBreath 1.15s ease-in-out infinite;
+}
+
+.cm-cadence-host .cm-editor.cm-typing-active .cm-cursor {
+  opacity: 1;
+  animation: none;
+}
+
+@keyframes cadenceCaretBreath {
+  0%, 42% {
+    opacity: 1;
+  }
+  58%, 68% {
+    opacity: 0.14;
+  }
+  84%, 100% {
+    opacity: 1;
+  }
 }
 
 /* Let CodeMirror's drawSelection() paint the sole crisp selection layer (never double-paint native ::selection) */
@@ -942,6 +963,18 @@ button {
   font-style: italic;
 }
 
+/* Outdented quote > prefix hangs quietly in the quote gutter so text never jumps on focus */
+.cm-md-quote-prefix {
+  display: inline;
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  font-style: normal;
+  font-weight: 400;
+  color: var(--accent-highlight);
+  opacity: 0.45;
+  margin-left: -2ch;
+}
+
 /* Crisp Bullets & Lists */
 .cm-cadence-host .cm-line.cm-md-list-item {
   padding-left: 4px;
@@ -949,11 +982,20 @@ button {
 
 .cm-bullet-dot {
   display: inline-block;
+  width: 1ch;
+  text-align: center;
   color: var(--accent-highlight);
   opacity: 0.72;
   font-weight: 600;
-  margin-right: 2px;
   user-select: none;
+}
+
+.cm-md-list-bullet {
+  display: inline-block;
+  width: 1ch;
+  text-align: center;
+  color: var(--ink-faint);
+  font-weight: 400;
 }
 
 .cm-md-list-num {
@@ -1029,7 +1071,7 @@ button {
 
 .cm-anim-pulse {
   border-radius: 3px;
-  animation: textFormatWash 380ms var(--ease-calm) both;
+  animation: textFormatWash 320ms var(--ease-calm) both;
 }
 
 .cm-anim-underline {
@@ -1038,32 +1080,32 @@ button {
   background-repeat: no-repeat;
   background-position: left calc(100% - 1px);
   background-size: 100% 1.5px;
-  animation: textUnderlineDraw 320ms var(--ease-calm) both;
+  animation: textUnderlineDraw 290ms var(--ease-calm) both;
 }
 
 .cm-anim-copy {
   border-radius: 3px;
-  animation: textCopyShimmer 300ms var(--ease-calm) both;
+  animation: textCopyShimmer 280ms var(--ease-calm) both;
 }
 
 .cm-anim-paste {
   border-radius: 3px;
-  animation: textPasteReveal 480ms var(--ease-calm) both;
+  animation: textPasteReveal 380ms var(--ease-calm) both;
 }
 
 .cm-cadence-host .cm-line.cm-anim-line-quote {
-  animation: lineQuoteSettle 460ms var(--ease-calm) both;
+  animation: lineQuoteSettle 380ms var(--ease-calm) both;
 }
 
 .cm-cadence-host .cm-line.cm-anim-line-heading {
-  animation: lineHeadingSettle 240ms var(--ease-calm) both;
+  animation: lineHeadingSettle 280ms var(--ease-calm) both;
 }
 
 @keyframes textFormatWash {
   0% {
     background-color: var(--accent-highlight-soft);
   }
-  35% {
+  30% {
     background-color: var(--accent-highlight-soft);
   }
   100% {
@@ -1101,29 +1143,24 @@ button {
 @keyframes textPasteReveal {
   0% {
     background-color: var(--accent-highlight-soft);
-    opacity: 0.45;
   }
-  30% {
-    opacity: 1;
+  35% {
+    background-color: var(--accent-highlight-soft);
   }
   100% {
     background-color: transparent;
-    opacity: 1;
   }
 }
 
 @keyframes lineQuoteSettle {
   0% {
-    transform: translateX(-6px);
     border-left-color: var(--accent-highlight);
     background-color: var(--accent-highlight-soft);
   }
-  40% {
-    transform: translateX(0);
+  45% {
     border-left-color: var(--accent-highlight);
   }
   100% {
-    transform: translateX(0);
     border-left-color: var(--border-strong);
     background-color: transparent;
   }
@@ -1131,12 +1168,10 @@ button {
 
 @keyframes lineHeadingSettle {
   0% {
-    opacity: 0.68;
-    transform: translateY(2px);
+    background-color: var(--accent-highlight-soft);
   }
   100% {
-    opacity: 1;
-    transform: translateY(0);
+    background-color: transparent;
   }
 }
 
@@ -2547,6 +2582,164 @@ button {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+/* Zero-Config Local CLI & OAuth AI Cards */
+.ai-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.local-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.local-tool-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, transform 120ms ease;
+}
+
+.local-tool-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
+}
+
+.local-tool-card.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.local-tool-card.is-missing {
+  opacity: 0.72;
+}
+
+.local-tool-card.is-missing.is-active {
+  opacity: 1;
+}
+
+.local-tool-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.local-tool-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.local-tool-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.local-tool-badge.is-ready {
+  background: var(--diff-add-bg);
+  color: var(--diff-add-ink);
+}
+
+.local-tool-badge.is-installed {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-secondary);
+}
+
+.local-tool-badge.is-missing {
+  background: transparent;
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-muted);
+}
+
+.local-tool-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.local-tool-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+  line-height: 1.38;
+}
+
+.oauth-connect-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.oauth-connect-card.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.disclosure-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  background: transparent;
+  border: none;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.disclosure-toggle:hover {
+  color: var(--ink-primary);
+}
+
+.active-ai-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+}
+
+@media (max-width: 640px) {
+  .local-tool-grid {
+    grid-template-columns: 1fr;
+  }
+  .oauth-connect-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }
 
 /* Quick Switcher (Cmd+K) */

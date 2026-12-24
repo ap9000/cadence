@@ -489,11 +489,19 @@ export async function revokeAllRemoteDevices(): Promise<RemoteServerStatus> {
 export async function syncDesktopAiBridge(settings: AIProviderSettings): Promise<void> {
   if (!isTauriRuntime()) return;
   const provider = settings.activeProvider;
+  const baseUrl =
+    provider === 'ollama'
+      ? settings.localEndpoints?.ollama
+      : provider === 'lmstudio'
+        ? settings.localEndpoints?.lmstudio
+        : undefined;
   await tauriInvoke('remote_sync_ai_bridge', {
     provider,
-    model: settings.models[provider],
+    model: settings.models[provider] || 'default',
     apiKey: settings.keys[provider] || '',
     temperature: settings.temperature,
+    cliPath: settings.cliPaths?.[provider] || null,
+    baseUrl: baseUrl || null,
   }).catch(() => {});
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "cadence"
-version = "1.4.2"
+version = "1.5.0"
 description = "A calm, local-first studio for prose, scripts, and voice"
 authors = ["Cadence Studio"]
 edition = "2021"
@@ -29,6 +29,6 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 walkdir = "2"
 chrono = { version = "0.4", features = ["serde"] }
 axum = { version = "0.8", features = ["ws", "json"] }
-tokio = { version = "1", features = ["sync", "net", "time", "macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["sync", "net", "time", "macros", "rt-multi-thread", "process", "io-util"] }
 rust-embed = "8"
 mime_guess = "2"

@@ -3,6 +3,7 @@ import type {
   AIProviderSettings,
   DocKind,
   EditorialActionId,
+  LocalToolsReport,
   MarginNote,
   VoiceProfile,
   WorkspaceDocument,
@@ -19,6 +20,8 @@ interface AiCompletePayload {
   userPrompt: string;
   temperature?: number;
   maxTokens?: number;
+  cliPath?: string;
+  baseUrl?: string;
 }
 
 interface AiCompleteResult {
@@ -27,29 +30,231 @@ interface AiCompleteResult {
   provider: AIProviderId;
 }
 
-export const PROVIDER_CATALOG: Record<
-  AIProviderId,
-  { label: string; placeholder: string; models: string[]; docsUrl: string }
-> = {
+export interface ProviderMeta {
+  label: string;
+  shortLabel: string;
+  kind: 'cli' | 'local-server' | 'oauth' | 'api-key';
+  requiresKey: boolean;
+  placeholder: string;
+  models: string[];
+  docsUrl: string;
+  description: string;
+}
+
+export const PROVIDER_CATALOG: Record<AIProviderId, ProviderMeta> = {
+  'agy-cli': {
+    label: 'Antigravity CLI (agy)',
+    shortLabel: 'agy CLI',
+    kind: 'cli',
+    requiresKey: false,
+    placeholder: '',
+    models: ['default'],
+    docsUrl: 'https://antigravity.google/docs/cli',
+    description: 'Uses your local `agy` CLI login in read-only headless mode.',
+  },
+  'claude-cli': {
+    label: 'Claude Code CLI',
+    shortLabel: 'Claude CLI',
+    kind: 'cli',
+    requiresKey: false,
+    placeholder: '',
+    models: ['default', 'sonnet', 'opus', 'haiku'],
+    docsUrl: 'https://code.claude.com/docs/en/headless',
+    description: 'Uses your local `claude` CLI login with file tools disabled.',
+  },
+  'codex-cli': {
+    label: 'Codex CLI',
+    shortLabel: 'Codex CLI',
+    kind: 'cli',
+    requiresKey: false,
+    placeholder: '',
+    models: ['default', 'gpt-5', 'o3'],
+    docsUrl: 'https://developers.openai.com/codex/cli',
+    description: 'Uses your local `codex` CLI login in read-only exec mode.',
+  },
+  'gemini-cli': {
+    label: 'Gemini CLI',
+    shortLabel: 'Gemini CLI',
+    kind: 'cli',
+    requiresKey: false,
+    placeholder: '',
+    models: ['default', 'gemini-2.5-pro', 'gemini-2.5-flash'],
+    docsUrl: 'https://geminicli.com',
+    description: 'Uses your local `gemini` CLI login in headless mode.',
+  },
+  ollama: {
+    label: 'Ollama (Local)',
+    shortLabel: 'Ollama',
+    kind: 'local-server',
+    requiresKey: false,
+    placeholder: '',
+    models: ['llama3.2', 'qwen2.5', 'mistral', 'gemma3'],
+    docsUrl: 'https://ollama.com',
+    description: 'Runs open-weight models locally on your machine — 100% offline.',
+  },
+  lmstudio: {
+    label: 'LM Studio (Local)',
+    shortLabel: 'LM Studio',
+    kind: 'local-server',
+    requiresKey: false,
+    placeholder: '',
+    models: ['default'],
+    docsUrl: 'https://lmstudio.ai',
+    description: 'Connects to LM Studio’s local OpenAI-compatible server on port 1234.',
+  },
+  openrouter: {
+    label: 'OpenRouter (1-Click OAuth)',
+    shortLabel: 'OpenRouter',
+    kind: 'oauth',
+    requiresKey: false,
+    placeholder: 'sk-or-v1-... (optional manual key)',
+    models: [
+      'anthropic/claude-sonnet-4',
+      'google/gemini-2.5-pro',
+      'google/gemini-2.5-flash',
+      'openai/gpt-4.1',
+    ],
+    docsUrl: 'https://openrouter.ai',
+    description: 'One-click browser login (PKCE) for Claude, Gemini, and GPT with zero manual key copy.',
+  },
   gemini: {
-    label: 'Google Gemini',
+    label: 'Google Gemini API',
+    shortLabel: 'Gemini',
+    kind: 'api-key',
+    requiresKey: true,
     placeholder: 'AIza...',
-    models: ['gemini-helium', 'gemini-2.5-flash', 'gemini-2.5-pro'],
+    models: ['gemini-2.5-flash', 'gemini-2.5-pro'],
     docsUrl: 'https://aistudio.google.com/apikey',
+    description: 'Direct BYOK Gemini API key.',
   },
   anthropic: {
-    label: 'Anthropic Claude',
+    label: 'Anthropic API',
+    shortLabel: 'Claude',
+    kind: 'api-key',
+    requiresKey: true,
     placeholder: 'sk-ant-...',
     models: ['claude-sonnet-4-20250514', 'claude-3-7-sonnet-latest', 'claude-3-5-haiku-latest'],
     docsUrl: 'https://console.anthropic.com/settings/keys',
+    description: 'Direct BYOK Anthropic API key.',
   },
   openai: {
-    label: 'OpenAI',
+    label: 'OpenAI API',
+    shortLabel: 'OpenAI',
+    kind: 'api-key',
+    requiresKey: true,
     placeholder: 'sk-...',
     models: ['gpt-4.1', 'gpt-4.1-mini', 'gpt-4o'],
     docsUrl: 'https://platform.openai.com/api-keys',
+    description: 'Direct BYOK OpenAI API key.',
   },
 };
+
+export function isAIProviderReady(settings: AIProviderSettings): boolean {
+  const provider = settings.activeProvider;
+  const meta = PROVIDER_CATALOG[provider];
+  if (!meta) return false;
+  if (meta.kind === 'cli' || meta.kind === 'local-server') {
+    return true;
+  }
+  if (provider === 'openrouter') {
+    return Boolean(settings.openrouterConnected || (settings.keys[provider] || '').trim());
+  }
+  return Boolean((settings.keys[provider] || '').trim());
+}
+
+export async function detectLocalTools(): Promise<LocalToolsReport> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke<LocalToolsReport>('detect_local_tools');
+  }
+  // Browser preview fallback: show clean non-installed state with helpful desktop note
+  return {
+    tools: [
+      {
+        id: 'agy-cli',
+        kind: 'ai-cli',
+        label: 'Antigravity CLI (agy)',
+        installed: false,
+        ready: false,
+        models: ['default'],
+        hint: 'Auto-detected automatically in the Cadence desktop app.',
+      },
+      {
+        id: 'claude-cli',
+        kind: 'ai-cli',
+        label: 'Claude Code CLI',
+        installed: false,
+        ready: false,
+        models: ['default', 'sonnet', 'opus', 'haiku'],
+        hint: 'Auto-detected automatically in the Cadence desktop app.',
+      },
+      {
+        id: 'codex-cli',
+        kind: 'ai-cli',
+        label: 'Codex CLI',
+        installed: false,
+        ready: false,
+        models: ['default', 'gpt-5', 'o3'],
+        hint: 'Auto-detected automatically in the Cadence desktop app.',
+      },
+      {
+        id: 'gemini-cli',
+        kind: 'ai-cli',
+        label: 'Gemini CLI',
+        installed: false,
+        ready: false,
+        models: ['default', 'gemini-2.5-pro', 'gemini-2.5-flash'],
+        hint: 'Auto-detected automatically in the Cadence desktop app.',
+      },
+      {
+        id: 'ollama',
+        kind: 'ai-server',
+        label: 'Ollama (Local)',
+        installed: false,
+        ready: false,
+        models: [],
+        hint: 'Auto-detected automatically in the Cadence desktop app.',
+      },
+      {
+        id: 'lmstudio',
+        kind: 'ai-server',
+        label: 'LM Studio (Local)',
+        installed: false,
+        ready: false,
+        models: [],
+        hint: 'Auto-detected automatically in the Cadence desktop app.',
+      },
+      {
+        id: 'gh',
+        kind: 'integration-cli',
+        label: 'GitHub CLI (gh)',
+        installed: false,
+        ready: false,
+        models: [],
+        hint: 'Auto-detected automatically in the Cadence desktop app.',
+      },
+    ],
+    openrouterConnected: false,
+    openrouterLabel: null,
+    scannedAt: new Date().toISOString(),
+  };
+}
+
+export async function connectOpenRouterOAuth(): Promise<{ provider: string; accountLabel: string }> {
+  if (!isTauriRuntime()) {
+    throw new Error(
+      'One-click OpenRouter OAuth uses a localhost PKCE callback in the Cadence desktop app. Launch the desktop app or paste an OpenRouter key below.'
+    );
+  }
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<{ provider: string; accountLabel: string }>('oauth_start_openrouter');
+}
+
+export async function disconnectOpenRouterOAuth(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke<void>('oauth_disconnect', { provider: 'openrouter' });
+}
 
 export async function runAICompletion(
   settings: AIProviderSettings,
@@ -67,14 +272,28 @@ export async function runAICompletion(
   }
 
   const provider = settings.activeProvider;
+  const meta = PROVIDER_CATALOG[provider];
   const apiKey = (settings.keys[provider] || '').trim();
-  const model = settings.models[provider];
+  const model = settings.models[provider] || meta.models[0] || 'default';
 
-  if (!apiKey) {
+  if (meta.requiresKey && !apiKey) {
     throw new Error(
-      `No API key configured for ${PROVIDER_CATALOG[provider].label}. Open Settings (⌘,) to add your key.`
+      `No API key configured for ${meta.label}. Open Settings (⌘,) to add a key or pick a detected local CLI.`
     );
   }
+
+  if (provider === 'openrouter' && !settings.openrouterConnected && !apiKey) {
+    throw new Error(
+      'OpenRouter is not connected yet. Open Settings (⌘,) and click "Sign in with OpenRouter".'
+    );
+  }
+
+  const baseUrl =
+    provider === 'ollama'
+      ? settings.localEndpoints?.ollama
+      : provider === 'lmstudio'
+        ? settings.localEndpoints?.lmstudio
+        : undefined;
 
   const payload: AiCompletePayload = {
     provider,
@@ -84,11 +303,19 @@ export async function runAICompletion(
     userPrompt,
     temperature: settings.temperature,
     maxTokens,
+    cliPath: settings.cliPaths?.[provider],
+    baseUrl,
   };
 
   if (isTauriRuntime()) {
     const { invoke } = await import('@tauri-apps/api/core');
     return invoke<AiCompleteResult>('ai_complete', { req: payload });
+  }
+
+  if (meta.kind === 'cli' || meta.kind === 'local-server') {
+    throw new Error(
+      `${meta.label} runs locally via the Cadence desktop app. Launch the Tauri desktop app to invoke local CLIs or Ollama.`
+    );
   }
 
   // Browser preview fallback (direct BYOK request)
@@ -133,6 +360,31 @@ export async function runAICompletion(
     const data = await res.json();
     if (!res.ok) throw new Error(data?.error?.message || `Anthropic HTTP ${res.status}`);
     const text = (data?.content || []).map((b: { text?: string }) => b.text || '').join('');
+    return { text, model, provider };
+  }
+
+  if (provider === 'openrouter') {
+    const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+        'HTTP-Referer': 'https://cadence.studio',
+        'X-Title': 'Cadence Studio',
+      },
+      body: JSON.stringify({
+        model,
+        temperature: settings.temperature,
+        max_tokens: maxTokens,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error?.message || `OpenRouter HTTP ${res.status}`);
+    const text = data?.choices?.[0]?.message?.content || '';
     return { text, model, provider };
   }
 
@@ -307,11 +559,10 @@ export async function extractVoiceFromSample(
   sampleContent: string,
   docKind: DocKind
 ): Promise<Omit<VoiceProfile, 'id'>> {
-  const provider = settings.activeProvider;
-  const hasKey = Boolean((settings.keys[provider] || '').trim());
+  const ready = isAIProviderReady(settings);
 
-  // Local heuristic fallback when no API key is configured yet
-  if (!hasKey) {
+  // Local heuristic fallback when no AI provider is configured yet
+  if (!ready) {
     const stats = computeCadenceStats(sampleContent, docKind);
     const firstCleanPara =
       sampleContent

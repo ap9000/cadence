@@ -600,6 +600,13 @@ export async function pollGithubDeviceFlow(
   });
 }
 
+export async function connectGithubCli(): Promise<OAuthAccountResult> {
+  if (!isTauriRuntime()) {
+    throw new Error('GitHub CLI (`gh`) auto-connect runs natively in the Cadence desktop app.');
+  }
+  return tauriInvoke<OAuthAccountResult>('oauth_connect_github_cli');
+}
+
 export async function disconnectProvider(provider: PublishProviderId): Promise<void> {
   if (isTauriRuntime()) {
     await tauriInvoke<void>('oauth_disconnect', { provider });

@@ -22,7 +22,7 @@ import type {
   VoiceProfile,
   WorkspaceDocument,
 } from '../types';
-import { PROVIDER_CATALOG } from '../services/aiClient';
+import { isAIProviderReady, PROVIDER_CATALOG } from '../services/aiClient';
 import { formatDuration } from '../services/avScript';
 
 type InspectorTab = 'ai' | 'outline' | 'craft';
@@ -74,7 +74,7 @@ export function RightInspector({
 
   const activeVoice = voices.find((v) => v.id === activeVoiceId) || voices[0];
   const provider = aiSettings.activeProvider;
-  const hasApiKey = Boolean((aiSettings.keys[provider] || '').trim());
+  const providerReady = isAIProviderReady(aiSettings);
 
   const handleCustomSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,9 +116,9 @@ export function RightInspector({
         {/* ================= AI CO-EDITOR TAB ================= */}
         {tab === 'ai' && (
           <>
-            {!hasApiKey && (
+            {!providerReady && (
               <button className="quiet-key-strip" onClick={onOpenSettings}>
-                <span>Add Gemini, Claude, or OpenAI key</span>
+                <span>Connect local CLI, OpenRouter, or API key</span>
                 <span className="quiet-key-arrow">Settings →</span>
               </button>
             )}
@@ -204,7 +204,7 @@ export function RightInspector({
                   Passes · {hasSelection ? 'Selection' : 'Whole Draft'}
                 </span>
                 <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>
-                  {PROVIDER_CATALOG[provider].label.split(' ')[0]}
+                  {PROVIDER_CATALOG[provider]?.shortLabel || provider}
                 </span>
               </div>
 

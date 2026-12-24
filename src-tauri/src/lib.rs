@@ -1,5 +1,6 @@
 mod ai;
 mod backup;
+mod local_tools;
 mod oauth;
 mod publish;
 mod remote_server;
@@ -24,12 +25,15 @@ pub fn run() {
             workspace::write_sidecar_meta,
             workspace::get_default_workspace_path,
             ai::ai_complete,
+            local_tools::detect_local_tools,
             secrets::save_secret,
             secrets::get_secret,
             secrets::delete_secret,
             oauth::oauth_start_google,
             oauth::oauth_start_github_device,
             oauth::oauth_poll_github_device,
+            oauth::oauth_connect_github_cli,
+            oauth::oauth_start_openrouter,
             oauth::oauth_disconnect,
             publish::publish_to_ghost,
             publish::publish_to_github,

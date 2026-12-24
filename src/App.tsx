@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import type {
+  AIProviderId,
   AIProviderSettings,
   AppPreferences,
   AuthorshipSpan,
@@ -56,7 +57,12 @@ import { extractMarkdownOutline } from './services/markdown';
 import { parseFountain } from './services/fountain';
 import { formatDuration, parseAvScript } from './services/avScript';
 import { analyzeStyle, computeCadenceStats } from './services/styleEngine';
-import { runEditorialPass, runMarginCritique } from './services/aiClient';
+import {
+  detectLocalTools,
+  isAIProviderReady,
+  runEditorialPass,
+  runMarginCritique,
+} from './services/aiClient';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { EditorCanvas } from './components/EditorCanvas';
@@ -198,6 +204,61 @@ export default function App() {
     if (!isTauriRuntime()) return;
     void syncDesktopAiBridge(aiSettings);
   }, [aiSettings]);
+
+  // Desktop mode: if no AI provider is configured yet, silently auto-select a ready local CLI, Ollama, or OpenRouter OAuth
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const initial = loadAISettings();
+    if (isAIProviderReady(initial)) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const report = await detectLocalTools();
+        if (cancelled) return;
+        if (report.openrouterConnected) {
+          const next: AIProviderSettings = {
+            ...initial,
+            activeProvider: 'openrouter',
+            openrouterConnected: true,
+            openrouterLabel: report.openrouterLabel || undefined,
+          };
+          saveAISettings(next);
+          setAiSettings(next);
+          return;
+        }
+        const preferredOrder: AIProviderId[] = [
+          'agy-cli',
+          'claude-cli',
+          'codex-cli',
+          'gemini-cli',
+          'ollama',
+          'lmstudio',
+        ];
+        const readyTool = preferredOrder
+          .map((id) => report.tools.find((t) => t.id === id && t.ready))
+          .find(Boolean);
+        if (readyTool) {
+          const id = readyTool.id as AIProviderId;
+          const nextModels = { ...initial.models };
+          if (readyTool.models.length > 0 && (id === 'ollama' || id === 'lmstudio')) {
+            nextModels[id] = readyTool.models[0];
+          }
+          const next: AIProviderSettings = {
+            ...initial,
+            activeProvider: id,
+            models: nextModels,
+          };
+          saveAISettings(next);
+          setAiSettings(next);
+        }
+      } catch {
+        // Silent best-effort auto-detection
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!isTauriRuntime() || !rootPath || !remoteConfig.enabled) return;
@@ -410,28 +471,32 @@ export default function App() {
 
   const handleTypingActivity = useCallback(() => {
     if (!prefs.autoFadeChrome) return;
-    setIsTyping(true);
+    setIsTyping((prev) => (prev ? prev : true));
     if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
     typingTimerRef.current = window.setTimeout(() => setIsTyping(false), 2600);
   }, [prefs.autoFadeChrome]);
 
+  // Defer derived telemetry so keystrokes always render at 120Hz before outline/stats/style recalculations
+  const deferredContent = useDeferredValue(activeDoc?.content ?? '');
+  const activeKind = activeDoc?.kind ?? 'markdown';
+
   // Derived Outline, Style Issues, Cadence Telemetry
   const outline = useMemo(() => {
     if (!activeDoc) return [];
-    if (activeDoc.kind === 'fountain') return parseFountain(activeDoc.content).scenes;
-    if (activeDoc.kind === 'av') return parseAvScript(activeDoc.content, prefs.speakingWpm).beats;
-    return extractMarkdownOutline(activeDoc.content);
-  }, [activeDoc, prefs.speakingWpm]);
+    if (activeKind === 'fountain') return parseFountain(deferredContent).scenes;
+    if (activeKind === 'av') return parseAvScript(deferredContent, prefs.speakingWpm).beats;
+    return extractMarkdownOutline(deferredContent);
+  }, [activeDoc, activeKind, deferredContent, prefs.speakingWpm]);
 
   const styleIssues = useMemo(
-    () => (activeDoc ? analyzeStyle(activeDoc.content, activeDoc.kind) : []),
-    [activeDoc]
+    () => (activeDoc && prefs.styleCheck ? analyzeStyle(deferredContent, activeKind) : EMPTY_STYLE_ISSUES),
+    [activeDoc, activeKind, deferredContent, prefs.styleCheck]
   );
 
   const stats = useMemo(
     () =>
       activeDoc
-        ? computeCadenceStats(activeDoc.content, activeDoc.kind, prefs.speakingWpm)
+        ? computeCadenceStats(deferredContent, activeKind, prefs.speakingWpm)
         : {
             words: 0,
             spokenWords: 0,
@@ -445,7 +510,7 @@ export default function App() {
             sceneCount: 0,
             sentenceLengthVariance: 'balanced' as const,
           },
-    [activeDoc, prefs.speakingWpm]
+    [activeDoc, activeKind, deferredContent, prefs.speakingWpm]
   );
 
   const activeDocMeta = activeDoc ? meta.docs[activeDoc.path] || {} : {};
