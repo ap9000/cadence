@@ -33,6 +33,7 @@ pub fn run() {
             ai::ai_complete,
             ai::ai_complete_stream,
             ai::ai_cancel,
+            ai::fetch_provider_models,
             local_tools::detect_local_tools,
             secrets::save_secret,
             secrets::get_secret,

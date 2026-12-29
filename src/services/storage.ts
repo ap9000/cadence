@@ -109,7 +109,12 @@ export function isTauriRuntime(): boolean {
 
 async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<T>(cmd, args);
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (err) {
+    if (err instanceof Error) throw err;
+    throw new Error(typeof err === 'string' && err.trim() ? err.trim() : `Command ${cmd} failed.`);
+  }
 }
 
 function safeJsonParse<T>(raw: string | null, fallback: T): T {

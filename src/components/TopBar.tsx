@@ -39,6 +39,7 @@ export interface TopBarProps {
   onOpenQuickCapture?: () => void;
   isRawSource?: boolean;
   onToggleRawSource?: () => void;
+  onRenameDoc?: (newName: string) => void | Promise<void>;
 }
 
 const KIND_LABELS: Record<DocKind, string> = {
@@ -66,6 +67,8 @@ const FOCUS_OPTIONS: { id: FocusMode; label: string }[] = [
   { id: 'sentence', label: 'Sentence' },
   { id: 'paragraph', label: 'Paragraph' },
 ];
+
+const EXT_REGEX = /\.(av\.md|fountain|md|txt)$/i;
 
 function detectIsMac(isMacDesktop: boolean): boolean {
   if (isMacDesktop) return true;
@@ -97,6 +100,7 @@ export function TopBar({
   onOpenQuickCapture,
   isRawSource,
   onToggleRawSource,
+  onRenameDoc,
 }: TopBarProps) {
   const isMac = useMemo(() => detectIsMac(isMacDesktop), [isMacDesktop]);
   const mod = isMac ? '⌘' : 'Ctrl+';
@@ -104,9 +108,57 @@ export function TopBar({
 
   const [showAppearance, setShowAppearance] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
 
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const mobileMenuRef = useRef<HTMLDivElement | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const cancelRenameRef = useRef(false);
+
+  const displayTitle = useMemo(() => docName.replace(EXT_REGEX, ''), [docName]);
+
+  // Exit rename cleanly if the active document changes underneath
+  useEffect(() => {
+    setIsRenaming(false);
+  }, [docName]);
+
+  useEffect(() => {
+    if (!isRenaming) return;
+    const input = renameInputRef.current;
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }, [isRenaming]);
+
+  const startRename = () => {
+    if (!onRenameDoc) return;
+    cancelRenameRef.current = false;
+    setRenameDraft(displayTitle);
+    setIsRenaming(true);
+  };
+
+  const commitRename = () => {
+    if (cancelRenameRef.current) {
+      cancelRenameRef.current = false;
+      setIsRenaming(false);
+      return;
+    }
+    setIsRenaming(false);
+    if (!onRenameDoc) return;
+    const cleaned = renameDraft.trim().replace(/[/\\]/g, '');
+    if (!cleaned || cleaned === displayTitle || cleaned === docName) return;
+    const originalExt = docName.match(EXT_REGEX)?.[0] || '.md';
+    const nextFileName = EXT_REGEX.test(cleaned) ? cleaned : `${cleaned}${originalExt}`;
+    if (nextFileName === docName) return;
+    void onRenameDoc(nextFileName);
+  };
+
+  const cancelRename = () => {
+    cancelRenameRef.current = true;
+    setIsRenaming(false);
+  };
 
   useEffect(() => {
     if (!showAppearance && !showMobileMenu) return;
@@ -155,7 +207,7 @@ export function TopBar({
 
   // When the full-height sidebar is collapsed on macOS, reserve the 78px traffic-light zone
   const needsMacInset = isMacDesktop && !showSidebar;
-  const anyPopoverOpen = showAppearance || showMobileMenu;
+  const anyPopoverOpen = showAppearance || showMobileMenu || isRenaming;
 
   return (
     <header
@@ -176,19 +228,54 @@ export function TopBar({
         )}
 
         <div className="doc-title-bar" data-tauri-drag-region>
-          <h1 className="doc-title-heading" title={docName} data-tauri-drag-region>
-            {docName.replace(/\.(av\.md|fountain|md|txt)$/i, '')}
-          </h1>
+          {isRenaming ? (
+            <input
+              ref={renameInputRef}
+              type="text"
+              className="doc-title-input"
+              aria-label="Rename document"
+              value={renameDraft}
+              size={Math.max(12, Math.min(36, renameDraft.length + 2))}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onBlur={commitRename}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  renameInputRef.current?.blur();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  cancelRename();
+                }
+              }}
+            />
+          ) : (
+            <h1
+              className={`doc-title-heading ${onRenameDoc ? 'is-renameable' : ''}`}
+              title={onRenameDoc ? `${docName} — Double-click to rename` : docName}
+              onDoubleClick={(e) => {
+                if (!onRenameDoc) return;
+                e.preventDefault();
+                e.stopPropagation();
+                startRename();
+              }}
+            >
+              {displayTitle}
+            </h1>
+          )}
           <span className="format-badge" data-tauri-drag-region>
             {KIND_LABELS[docKind]}
           </span>
           {rawSourceActive && (
-            <span
+            <button
+              type="button"
               className="raw-source-badge"
-              title={`Raw Source / Whisper Syntax active (${mod}/)`}
+              onClick={() => handleToggleRawSource(false)}
+              title={`Raw Source active — click or press ${mod}/ for Live Preview`}
             >
               RAW
-            </span>
+            </button>
           )}
           {!isSaved && <span className="save-dot">· Editing</span>}
         </div>
@@ -218,8 +305,8 @@ export function TopBar({
           onClick={toggleFocusQuick}
           title={
             focusActive
-              ? `Focus Mode: ${prefs.focusMode === 'sentence' ? 'Sentence' : 'Paragraph'} (${mod}D to turn off)`
-              : `Focus Mode — bring current paragraph to forefront (${mod}D)`
+              ? `Focus Mode: ${prefs.focusMode === 'sentence' ? 'Sentence' : 'Paragraph'} (${shiftMod}D to cycle)`
+              : `Focus Mode — bring current paragraph to forefront (${shiftMod}D)`
           }
           aria-pressed={focusActive}
           aria-label="Toggle Focus Mode"
@@ -233,7 +320,7 @@ export function TopBar({
           id="btn-toggle-format-bar"
           className={`icon-btn topbar-desktop-only ${showFormatBar ? 'is-active' : ''}`}
           onClick={onToggleFormatBar}
-          title={`Formatting Bar (${shiftMod}F) · ${mod}B Bold · ${mod}I Italic · ${mod}1–3 Headings`}
+          title={`Formatting Bar · ${mod}B Bold · ${mod}I Italic · ${mod}1–3 Headings`}
           aria-pressed={showFormatBar}
           aria-label="Toggle Formatting Bar"
         >
@@ -430,7 +517,7 @@ export function TopBar({
             id="btn-toggle-split-doc"
             className={`icon-btn icon-only topbar-desktop-only ${showSplitDoc ? 'is-active' : ''}`}
             onClick={onToggleSplitDoc}
-            title={`Toggle Split Document (${mod}\\ or Alt+Click a doc)`}
+            title={`Toggle Split Document (${isMac ? '⌥' : 'Alt'}+Click any doc)`}
             aria-pressed={showSplitDoc}
             aria-label="Toggle Split Document"
           >
@@ -438,17 +525,17 @@ export function TopBar({
           </button>
         )}
 
-        {/* Teleprompter (prominent for AV scripts, compact for prose/screenplay) */}
-        {onOpenTeleprompter && (
+        {/* Teleprompter (prominent in TopBar for AV scripts; accessible via shortcut/Preview/Cmd+K for all docs) */}
+        {onOpenTeleprompter && docKind === 'av' && (
           <button
             id="btn-open-teleprompter"
-            className={`icon-btn ${docKind === 'av' ? 'topbar-prompter-primary' : 'icon-only topbar-desktop-only'}`}
+            className="icon-btn topbar-prompter-primary"
             onClick={onOpenTeleprompter}
-            title="Open Live Teleprompter"
+            title={`Open Live Teleprompter (${shiftMod}T)`}
             aria-label="Open Teleprompter"
           >
             <MonitorPlay size={14} strokeWidth={1.5} />
-            {docKind === 'av' && <span>Prompter</span>}
+            <span>Prompter</span>
           </button>
         )}
 
@@ -457,7 +544,7 @@ export function TopBar({
           id="btn-toggle-preview"
           className={`icon-btn ${showPreview ? 'is-active' : ''} ${docKind === 'av' && onOpenTeleprompter ? 'topbar-desktop-only' : ''}`}
           onClick={onTogglePreview}
-          title={`Toggle Preview (${mod}P)`}
+          title={`Toggle Preview (${mod}E)`}
         >
           <Eye size={14} strokeWidth={1.5} />
           <span>Preview</span>

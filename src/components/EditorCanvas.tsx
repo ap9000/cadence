@@ -724,7 +724,7 @@ export function EditorCanvas({
           },
         },
         {
-          key: 'Mod-e',
+          key: 'Mod-Shift-e',
           run: (view) => {
             const { from, to } = view.state.selection.main;
             dispatchFormatEdit(
@@ -2236,7 +2236,7 @@ export function EditorCanvas({
                   className={`fmt-btn ${activeFormats.code ? 'is-active' : ''}`}
                   onMouseDown={keepEditorFocus}
                   onClick={() => runFormat('code')}
-                  title="Inline Code (⌘E)"
+                  title="Inline Code (⇧⌘E)"
                   aria-label="Inline Code"
                   aria-pressed={activeFormats.code}
                 >
@@ -2479,7 +2479,7 @@ export function EditorCanvas({
             className="fmt-close-btn"
             onMouseDown={keepEditorFocus}
             onClick={onCloseFormatBar}
-            title="Hide Formatting Bar (⇧⌘F)"
+            title="Hide Formatting Bar"
             aria-label="Hide Formatting Bar"
           >
             <X size={12.5} />

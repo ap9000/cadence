@@ -3029,6 +3029,15 @@ export default function App() {
             if (activeDoc) setShowPublishModal(true);
           }}
           onOpenSettings={() => openSettingsAt('general')}
+          onRenameDoc={
+            activeDoc
+              ? (newName) => {
+                  const folder = getFolderFromPath(activeDoc.path);
+                  const newPath = folder ? `${folder}/${newName}` : newName;
+                  void handleRenameDoc(activeDoc.path, newPath);
+                }
+              : undefined
+          }
         />
 
         {/* Remote 409 Conflict Recovery Banner */}
@@ -3266,7 +3275,7 @@ export default function App() {
                         }}
                         title={splitDoc.path}
                       >
-                        {splitDoc.name}
+                        {splitDoc.name.replace(/\.(av\.md|fountain|md|txt)$/i, '')}
                       </span>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
                         <button

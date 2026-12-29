@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -10,6 +11,7 @@ import {
   Link2,
   Lock,
   RefreshCw,
+  Search,
   SlidersHorizontal,
   Terminal,
   Trash2,
@@ -32,9 +34,11 @@ import type {
 } from '../types';
 import {
   PROVIDER_CATALOG,
+  type ProviderModelOption,
   connectOpenRouterOAuth,
   detectLocalTools,
   disconnectOpenRouterOAuth,
+  fetchProviderModels,
   resolveModelForProvider,
   runAICompletion,
 } from '../services/aiClient';
@@ -131,6 +135,16 @@ export function SettingsModal({
     BYOK_PROVIDERS.includes(aiSettings.activeProvider)
   );
   const [showAdvancedLocal, setShowAdvancedLocal] = useState(false);
+  const [showMissingLocalTools, setShowMissingLocalTools] = useState(false);
+
+  const [liveModelsByProvider, setLiveModelsByProvider] = useState<
+    Partial<Record<AIProviderId, ProviderModelOption[]>>
+  >({});
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [modelQuery, setModelQuery] = useState('');
+  const [modelFamilyFilter, setModelFamilyFilter] = useState('all');
+  const [showCustomModelInput, setShowCustomModelInput] = useState(false);
 
   const draftRef = useRef(draft);
   const aiDirtyRef = useRef(aiDirty);
@@ -296,20 +310,129 @@ export function SettingsModal({
 
   const active = draft.activeProvider;
   const catalog = PROVIDER_CATALOG[active] || PROVIDER_CATALOG['agy-cli'];
+  const supportsLiveCatalog =
+    active === 'openrouter' ||
+    active === 'anthropic' ||
+    active === 'gemini' ||
+    active === 'openai' ||
+    active === 'openai-compat';
 
-  // Build dynamic model list (merges live Ollama/LM Studio models when detected)
+  const loadLiveModels = useCallback(
+    async (provider: AIProviderId, forceRefresh = false) => {
+      const current = draftRef.current;
+      if (
+        provider !== 'openrouter' &&
+        provider !== 'anthropic' &&
+        provider !== 'gemini' &&
+        provider !== 'openai' &&
+        provider !== 'openai-compat'
+      ) {
+        return;
+      }
+      // For direct API providers (other than OpenRouter's public catalog), skip if no key/baseUrl yet
+      const hasKey =
+        Boolean((current.keys[provider] || '').trim()) ||
+        Boolean(current.keychainStatus?.[provider]);
+      if (provider === 'openai-compat' && !(current.customBaseUrl || '').trim()) {
+        return;
+      }
+      if (
+        (provider === 'anthropic' || provider === 'gemini' || provider === 'openai') &&
+        !hasKey
+      ) {
+        return;
+      }
+      setLoadingModels(true);
+      setModelsError(null);
+      try {
+        const fetched = await fetchProviderModels(current, provider, { forceRefresh });
+        if (fetched.length > 0) {
+          setLiveModelsByProvider((prev) => ({ ...prev, [provider]: fetched }));
+          // If the saved OpenRouter model is a stale/retired preset not present in live models, snap cleanly to the top live model
+          const curModel = resolveModelForProvider(draftRef.current, provider);
+          const isPresent = fetched.some((m) => m.id === curModel);
+          if (
+            provider === 'openrouter' &&
+            !isPresent &&
+            (curModel === 'anthropic/claude-sonnet-4-6' ||
+              curModel === 'anthropic/claude-opus-4-6' ||
+              curModel === 'anthropic/claude-sonnet-4' ||
+              !draftRef.current.models.openrouter)
+          ) {
+            updateDraft((prev) => ({
+              ...prev,
+              models: { ...prev.models, openrouter: fetched[0].id },
+            }));
+          }
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : typeof err === 'string'
+              ? err
+              : 'Unable to refresh live models.';
+        setModelsError(msg);
+      } finally {
+        setLoadingModels(false);
+      }
+    },
+    [updateDraft]
+  );
+
+  const activeHasCredential =
+    active === 'openrouter' ||
+    Boolean(draft.keychainStatus?.[active]) ||
+    (draft.keys[active] || '').trim().length >= 16 ||
+    (active === 'openai-compat' && /^https?:\/\/.+/i.test((draft.customBaseUrl || '').trim()));
+
+  useEffect(() => {
+    setModelQuery('');
+    setModelFamilyFilter('all');
+    setModelsError(null);
+    if (activeTab !== 'general' || !supportsLiveCatalog || !activeHasCredential) return;
+    void loadLiveModels(active, false);
+  }, [active, activeHasCredential, activeTab, loadLiveModels, supportsLiveCatalog]);
+
+  // Build dynamic model list (merges live Ollama/LM Studio or cloud catalog models when fetched)
   const detectedToolForActive = toolsReport?.tools.find((t) => t.id === active);
-  const modelOptions = useMemo(() => {
+  const liveCatalogForActive = liveModelsByProvider[active] || [];
+
+  const allProviderModelEntries: ProviderModelOption[] = useMemo(() => {
+    if (liveCatalogForActive.length > 0) {
+      return liveCatalogForActive;
+    }
     const base =
       detectedToolForActive?.models && detectedToolForActive.models.length > 0
         ? detectedToolForActive.models
         : catalog.models;
-    const current = draft.models[active];
+    return base.map((id) => ({ id, name: id }));
+  }, [liveCatalogForActive, detectedToolForActive?.models, catalog.models]);
+
+  const modelOptions = useMemo(() => {
+    const base = allProviderModelEntries.map((m) => m.id);
+    const current = resolveModelForProvider(draft, active);
     if (current && !base.includes(current)) {
       return [current, ...base];
     }
     return base;
-  }, [detectedToolForActive?.models, catalog.models, draft.models, active]);
+  }, [allProviderModelEntries, draft, active]);
+
+  const filteredLiveModels = useMemo(() => {
+    const q = modelQuery.trim().toLowerCase();
+    return allProviderModelEntries.filter((m) => {
+      if (active === 'openrouter' && modelFamilyFilter !== 'all') {
+        const lid = m.id.toLowerCase();
+        if (modelFamilyFilter === ':free') {
+          if (!lid.endsWith(':free')) return false;
+        } else if (!lid.startsWith(modelFamilyFilter)) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q);
+    });
+  }, [allProviderModelEntries, active, modelFamilyFilter, modelQuery]);
 
   const localAiTools: LocalToolStatus[] = useMemo(() => {
     const map = new Map<string, LocalToolStatus>();
@@ -470,16 +593,22 @@ export function SettingsModal({
         current,
         'Reply with the single word: Ready.',
         'Ping.',
-        24
+        512
       );
       setTestResult({
         ok: true,
         text: `Connected to ${catalog.shortLabel} (${res.model}) — "${res.text.trim().slice(0, 60)}"`,
       });
     } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string' && err.trim()
+            ? err.trim()
+            : 'Connection failed.';
       setTestResult({
         ok: false,
-        text: err instanceof Error ? err.message : 'Connection failed.',
+        text: message,
       });
     } finally {
       setTesting(false);
@@ -587,48 +716,97 @@ export function SettingsModal({
                   </button>
                 </div>
 
-                <div className="local-tool-grid">
-                  {localAiTools.map((tool) => {
-                    const id = tool.id as AIProviderId;
-                    const isSelected = active === id;
-                    const isServer = tool.kind === 'ai-server';
-                    return (
-                      <button
-                        key={id}
-                        id={`btn-provider-${id}`}
-                        type="button"
-                        className={`local-tool-card ${isSelected ? 'is-active' : ''} ${
-                          !tool.installed ? 'is-missing' : ''
-                        }`}
-                        onClick={() => selectProvider(id, tool.models)}
-                      >
-                        <div className="local-tool-top">
-                          <span className="local-tool-name">
-                            {isServer ? <Cpu size={13} /> : <Terminal size={13} />}
-                            <span>{tool.label}</span>
-                          </span>
-                          <span
-                            className={`local-tool-badge ${
-                              tool.ready ? 'is-ready' : tool.installed ? 'is-installed' : 'is-missing'
-                            }`}
-                          >
-                            {tool.ready && <span className="local-tool-dot" />}
-                            <span>
-                              {tool.ready ? 'Ready' : tool.installed ? 'Installed' : 'Not found'}
-                            </span>
-                          </span>
+                {(() => {
+                  const visibleLocalTools = showMissingLocalTools
+                    ? localAiTools
+                    : localAiTools.filter(
+                        (t) => t.installed || t.ready || active === (t.id as AIProviderId)
+                      );
+                  const hiddenCount = localAiTools.length - visibleLocalTools.length;
+                  return (
+                    <>
+                      {visibleLocalTools.length > 0 && (
+                        <div className="local-tool-grid">
+                          {visibleLocalTools.map((tool) => {
+                            const id = tool.id as AIProviderId;
+                            const isSelected = active === id;
+                            const isServer = tool.kind === 'ai-server';
+                            return (
+                              <button
+                                key={id}
+                                id={`btn-provider-${id}`}
+                                type="button"
+                                className={`local-tool-card ${isSelected ? 'is-active' : ''} ${
+                                  !tool.installed ? 'is-missing' : ''
+                                }`}
+                                onClick={() => selectProvider(id, tool.models)}
+                              >
+                                <div className="local-tool-top">
+                                  <span className="local-tool-name">
+                                    {isServer ? <Cpu size={13} /> : <Terminal size={13} />}
+                                    <span>{tool.label}</span>
+                                  </span>
+                                  <span
+                                    className={`local-tool-badge ${
+                                      tool.ready
+                                        ? 'is-ready'
+                                        : tool.installed
+                                          ? 'is-installed'
+                                          : 'is-missing'
+                                    }`}
+                                  >
+                                    {tool.ready && <span className="local-tool-dot" />}
+                                    <span>
+                                      {tool.ready
+                                        ? 'Ready'
+                                        : tool.installed
+                                          ? 'Installed'
+                                          : 'Not found'}
+                                    </span>
+                                  </span>
+                                </div>
+                                <span className="local-tool-sub">
+                                  {tool.ready && tool.models.length > 0 && isServer
+                                    ? `${tool.models.length} model${tool.models.length === 1 ? '' : 's'}: ${tool.models
+                                        .slice(0, 2)
+                                        .join(', ')}`
+                                    : tool.hint}
+                                </span>
+                              </button>
+                            );
+                          })}
                         </div>
-                        <span className="local-tool-sub">
-                          {tool.ready && tool.models.length > 0 && isServer
-                            ? `${tool.models.length} model${tool.models.length === 1 ? '' : 's'}: ${tool.models
-                                .slice(0, 2)
-                                .join(', ')}`
-                            : tool.hint}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+                      )}
+                      {hiddenCount > 0 && (
+                        <div className="local-tools-collapsed-row">
+                          <span>
+                            {hiddenCount} local CLI{hiddenCount === 1 ? '' : 's'} / server
+                            {hiddenCount === 1 ? '' : 's'} not detected on this machine (Claude,
+                            Codex, Gemini, Ollama, LM Studio)
+                          </span>
+                          <button
+                            type="button"
+                            className="text-link-btn"
+                            onClick={() => setShowMissingLocalTools(true)}
+                          >
+                            Show all
+                          </button>
+                        </div>
+                      )}
+                      {showMissingLocalTools && readyCount < localAiTools.length && (
+                        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                          <button
+                            type="button"
+                            className="text-link-btn"
+                            onClick={() => setShowMissingLocalTools(false)}
+                          >
+                            Hide undetected
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
 
                 {/* Detected Export & Workspace CLI Tools (pandoc, typst, git, gh) */}
                 <div
@@ -910,116 +1088,302 @@ export function SettingsModal({
                   )}
                 </div>
 
-                <div className="modal-form-grid-2">
-                  {active !== 'openai-compat' ? (
-                    <div className="field-group">
-                      <label className="field-label" htmlFor="select-provider-model">
-                        Model Preset
+                {supportsLiveCatalog ? (
+                  <div className="live-model-picker">
+                    <div className="live-model-header">
+                      <div className="live-model-header-left">
+                        <span className="field-label" style={{ margin: 0 }}>
+                          Model
+                        </span>
+                        <span className="live-model-meta">
+                          {loadingModels
+                            ? 'Refreshing live catalog…'
+                            : liveCatalogForActive.length > 0
+                              ? `${liveCatalogForActive.length} live models`
+                              : 'Curated presets'}
+                        </span>
+                      </div>
+                      <div className="live-model-header-actions">
+                        <button
+                          type="button"
+                          className="text-link-btn"
+                          onClick={() => setShowCustomModelInput((v) => !v)}
+                        >
+                          {showCustomModelInput ? 'Hide custom ID' : 'Custom ID'}
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                          disabled={loadingModels}
+                          onClick={() => void loadLiveModels(active, true)}
+                          title="Refresh live model list from provider"
+                        >
+                          <RefreshCw
+                            size={11}
+                            className={loadingModels ? 'spin-icon' : ''}
+                          />
+                          <span>Refresh</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {modelsError && (
+                      <div className="live-model-error">{modelsError}</div>
+                    )}
+
+                    {/* Search + family pills for browsing live models without ever copy-pasting */}
+                    <div className="live-model-search-row">
+                      <Search size={13} className="live-model-search-icon" />
+                      <input
+                        id="input-filter-provider-models"
+                        type="text"
+                        className="live-model-search-input"
+                        placeholder={
+                          active === 'openrouter'
+                            ? 'Search models… e.g. claude, gemini, gpt, deepseek'
+                            : 'Filter models…'
+                        }
+                        value={modelQuery}
+                        onChange={(e) => setModelQuery(e.target.value)}
+                      />
+                      {modelQuery && (
+                        <button
+                          type="button"
+                          className="icon-btn icon-only"
+                          style={{ width: 22, height: 22 }}
+                          onClick={() => setModelQuery('')}
+                          aria-label="Clear model search"
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
+                    </div>
+
+                    {active === 'openrouter' && (
+                      <div className="live-model-family-pills" role="group" aria-label="Filter by provider family">
+                        {(
+                          [
+                            ['all', 'All'],
+                            ['anthropic/', 'Claude'],
+                            ['google/', 'Gemini'],
+                            ['openai/', 'OpenAI'],
+                            ['deepseek/', 'DeepSeek'],
+                            [':free', 'Free'],
+                          ] as const
+                        ).map(([key, label]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            className={`smart-view-pill ${modelFamilyFilter === key ? 'is-active' : ''}`}
+                            onClick={() => setModelFamilyFilter(key)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="live-model-list" role="listbox" aria-label="Available models">
+                      {filteredLiveModels.length === 0 ? (
+                        <div className="live-model-empty">
+                          No matching models. Try clearing the filter or use Custom ID.
+                        </div>
+                      ) : (
+                        filteredLiveModels.slice(0, 120).map((m) => {
+                          const isSelected = resolvedActiveModel === m.id;
+                          const ctxLabel =
+                            m.contextLength && m.contextLength >= 1_000_000
+                              ? `${(m.contextLength / 1_000_000).toFixed(
+                                  m.contextLength % 1_000_000 === 0 ? 0 : 1
+                                )}M`
+                              : m.contextLength && m.contextLength >= 1000
+                                ? `${Math.round(m.contextLength / 1000)}K`
+                                : null;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              role="option"
+                              aria-selected={isSelected}
+                              className={`live-model-row ${isSelected ? 'is-selected' : ''}`}
+                              onClick={() => {
+                                setTestResult(null);
+                                updateDraft((prev) => ({
+                                  ...prev,
+                                  customModel:
+                                    active === 'openai-compat' ? m.id : prev.customModel,
+                                  models: { ...prev.models, [active]: m.id },
+                                }));
+                              }}
+                            >
+                              <div className="live-model-row-main">
+                                <span className="live-model-row-name">{m.name}</span>
+                                {m.name !== m.id && (
+                                  <span className="live-model-row-id">{m.id}</span>
+                                )}
+                              </div>
+                              <div className="live-model-row-right">
+                                {ctxLabel && (
+                                  <span className="live-model-ctx">{ctxLabel}</span>
+                                )}
+                                {isSelected && <Check size={13} />}
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {showCustomModelInput && (
+                      <div className="field-group" style={{ marginTop: 8 }}>
+                        <label className="field-label" htmlFor="input-custom-model-override">
+                          Custom Model ID
+                        </label>
+                        <input
+                          id="input-custom-model-override"
+                          type="text"
+                          className="studio-input"
+                          placeholder={`e.g. ${modelOptions[0] || 'anthropic/claude-sonnet-5.6'}`}
+                          value={
+                            active === 'openai-compat'
+                              ? draft.customModel ?? draft.models['openai-compat'] ?? ''
+                              : draft.models[active] || ''
+                          }
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setTestResult(null);
+                            updateDraft((prev) => ({
+                              ...prev,
+                              customModel:
+                                active === 'openai-compat' ? raw : prev.customModel,
+                              models: {
+                                ...prev.models,
+                                [active]: raw.trim()
+                                  ? raw
+                                  : allProviderModelEntries[0]?.id ||
+                                    catalog.models[0] ||
+                                    'default',
+                              },
+                            }));
+                          }}
+                        />
+                      </div>
+                    )}
+
+                    <div className="field-group" style={{ marginTop: 10 }}>
+                      <label className="field-label" htmlFor="input-temp">
+                        Temperature ({draft.temperature.toFixed(2)})
                       </label>
-                      <select
-                        id="select-provider-model"
-                        className="studio-select"
-                        value={draft.models[active] || modelOptions[0] || 'default'}
+                      <input
+                        id="input-temp"
+                        type="range"
+                        min={0.1}
+                        max={1.0}
+                        step={0.05}
+                        value={draft.temperature}
                         onChange={(e) =>
                           updateDraft((prev) => ({
                             ...prev,
-                            models: { ...prev.models, [active]: e.target.value },
+                            temperature: parseFloat(e.target.value),
                           }))
                         }
-                      >
-                        {modelOptions.map((m) => (
-                          <option key={m} value={m}>
-                            {m === 'default' ? 'CLI default model' : m}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ) : (
-                    <div className="field-group">
-                      <label className="field-label" htmlFor="input-active-compat-model">
-                        Active Model ID
-                      </label>
-                      <input
-                        id="input-active-compat-model"
-                        type="text"
-                        className="studio-input"
-                        placeholder="deepseek-chat"
-                        value={draft.customModel ?? draft.models['openai-compat'] ?? ''}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          updateDraft((prev) => ({
-                            ...prev,
-                            customModel: val,
-                            models: { ...prev.models, 'openai-compat': val },
-                          }));
-                        }}
                       />
                     </div>
-                  )}
-
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="input-temp">
-                      Temperature ({draft.temperature.toFixed(2)})
-                    </label>
-                    <input
-                      id="input-temp"
-                      type="range"
-                      min={0.1}
-                      max={1.0}
-                      step={0.05}
-                      value={draft.temperature}
-                      onChange={(e) =>
-                        updateDraft((prev) => ({
-                          ...prev,
-                          temperature: parseFloat(e.target.value),
-                        }))
-                      }
-                    />
                   </div>
-                </div>
+                ) : (
+                  <>
+                    <div className="modal-form-grid-2">
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="select-provider-model">
+                          Model Preset
+                        </label>
+                        <select
+                          id="select-provider-model"
+                          className="studio-select"
+                          value={draft.models[active] || modelOptions[0] || 'default'}
+                          onChange={(e) => {
+                            setTestResult(null);
+                            updateDraft((prev) => ({
+                              ...prev,
+                              models: { ...prev.models, [active]: e.target.value },
+                            }));
+                          }}
+                        >
+                          {modelOptions.map((m) => (
+                            <option key={m} value={m}>
+                              {m === 'default' ? 'CLI default model' : m}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
 
-                {/* Optional freeform Custom Model ID override for cloud/local-server providers */}
-                {supportsCustomModel && active !== 'openai-compat' && (
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="input-custom-model-override">
-                      Custom Model ID{' '}
-                      <span style={{ color: 'var(--ink-muted)', fontWeight: 400 }}>
-                        (optional override for any late-2026+ model)
-                      </span>
-                    </label>
-                    <input
-                      id="input-custom-model-override"
-                      type="text"
-                      className="studio-input"
-                      placeholder={`e.g. ${modelOptions[0] || 'custom-model-id'}`}
-                      value={
-                        catalog.models.includes(draft.models[active] || '') &&
-                        !(detectedToolForActive?.models || []).includes(draft.models[active] || '')
-                          ? ''
-                          : modelOptions.includes(draft.models[active] || '') &&
-                              (catalog.models.includes(draft.models[active] || '') ||
-                                (detectedToolForActive?.models || []).includes(
-                                  draft.models[active] || ''
-                                ))
-                            ? ''
-                            : draft.models[active] || ''
-                      }
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        updateDraft((prev) => ({
-                          ...prev,
-                          models: {
-                            ...prev.models,
-                            [active]: raw.trim()
-                              ? raw
-                              : detectedToolForActive?.models?.[0] ||
-                                catalog.models[0] ||
-                                'default',
-                          },
-                        }));
-                      }}
-                    />
-                  </div>
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="input-temp">
+                          Temperature ({draft.temperature.toFixed(2)})
+                        </label>
+                        <input
+                          id="input-temp"
+                          type="range"
+                          min={0.1}
+                          max={1.0}
+                          step={0.05}
+                          value={draft.temperature}
+                          onChange={(e) =>
+                            updateDraft((prev) => ({
+                              ...prev,
+                              temperature: parseFloat(e.target.value),
+                            }))
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    {supportsCustomModel && (
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="input-custom-model-override">
+                          Custom Model ID{' '}
+                          <span style={{ color: 'var(--ink-muted)', fontWeight: 400 }}>
+                            (optional override)
+                          </span>
+                        </label>
+                        <input
+                          id="input-custom-model-override"
+                          type="text"
+                          className="studio-input"
+                          placeholder={`e.g. ${modelOptions[0] || 'llama3.3'}`}
+                          value={
+                            catalog.models.includes(draft.models[active] || '') &&
+                            !(detectedToolForActive?.models || []).includes(
+                              draft.models[active] || ''
+                            )
+                              ? ''
+                              : modelOptions.includes(draft.models[active] || '') &&
+                                  (catalog.models.includes(draft.models[active] || '') ||
+                                    (detectedToolForActive?.models || []).includes(
+                                      draft.models[active] || ''
+                                    ))
+                                ? ''
+                                : draft.models[active] || ''
+                          }
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            updateDraft((prev) => ({
+                              ...prev,
+                              models: {
+                                ...prev.models,
+                                [active]: raw.trim()
+                                  ? raw
+                                  : detectedToolForActive?.models?.[0] ||
+                                    catalog.models[0] ||
+                                    'default',
+                              },
+                            }));
+                          }}
+                        />
+                      </div>
+                    )}
+                  </>
                 )}
 
                 {showAdvancedLocal && catalog.kind === 'cli' && (

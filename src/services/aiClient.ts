@@ -129,11 +129,12 @@ export const PROVIDER_CATALOG: Record<AIProviderId, ProviderMeta> = {
     requiresKey: false,
     placeholder: 'sk-or-v1-... (optional manual key)',
     models: [
-      'anthropic/claude-sonnet-4-6',
-      'anthropic/claude-opus-4-6',
-      'openai/gpt-5.2',
-      'google/gemini-3-flash',
-      'google/gemini-3-pro',
+      'anthropic/claude-sonnet-5.6',
+      'anthropic/claude-sonnet-4.6',
+      'anthropic/claude-opus-5.6',
+      'google/gemini-3.8-flash',
+      'google/gemini-2.5-flash',
+      'openai/gpt-5-mini',
       'deepseek/deepseek-r1',
     ],
     supportsCustomModel: true,
@@ -221,10 +222,13 @@ export function resolveModelForProvider(
     return customModel || configured || meta.models[0] || 'default';
   }
   if (provider === 'openrouter') {
-    if (!configured || configured === 'custom' || configured === '__custom__') {
-      return customModel || meta.models[0] || 'anthropic/claude-sonnet-4-6';
-    }
-    return configured;
+    const raw =
+      !configured || configured === 'custom' || configured === '__custom__'
+        ? customModel || meta.models[0] || 'anthropic/claude-sonnet-5.6'
+        : configured;
+    if (raw === 'anthropic/claude-sonnet-4-6') return 'anthropic/claude-sonnet-4.6';
+    if (raw === 'anthropic/claude-opus-4-6') return 'anthropic/claude-opus-4.6';
+    return raw;
   }
   return configured || meta.models[0] || 'default';
 }
@@ -377,6 +381,121 @@ export async function detectLocalTools(
   };
 }
 
+export interface ProviderModelOption {
+  id: string;
+  name: string;
+  contextLength?: number;
+}
+
+const MODEL_CACHE_TTL_MS = 5 * 60 * 1000;
+const providerModelsCache = new Map<
+  string,
+  { models: ProviderModelOption[]; fetchedAt: number }
+>();
+
+const NON_CHAT_MODEL_RE =
+  /embedding|embed-|whisper|tts|dall-e|moderation|transcribe|realtime|image|flux|stable-diffusion|seedance|veo|sora|imagen|audio|:batch$/i;
+
+function openRouterFamilyRank(id: string): number {
+  const l = id.toLowerCase();
+  if (l.startsWith('anthropic/')) return 0;
+  if (l.startsWith('google/')) return 1;
+  if (l.startsWith('openai/')) return 2;
+  if (l.startsWith('deepseek/')) return 3;
+  if (l.startsWith('x-ai/')) return 4;
+  if (l.startsWith('meta-llama/')) return 5;
+  if (l.startsWith('qwen/')) return 6;
+  if (l.startsWith('mistralai/')) return 7;
+  return 8;
+}
+
+export async function fetchProviderModels(
+  settings: AIProviderSettings,
+  provider: AIProviderId = settings.activeProvider,
+  options?: { forceRefresh?: boolean }
+): Promise<ProviderModelOption[]> {
+  if (
+    provider !== 'openrouter' &&
+    provider !== 'anthropic' &&
+    provider !== 'gemini' &&
+    provider !== 'openai' &&
+    provider !== 'openai-compat'
+  ) {
+    return [];
+  }
+
+  const baseUrl = provider === 'openai-compat' ? (settings.customBaseUrl || '').trim() : '';
+  const cacheKey = `${provider}::${baseUrl}`;
+  const cached = providerModelsCache.get(cacheKey);
+  if (!options?.forceRefresh && cached && Date.now() - cached.fetchedAt < MODEL_CACHE_TTL_MS) {
+    return cached.models;
+  }
+
+  const rawKey = (settings.keys[provider] || '').trim();
+  const hasKeychain = Boolean(settings.keychainStatus?.[provider]);
+  const apiKey = rawKey || (isTauriRuntime() && hasKeychain ? '__keychain__' : '');
+
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    try {
+      const models = await invoke<ProviderModelOption[]>('fetch_provider_models', {
+        provider,
+        apiKey: apiKey || null,
+        baseUrl: baseUrl || null,
+      });
+      if (Array.isArray(models) && models.length > 0) {
+        providerModelsCache.set(cacheKey, { models, fetchedAt: Date.now() });
+      }
+      return Array.isArray(models) ? models : [];
+    } catch (err) {
+      if (err instanceof Error) throw err;
+      throw new Error(typeof err === 'string' && err.trim() ? err.trim() : 'Failed to load models.');
+    }
+  }
+
+  // Browser preview fallback: OpenRouter /api/v1/models is public and CORS-enabled
+  if (provider === 'openrouter') {
+    const res = await fetch('https://openrouter.ai/api/v1/models');
+    if (!res.ok) throw new Error(`OpenRouter models HTTP ${res.status}`);
+    const data = (await res.json()) as {
+      data?: Array<{
+        id?: string;
+        name?: string;
+        context_length?: number;
+        created?: number;
+        architecture?: { output_modalities?: string[] };
+      }>;
+    };
+    const rows = (data.data || [])
+      .filter((m) => {
+        if (!m.id || NON_CHAT_MODEL_RE.test(m.id)) return false;
+        const mods = m.architecture?.output_modalities;
+        if (Array.isArray(mods) && !mods.includes('text')) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const ra = openRouterFamilyRank(a.id || '');
+        const rb = openRouterFamilyRank(b.id || '');
+        if (ra !== rb) return ra - rb;
+        const ca = b.created || 0;
+        const cb = a.created || 0;
+        if (ca !== cb) return ca - cb;
+        return (a.id || '').localeCompare(b.id || '');
+      })
+      .map((m) => ({
+        id: m.id as string,
+        name: (m.name || m.id) as string,
+        contextLength: m.context_length,
+      }));
+    if (rows.length > 0) {
+      providerModelsCache.set(cacheKey, { models: rows, fetchedAt: Date.now() });
+    }
+    return rows;
+  }
+
+  return PROVIDER_CATALOG[provider].models.map((id) => ({ id, name: id }));
+}
+
 export async function connectOpenRouterOAuth(): Promise<{ provider: string; accountLabel: string }> {
   if (!isTauriRuntime()) {
     throw new Error(
@@ -384,13 +503,23 @@ export async function connectOpenRouterOAuth(): Promise<{ provider: string; acco
     );
   }
   const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<{ provider: string; accountLabel: string }>('oauth_start_openrouter');
+  try {
+    return await invoke<{ provider: string; accountLabel: string }>('oauth_start_openrouter');
+  } catch (err) {
+    if (err instanceof Error) throw err;
+    throw new Error(typeof err === 'string' && err.trim() ? err.trim() : 'OpenRouter sign-in failed.');
+  }
 }
 
 export async function disconnectOpenRouterOAuth(): Promise<void> {
   if (!isTauriRuntime()) return;
   const { invoke } = await import('@tauri-apps/api/core');
-  await invoke<void>('oauth_disconnect', { provider: 'openrouter' });
+  try {
+    await invoke<void>('oauth_disconnect', { provider: 'openrouter' });
+  } catch (err) {
+    if (err instanceof Error) throw err;
+    throw new Error(typeof err === 'string' && err.trim() ? err.trim() : 'OpenRouter disconnect failed.');
+  }
 }
 
 export async function cancelAIRequest(requestId: string): Promise<boolean> {
@@ -510,7 +639,12 @@ export async function runAICompletion(
 
   if (isTauriRuntime()) {
     const { invoke } = await import('@tauri-apps/api/core');
-    return invoke<AiCompleteResult>('ai_complete', { req: payload });
+    try {
+      return await invoke<AiCompleteResult>('ai_complete', { req: payload });
+    } catch (err) {
+      if (err instanceof Error) throw err;
+      throw new Error(typeof err === 'string' && err.trim() ? err.trim() : 'AI request failed.');
+    }
   }
 
   if (meta.kind === 'cli' || meta.kind === 'local-server') {
@@ -754,6 +888,9 @@ export async function runAICompletionStream(
       onDelta?.(res.text, res.text);
     }
     return res;
+  } catch (err) {
+    if (err instanceof Error) throw err;
+    throw new Error(typeof err === 'string' && err.trim() ? err.trim() : 'AI request failed.');
   } finally {
     unlisten();
     signal?.removeEventListener('abort', handleAbort);

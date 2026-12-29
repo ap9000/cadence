@@ -184,7 +184,7 @@ export function Sidebar({
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOrder, setSortOrder] = useState<SortOrder>('recent');
-  const [viewsOpen, setViewsOpen] = useState(true);
+  const [viewsOpen, setViewsOpen] = useState(false);
   const [tagsOpen, setTagsOpen] = useState(false);
 
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});

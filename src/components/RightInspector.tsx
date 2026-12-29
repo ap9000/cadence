@@ -1688,7 +1688,7 @@ export function RightInspector({
                 <div className="av-assets-block">
                   <div className="panel-label-row">
                     <span className="craft-sub-label">
-                      Shot &amp; Asset Checklist ({checkedAssetSet.size}/{avBundle.assets.length})
+                      Shot Checklist ({checkedAssetSet.size}/{avBundle.assets.length})
                     </span>
                     {avBundle.assets.length > 0 && (
                       <div className="av-asset-copy-btns">

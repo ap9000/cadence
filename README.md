@@ -1,4 +1,4 @@
-# Cadence — Local-First Writing & Script Studio (v2.0.0)
+# Cadence — Local-First Writing & Script Studio (v2.0.1)
 
 A calm, distraction-free desktop studio for prose, screenplays, and spoken AV scripts—inspired by **iA Writer** and plain-text screenwriting tools (**Highland / Fountain**), built with **Tauri 2 + React 19 + TypeScript + CodeMirror 6 + Rust**.
 

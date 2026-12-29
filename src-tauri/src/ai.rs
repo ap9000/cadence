@@ -442,7 +442,7 @@ pub async fn ai_complete_stream(
             ) {
                 Ok(api_key) => {
                     let model = if req.model.trim().is_empty() {
-                        "anthropic/claude-sonnet-4".to_string()
+                        "anthropic/claude-sonnet-4.6".to_string()
                     } else {
                         req.model.clone()
                     };
@@ -454,7 +454,7 @@ pub async fn ai_complete_stream(
                         max_tokens,
                         true,
                         true,
-                        true,
+                        false,
                     );
                     stream_openai_like(
                         &app,
@@ -885,7 +885,7 @@ async fn call_openrouter(
     max_tokens: u32,
 ) -> Result<AiResponse, String> {
     let model = if req.model.trim().is_empty() {
-        "anthropic/claude-sonnet-4".to_string()
+        "anthropic/claude-sonnet-4.6".to_string()
     } else {
         req.model.clone()
     };
@@ -898,7 +898,7 @@ async fn call_openrouter(
         max_tokens,
         false,
         false,
-        true,
+        false,
     );
 
     let resp = client
@@ -932,7 +932,24 @@ async fn call_openrouter(
     let text = strip_think_blocks(raw_text);
 
     if text.is_empty() {
-        return Err("OpenRouter returned an empty response.".into());
+        let has_reasoning = val["choices"][0]["message"]["reasoning"]
+            .as_str()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+            || val["choices"][0]["message"]["reasoning_content"]
+                .as_str()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+        if has_reasoning {
+            return Err(format!(
+                "OpenRouter model '{}' used all {} output tokens on reasoning before replying. Try a non-reasoning model or retry.",
+                model, max_tokens
+            ));
+        }
+        return Err(format!(
+            "OpenRouter ({}) returned an empty response.",
+            model
+        ));
     }
 
     Ok(AiResponse {
@@ -2096,6 +2113,335 @@ async fn call_gemini_cli(
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderModelInfo {
+    pub id: String,
+    pub name: String,
+    pub context_length: Option<u64>,
+}
+
+fn is_non_chat_model_id(id: &str) -> bool {
+    let l = id.to_lowercase();
+    l.contains("embedding")
+        || l.contains("embed-")
+        || l.contains("whisper")
+        || l.contains("tts")
+        || l.contains("dall-e")
+        || l.contains("moderation")
+        || l.contains("transcribe")
+        || l.contains("realtime")
+        || l.contains("image")
+        || l.contains("flux")
+        || l.contains("stable-diffusion")
+        || l.contains("seedance")
+        || l.contains("veo")
+        || l.contains("sora")
+        || l.contains("imagen")
+        || l.contains("audio")
+        || l.ends_with(":batch")
+}
+
+fn openrouter_family_rank(id: &str) -> u8 {
+    let l = id.to_lowercase();
+    if l.starts_with("anthropic/") {
+        0
+    } else if l.starts_with("google/") {
+        1
+    } else if l.starts_with("openai/") {
+        2
+    } else if l.starts_with("deepseek/") {
+        3
+    } else if l.starts_with("x-ai/") {
+        4
+    } else if l.starts_with("meta-llama/") {
+        5
+    } else if l.starts_with("qwen/") {
+        6
+    } else if l.starts_with("mistralai/") {
+        7
+    } else {
+        8
+    }
+}
+
+fn parse_openrouter_models(val: &Value) -> Vec<ProviderModelInfo> {
+    let Some(arr) = val["data"].as_array() else {
+        return Vec::new();
+    };
+    let mut rows: Vec<(u8, i64, ProviderModelInfo)> = Vec::new();
+    for item in arr {
+        let Some(id) = item["id"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if is_non_chat_model_id(id) {
+            continue;
+        }
+        // Skip explicitly non-text output models (image/audio generators)
+        if let Some(out_mods) = item["architecture"]["output_modalities"].as_array() {
+            let has_text = out_mods.iter().any(|m| m.as_str() == Some("text"));
+            if !has_text {
+                continue;
+            }
+        }
+        let name = item["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id)
+            .to_string();
+        let context_length = item["context_length"]
+            .as_u64()
+            .or_else(|| item["top_provider"]["context_length"].as_u64());
+        let created = item["created"].as_i64().unwrap_or(0);
+        rows.push((
+            openrouter_family_rank(id),
+            created,
+            ProviderModelInfo {
+                id: id.to_string(),
+                name,
+                context_length,
+            },
+        ));
+    }
+    // Featured families first, newest created first within each family
+    rows.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.id.cmp(&b.2.id))
+    });
+    rows.into_iter().map(|(_, _, info)| info).collect()
+}
+
+fn resolve_openai_compat_models_url(base_url: Option<&str>) -> Result<String, String> {
+    let chat = resolve_openai_compat_chat_url(base_url)?;
+    if let Some(prefix) = chat.strip_suffix("/chat/completions") {
+        Ok(format!("{}/models", prefix))
+    } else {
+        Ok(format!("{}/models", chat.trim_end_matches('/')))
+    }
+}
+
+#[tauri::command]
+pub async fn fetch_provider_models(
+    provider: String,
+    api_key: Option<String>,
+    base_url: Option<String>,
+) -> Result<Vec<ProviderModelInfo>, String> {
+    let client = Client::builder()
+        .timeout(Duration::from_secs(12))
+        .build()
+        .unwrap_or_else(|_| Client::new());
+    let explicit_key = api_key.as_deref().unwrap_or("");
+
+    match provider.trim() {
+        "openrouter" => {
+            let mut req_builder = client
+                .get("https://openrouter.ai/api/v1/models")
+                .header("HTTP-Referer", "https://cadence.studio")
+                .header("X-Title", "Cadence Studio");
+            if let Ok(Some(key)) = resolve_api_key("openrouter", explicit_key) {
+                req_builder = req_builder.bearer_auth(key);
+            }
+            let resp = req_builder
+                .send()
+                .await
+                .map_err(|e| format!("Failed to fetch OpenRouter models: {}", e))?;
+            let status = resp.status();
+            let raw = resp
+                .text()
+                .await
+                .map_err(|e| format!("Failed to read OpenRouter models: {}", e))?;
+            let val = parse_json_or_http_error("OpenRouter", status, &raw)?;
+            if !status.is_success() {
+                let msg = val["error"]["message"]
+                    .as_str()
+                    .unwrap_or("Unable to load OpenRouter models.");
+                return Err(format!("OpenRouter error ({}): {}", status, msg));
+            }
+            Ok(parse_openrouter_models(&val))
+        }
+        "anthropic" => {
+            let key = require_api_key(
+                "anthropic",
+                explicit_key,
+                "Add an Anthropic API key to load live Claude models.",
+            )?;
+            let resp = client
+                .get("https://api.anthropic.com/v1/models?limit=100")
+                .header("x-api-key", key)
+                .header("anthropic-version", "2023-06-01")
+                .send()
+                .await
+                .map_err(|e| format!("Failed to fetch Anthropic models: {}", e))?;
+            let status = resp.status();
+            let raw = resp
+                .text()
+                .await
+                .map_err(|e| format!("Failed to read Anthropic models: {}", e))?;
+            let val = parse_json_or_http_error("Anthropic", status, &raw)?;
+            if !status.is_success() {
+                let msg = val["error"]["message"]
+                    .as_str()
+                    .unwrap_or("Unable to load Anthropic models.");
+                return Err(format!("Anthropic error ({}): {}", status, msg));
+            }
+            let mut models = Vec::new();
+            if let Some(arr) = val["data"].as_array() {
+                for item in arr {
+                    if let Some(id) = item["id"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        let name = item["display_name"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(id)
+                            .to_string();
+                        models.push(ProviderModelInfo {
+                            id: id.to_string(),
+                            name,
+                            context_length: None,
+                        });
+                    }
+                }
+            }
+            Ok(models)
+        }
+        "gemini" => {
+            let key = require_api_key(
+                "gemini",
+                explicit_key,
+                "Add a Gemini API key to load live Gemini models.",
+            )?;
+            let resp = client
+                .get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100")
+                .header("x-goog-api-key", key)
+                .send()
+                .await
+                .map_err(|e| format!("Failed to fetch Gemini models: {}", e))?;
+            let status = resp.status();
+            let raw = resp
+                .text()
+                .await
+                .map_err(|e| format!("Failed to read Gemini models: {}", e))?;
+            let val = parse_json_or_http_error("Gemini", status, &raw)?;
+            if !status.is_success() {
+                let msg = val["error"]["message"]
+                    .as_str()
+                    .unwrap_or("Unable to load Gemini models.");
+                return Err(format!("Gemini error ({}): {}", status, msg));
+            }
+            let mut models = Vec::new();
+            if let Some(arr) = val["models"].as_array() {
+                for item in arr {
+                    let supports_gen = item["supportedGenerationMethods"]
+                        .as_array()
+                        .map(|m| m.iter().any(|v| v.as_str() == Some("generateContent")))
+                        .unwrap_or(false);
+                    if !supports_gen {
+                        continue;
+                    }
+                    let Some(raw_name) = item["name"].as_str() else {
+                        continue;
+                    };
+                    let id = raw_name.strip_prefix("models/").unwrap_or(raw_name).trim();
+                    if !id.to_lowercase().starts_with("gemini") || is_non_chat_model_id(id) {
+                        continue;
+                    }
+                    let name = item["displayName"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(id)
+                        .to_string();
+                    let context_length = item["inputTokenLimit"].as_u64();
+                    models.push(ProviderModelInfo {
+                        id: id.to_string(),
+                        name,
+                        context_length,
+                    });
+                }
+            }
+            models.sort_by(|a, b| b.id.cmp(&a.id));
+            Ok(models)
+        }
+        "openai" | "openai-compat" => {
+            let is_compat = provider.trim() == "openai-compat";
+            let url = if is_compat {
+                resolve_openai_compat_models_url(base_url.as_deref())?
+            } else {
+                "https://api.openai.com/v1/models".to_string()
+            };
+            let key = if is_compat {
+                resolve_api_key("openai-compat", explicit_key).ok().flatten()
+            } else {
+                Some(require_api_key(
+                    "openai",
+                    explicit_key,
+                    "Add an OpenAI API key to load live models.",
+                )?)
+            };
+            let mut req_builder = client.get(&url);
+            if let Some(k) = key.as_deref().filter(|s| !s.trim().is_empty()) {
+                req_builder = req_builder.bearer_auth(k);
+            }
+            let resp = req_builder
+                .send()
+                .await
+                .map_err(|e| format!("Failed to fetch models: {}", e))?;
+            let status = resp.status();
+            let raw = resp
+                .text()
+                .await
+                .map_err(|e| format!("Failed to read models response: {}", e))?;
+            let val = parse_json_or_http_error(
+                if is_compat { "Custom API" } else { "OpenAI" },
+                status,
+                &raw,
+            )?;
+            if !status.is_success() {
+                let msg = val["error"]["message"]
+                    .as_str()
+                    .unwrap_or("Unable to load models.");
+                return Err(format!("Model list error ({}): {}", status, msg));
+            }
+            let mut rows: Vec<(i64, ProviderModelInfo)> = Vec::new();
+            if let Some(arr) = val["data"].as_array() {
+                for item in arr {
+                    let Some(id) = item["id"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    if is_non_chat_model_id(id) {
+                        continue;
+                    }
+                    if !is_compat {
+                        let l = id.to_lowercase();
+                        let is_chat = l.starts_with("gpt-")
+                            || l.starts_with("o1")
+                            || l.starts_with("o3")
+                            || l.starts_with("o4")
+                            || l.starts_with("chatgpt-");
+                        if !is_chat {
+                            continue;
+                        }
+                    }
+                    let created = item["created"].as_i64().unwrap_or(0);
+                    rows.push((
+                        created,
+                        ProviderModelInfo {
+                            id: id.to_string(),
+                            name: id.to_string(),
+                            context_length: item["context_length"].as_u64(),
+                        },
+                    ));
+                }
+            }
+            rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+            Ok(rows.into_iter().map(|(_, info)| info).collect())
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2131,5 +2477,29 @@ mod tests {
         out.push_str(&f.push("nk> world!"));
         out.push_str(&f.finish());
         assert_eq!(out, "Hello  world!");
+    }
+
+    #[test]
+    fn parses_and_prioritizes_openrouter_chat_models() {
+        let sample = json!({
+            "data": [
+                { "id": "openai/gpt-image-2", "name": "GPT Image", "created": 999, "architecture": { "output_modalities": ["image"] } },
+                { "id": "other/small-model", "name": "Small", "created": 500, "context_length": 32000 },
+                { "id": "google/gemini-3.8-flash", "name": "Gemini 3.8 Flash", "created": 700, "context_length": 1000000 },
+                { "id": "anthropic/claude-sonnet-4.6", "name": "Claude Sonnet 4.6", "created": 600, "context_length": 200000 },
+                { "id": "anthropic/claude-sonnet-5.6", "name": "Claude Sonnet 5.6", "created": 900, "context_length": 1000000 }
+            ]
+        });
+        let parsed = parse_openrouter_models(&sample);
+        let ids: Vec<&str> = parsed.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "anthropic/claude-sonnet-5.6",
+                "anthropic/claude-sonnet-4.6",
+                "google/gemini-3.8-flash",
+                "other/small-model",
+            ]
+        );
     }
 }

@@ -74,10 +74,10 @@
   /* Subtle AV cue tones */
   --cue-visual: #2f5c82;
   --cue-visual-bg: rgba(47, 92, 130, 0.09);
-  --cue-broll: #2d6a58;
-  --cue-broll-bg: rgba(45, 106, 88, 0.09);
-  --cue-sfx: #8a5628;
-  --cue-sfx-bg: rgba(138, 86, 40, 0.095);
+  --cue-broll: #8a5628;
+  --cue-broll-bg: rgba(138, 86, 40, 0.095);
+  --cue-sfx: #2d6a58;
+  --cue-sfx-bg: rgba(45, 106, 88, 0.09);
   --cue-gfx: #644b82;
   --cue-gfx-bg: rgba(100, 75, 130, 0.09);
   --cue-music: #83455f;
@@ -147,10 +147,10 @@
 
   --cue-visual: #25588a;
   --cue-visual-bg: rgba(37, 88, 138, 0.085);
-  --cue-broll: #246854;
-  --cue-broll-bg: rgba(36, 104, 84, 0.085);
-  --cue-sfx: #8a5422;
-  --cue-sfx-bg: rgba(138, 84, 34, 0.09);
+  --cue-broll: #8a5422;
+  --cue-broll-bg: rgba(138, 84, 34, 0.09);
+  --cue-sfx: #246854;
+  --cue-sfx-bg: rgba(36, 104, 84, 0.085);
   --cue-gfx: #604488;
   --cue-gfx-bg: rgba(96, 68, 136, 0.085);
   --cue-music: #843d5d;
@@ -218,10 +218,10 @@
 
   --cue-visual: #8cb7db;
   --cue-visual-bg: rgba(140, 183, 219, 0.13);
-  --cue-broll: #7dc0a8;
-  --cue-broll-bg: rgba(125, 192, 168, 0.13);
-  --cue-sfx: #d8a36c;
-  --cue-sfx-bg: rgba(216, 163, 108, 0.14);
+  --cue-broll: #d8a36c;
+  --cue-broll-bg: rgba(216, 163, 108, 0.14);
+  --cue-sfx: #7dc0a8;
+  --cue-sfx-bg: rgba(125, 192, 168, 0.13);
   --cue-gfx: #b69cd8;
   --cue-gfx-bg: rgba(182, 156, 216, 0.13);
   --cue-music: #d694b1;
@@ -289,10 +289,10 @@
 
   --cue-visual: #84b0d6;
   --cue-visual-bg: rgba(132, 176, 214, 0.13);
-  --cue-broll: #77b8a1;
-  --cue-broll-bg: rgba(119, 184, 161, 0.13);
-  --cue-sfx: #d19d66;
-  --cue-sfx-bg: rgba(209, 157, 102, 0.14);
+  --cue-broll: #d19d66;
+  --cue-broll-bg: rgba(209, 157, 102, 0.14);
+  --cue-sfx: #77b8a1;
+  --cue-sfx-bg: rgba(119, 184, 161, 0.13);
   --cue-gfx: #ae94d4;
   --cue-gfx-bg: rgba(174, 148, 212, 0.13);
   --cue-music: #cf8eab;
