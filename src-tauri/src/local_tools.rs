@@ -14,7 +14,7 @@ use crate::secrets;
 #[serde(rename_all = "camelCase")]
 pub struct LocalToolStatus {
     pub id: String,
-    pub kind: String, // "ai-cli" | "ai-server" | "integration-cli"
+    pub kind: String, // "ai-cli" | "ai-server" | "integration-cli" | "export-cli"
     pub label: String,
     pub installed: bool,
     pub ready: bool,
@@ -66,6 +66,7 @@ pub fn candidate_bin_dirs() -> Vec<PathBuf> {
             "/usr/local/bin",
             "/usr/local/sbin",
             "/opt/antigravity/bin",
+            "/Applications/Tailscale.app/Contents/MacOS",
             "/usr/bin",
             "/bin",
         ] {
@@ -138,7 +139,9 @@ pub fn candidate_bin_dirs() -> Vec<PathBuf> {
         }
         if let Some(pf) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
             push_dir(pf.join("GitHub CLI"));
+            push_dir(pf.join("Git\\cmd"));
             push_dir(pf.join("nodejs"));
+            push_dir(pf.join("Tailscale"));
         }
     }
 
@@ -154,7 +157,7 @@ pub fn augmented_path_env() -> String {
         .unwrap_or_else(|_| std::env::var("PATH").unwrap_or_default())
 }
 
-fn is_executable_file(path: &Path) -> bool {
+pub fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
@@ -206,9 +209,7 @@ pub async fn resolve_binary(name: &str, custom_path: Option<&str>) -> Option<Pat
     {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
         let cmd_str = format!("command -v {}", name);
-        let fut = Command::new(shell)
-            .args(["-lc", &cmd_str])
-            .output();
+        let fut = Command::new(shell).args(["-lc", &cmd_str]).output();
         if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_millis(1200), fut).await {
             if out.status.success() {
                 let resolved = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -284,10 +285,58 @@ async fn probe_ai_cli(
     }
 }
 
-async fn probe_ollama(client: &Client) -> LocalToolStatus {
+async fn probe_simple_cli(
+    id: &str,
+    bin_name: &str,
+    kind: &str,
+    label: &str,
+    ready_hint: &str,
+    missing_hint: &str,
+) -> LocalToolStatus {
+    match resolve_binary(bin_name, None).await {
+        Some(path) => {
+            let version = probe_version(&path, &["--version"]).await;
+            LocalToolStatus {
+                id: id.into(),
+                kind: kind.into(),
+                label: label.into(),
+                installed: true,
+                ready: true,
+                path: Some(path.to_string_lossy().into_owned()),
+                version,
+                account_label: None,
+                models: vec![],
+                hint: ready_hint.into(),
+            }
+        }
+        None => LocalToolStatus {
+            id: id.into(),
+            kind: kind.into(),
+            label: label.into(),
+            installed: false,
+            ready: false,
+            path: None,
+            version: None,
+            account_label: None,
+            models: vec![],
+            hint: missing_hint.into(),
+        },
+    }
+}
+
+async fn probe_ollama(client: &Client, custom_url: Option<&str>) -> LocalToolStatus {
     let binary = resolve_binary("ollama", None).await;
-    let url = "http://127.0.0.1:11434/api/tags";
-    let resp = tokio::time::timeout(Duration::from_millis(900), client.get(url).send()).await;
+    let base = custom_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("http://127.0.0.1:11434")
+        .trim_end_matches('/');
+    let display_host = base
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .to_string();
+    let url = format!("{}/api/tags", base);
+    let resp = tokio::time::timeout(Duration::from_millis(1200), client.get(&url).send()).await;
 
     if let Ok(Ok(r)) = resp {
         if r.status().is_success() {
@@ -302,9 +351,14 @@ async fn probe_ollama(client: &Client) -> LocalToolStatus {
                     .unwrap_or_default();
                 let ready = !models.is_empty();
                 let hint = if ready {
-                    format!("{} local model{} ready · 100% offline", models.len(), if models.len() == 1 { "" } else { "s" })
+                    format!(
+                        "{} local model{} ready · 100% offline",
+                        models.len(),
+                        if models.len() == 1 { "" } else { "s" }
+                    )
                 } else {
-                    "Ollama is running with no models pulled yet (run `ollama pull llama3.2`).".into()
+                    "Ollama is running with no models pulled yet (run `ollama pull llama3.2`)."
+                        .into()
                 };
                 return LocalToolStatus {
                     id: "ollama".into(),
@@ -314,7 +368,7 @@ async fn probe_ollama(client: &Client) -> LocalToolStatus {
                     ready,
                     path: binary.map(|p| p.to_string_lossy().into_owned()),
                     version: None,
-                    account_label: Some("127.0.0.1:11434".into()),
+                    account_label: Some(display_host),
                     models,
                     hint,
                 };
@@ -333,7 +387,10 @@ async fn probe_ollama(client: &Client) -> LocalToolStatus {
             version: None,
             account_label: None,
             models: vec![],
-            hint: "Installed — start the Ollama app or `ollama serve` to use local models.".into(),
+            hint: format!(
+                "Installed — start Ollama at {} to use local models.",
+                display_host
+            ),
         }
     } else {
         LocalToolStatus {
@@ -351,9 +408,22 @@ async fn probe_ollama(client: &Client) -> LocalToolStatus {
     }
 }
 
-async fn probe_lmstudio(client: &Client) -> LocalToolStatus {
-    let url = "http://127.0.0.1:1234/v1/models";
-    let resp = tokio::time::timeout(Duration::from_millis(900), client.get(url).send()).await;
+async fn probe_lmstudio(client: &Client, custom_url: Option<&str>) -> LocalToolStatus {
+    let base = custom_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("http://127.0.0.1:1234")
+        .trim_end_matches('/');
+    let display_host = base
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .to_string();
+    let url = if base.ends_with("/v1") {
+        format!("{}/models", base)
+    } else {
+        format!("{}/v1/models", base)
+    };
+    let resp = tokio::time::timeout(Duration::from_millis(1200), client.get(&url).send()).await;
 
     if let Ok(Ok(r)) = resp {
         if r.status().is_success() {
@@ -368,7 +438,11 @@ async fn probe_lmstudio(client: &Client) -> LocalToolStatus {
                     .unwrap_or_default();
                 let ready = !models.is_empty();
                 let hint = if ready {
-                    format!("{} local model{} loaded on LM Studio", models.len(), if models.len() == 1 { "" } else { "s" })
+                    format!(
+                        "{} local model{} loaded on LM Studio",
+                        models.len(),
+                        if models.len() == 1 { "" } else { "s" }
+                    )
                 } else {
                     "LM Studio server is up — load a model inside LM Studio.".into()
                 };
@@ -380,7 +454,7 @@ async fn probe_lmstudio(client: &Client) -> LocalToolStatus {
                     ready,
                     path: None,
                     version: None,
-                    account_label: Some("127.0.0.1:1234".into()),
+                    account_label: Some(display_host),
                     models,
                     hint,
                 };
@@ -398,14 +472,16 @@ async fn probe_lmstudio(client: &Client) -> LocalToolStatus {
         version: None,
         account_label: None,
         models: vec![],
-        hint: "Start LM Studio's local server on port 1234 to auto-connect.".into(),
+        hint: format!(
+            "Start LM Studio's local server at {} to auto-connect.",
+            display_host
+        ),
     }
 }
 
 pub fn parse_gh_account(output: &str) -> Option<String> {
     for line in output.lines() {
         let trimmed = line.trim();
-        // Matches: "Logged in to github.com account octocat (keyring)"
         if let Some(idx) = trimmed.find("account ") {
             let rest = &trimmed[idx + "account ".len()..];
             let handle = rest.split_whitespace().next().unwrap_or("").trim();
@@ -413,7 +489,6 @@ pub fn parse_gh_account(output: &str) -> Option<String> {
                 return Some(handle.to_string());
             }
         }
-        // Matches older gh CLI: "Logged in to github.com as octocat (...)"
         if let Some(idx) = trimmed.find(" as ") {
             let rest = &trimmed[idx + " as ".len()..];
             let handle = rest.split_whitespace().next().unwrap_or("").trim();
@@ -465,7 +540,10 @@ async fn probe_gh_cli() -> LocalToolStatus {
                 version,
                 account_label: Some(handle.clone()),
                 models: vec![],
-                hint: format!("Signed in as @{} — ready for 1-click GitHub connection.", handle),
+                hint: format!(
+                    "Signed in as @{} — ready for 1-click GitHub connection.",
+                    handle
+                ),
             };
         }
     }
@@ -485,13 +563,16 @@ async fn probe_gh_cli() -> LocalToolStatus {
 }
 
 #[tauri::command]
-pub async fn detect_local_tools() -> Result<LocalToolsReport, String> {
+pub async fn detect_local_tools(
+    ollama_url: Option<String>,
+    lmstudio_url: Option<String>,
+) -> Result<LocalToolsReport, String> {
     let client = Client::builder()
-        .timeout(Duration::from_millis(1200))
+        .timeout(Duration::from_millis(1500))
         .build()
         .unwrap_or_else(|_| Client::new());
 
-    let (agy, claude, codex, gemini, ollama, lmstudio, gh) = tokio::join!(
+    let (agy, claude, codex, gemini, ollama, lmstudio, gh, pandoc, typst, git) = tokio::join!(
         probe_ai_cli(
             "agy-cli",
             "agy",
@@ -514,7 +595,7 @@ pub async fn detect_local_tools() -> Result<LocalToolsReport, String> {
             "Codex CLI",
             "Reuses your local codex login in read-only exec mode — no API key needed.",
             "Install OpenAI Codex CLI (codex) and sign in once to use it automatically.",
-            vec!["default".into(), "gpt-5".into(), "o3".into()],
+            vec!["default".into(), "gpt-5".into(), "o4-mini".into(), "o3".into()],
         ),
         probe_ai_cli(
             "gemini-cli",
@@ -524,25 +605,55 @@ pub async fn detect_local_tools() -> Result<LocalToolsReport, String> {
             "Install Gemini CLI (gemini) and sign in once to use it automatically.",
             vec!["default".into(), "gemini-2.5-pro".into(), "gemini-2.5-flash".into()],
         ),
-        probe_ollama(&client),
-        probe_lmstudio(&client),
+        probe_ollama(&client, ollama_url.as_deref()),
+        probe_lmstudio(&client, lmstudio_url.as_deref()),
         probe_gh_cli(),
+        probe_simple_cli(
+            "pandoc",
+            "pandoc",
+            "export-cli",
+            "Pandoc",
+            "Available for enhanced PDF and document conversion exports.",
+            "Optional: install Pandoc (`brew install pandoc`) for academic/LaTeX exports.",
+        ),
+        probe_simple_cli(
+            "typst",
+            "typst",
+            "export-cli",
+            "Typst",
+            "Available for native publication-grade PDF typesetting.",
+            "Optional: install Typst (`brew install typst`) for native headless PDF exports.",
+        ),
+        probe_simple_cli(
+            "git",
+            "git",
+            "integration-cli",
+            "Git",
+            "Available for local workspace Git status, commits, and file history.",
+            "Install Git to enable native repository status and commit history inside Cadence.",
+        ),
     );
 
     let openrouter_connected = secrets::load_secret(OPENROUTER_API_KEY_KEY)
         .ok()
         .flatten()
         .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || secrets::load_ai_api_key("openrouter")
+            .ok()
+            .flatten()
+            .is_some();
 
     let openrouter_label = if openrouter_connected {
-        Some("Connected via OAuth".into())
+        Some("Connected via Keychain".into())
     } else {
         None
     };
 
     Ok(LocalToolsReport {
-        tools: vec![agy, claude, codex, gemini, ollama, lmstudio, gh],
+        tools: vec![
+            agy, claude, codex, gemini, ollama, lmstudio, gh, pandoc, typst, git,
+        ],
         openrouter_connected,
         openrouter_label,
         scanned_at: Utc::now().to_rfc3339(),
@@ -555,10 +666,12 @@ mod tests {
 
     #[test]
     fn parses_modern_and_legacy_gh_status() {
-        let modern = "github.com\n  ✓ Logged in to github.com account ap9000 (keyring)\n  - Active account: true";
+        let modern =
+            "github.com\n  ✓ Logged in to github.com account ap9000 (keyring)\n  - Active account: true";
         assert_eq!(parse_gh_account(modern).as_deref(), Some("ap9000"));
 
-        let legacy = "github.com\n  ✓ Logged in to github.com as octocat (/Users/me/.config/gh/hosts.yml)";
+        let legacy =
+            "github.com\n  ✓ Logged in to github.com as octocat (/Users/me/.config/gh/hosts.yml)";
         assert_eq!(parse_gh_account(legacy).as_deref(), Some("octocat"));
     }
 }

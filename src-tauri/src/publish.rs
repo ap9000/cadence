@@ -8,15 +8,23 @@ use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Sha256;
+use std::time::Duration;
 
 use crate::oauth;
 use crate::secrets;
 
 type HmacSha256 = Hmac<Sha256>;
 
-const USER_AGENT: &str = "Cadence-Writer/0.1";
+const USER_AGENT: &str = "Cadence-Writer/1.5";
 const GHOST_KEY_SECRET: &str = "secret:ghost:admin_key";
 const WORDPRESS_PASSWORD_SECRET: &str = "secret:wordpress:app_password";
+
+fn http_client() -> Client {
+    Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| Client::new())
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -46,9 +54,7 @@ fn decode_hex(hex: &str) -> Result<Vec<u8>, String> {
 
 fn sign_ghost_jwt(admin_api_key: &str) -> Result<String, String> {
     let Some((id, hex_secret)) = admin_api_key.trim().split_once(':') else {
-        return Err(
-            "Invalid Ghost Admin API Key format. Expected '{id}:{hex_secret}'.".into(),
-        );
+        return Err("Invalid Ghost Admin API Key format. Expected '{id}:{hex_secret}'.".into());
     };
     if id.trim().is_empty() {
         return Err("Ghost Admin API Key ID must not be empty.".into());
@@ -127,7 +133,7 @@ pub(crate) fn build_multipart_related(
     body
 }
 
-/// Finds an existing Google Drive folder by name or creates it if absent.
+/// Finds an existing top-level Google Drive folder by name (`'root' in parents`) or creates it if absent.
 /// Automatically refreshes the Google OAuth access token once on HTTP 401.
 pub(crate) async fn find_or_create_drive_folder(
     client: &Client,
@@ -141,7 +147,7 @@ pub(crate) async fn find_or_create_drive_folder(
 
     let escaped_name = clean_name.replace('\\', "\\\\").replace('\'', "\\'");
     let query = format!(
-        "name='{}' and mimeType='application/vnd.google-apps.folder' and trashed=false",
+        "name='{}' and mimeType='application/vnd.google-apps.folder' and 'root' in parents and trashed=false",
         escaped_name
     );
     let search_url = format!(
@@ -190,10 +196,10 @@ pub(crate) async fn find_or_create_drive_folder(
         }
     }
 
-    // Create the folder if it does not exist yet
     let create_body = json!({
         "name": clean_name,
         "mimeType": "application/vnd.google-apps.folder",
+        "parents": ["root"],
     });
 
     let mut create_resp = client
@@ -280,62 +286,18 @@ pub async fn publish_to_ghost(
         .map(|t| json!({ "name": t }))
         .collect();
 
-    let client = Client::new();
+    let client = http_client();
     let clean_existing_id = existing_id
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let resp = if let Some(ref post_id) = clean_existing_id {
-        // Ghost Admin API requires current `updated_at` to prevent conflicting overwrites
-        let fetch_url = format!("{}/ghost/api/admin/posts/{}/", base_url, post_id);
-        let get_resp = client
-            .get(&fetch_url)
-            .header("authorization", &auth_header)
-            .header("user-agent", USER_AGENT)
-            .send()
-            .await
-            .map_err(|e| format!("Failed to fetch existing Ghost post: {}", e))?;
-
-        let get_status = get_resp.status();
-        let get_val: Value = get_resp
-            .json()
-            .await
-            .map_err(|e| format!("Failed to parse existing Ghost post response: {}", e))?;
-
-        if !get_status.is_success() {
-            let msg = get_val["errors"][0]["message"]
-                .as_str()
-                .unwrap_or("Could not load existing Ghost post");
-            return Err(format!("Ghost lookup error ({}): {}", get_status, msg));
-        }
-
-        let updated_at = get_val["posts"][0]["updated_at"]
-            .as_str()
-            .ok_or_else(|| "Existing Ghost post is missing updated_at timestamp.".to_string())?;
-
-        let put_url = format!(
-            "{}/ghost/api/admin/posts/{}/?source=html",
-            base_url, post_id
-        );
-        let payload = json!({
-            "posts": [{
-                "title": title,
-                "html": html,
-                "status": ghost_status,
-                "tags": tag_objects,
-                "updated_at": updated_at,
-            }]
-        });
-
-        client
-            .put(&put_url)
-            .header("authorization", &auth_header)
-            .header("user-agent", USER_AGENT)
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| format!("Ghost update network error: {}", e))?
-    } else {
+    let create_new_post = |client: &Client,
+                           base_url: &str,
+                           auth_header: &str,
+                           title: &str,
+                           html: &str,
+                           ghost_status: &str,
+                           tag_objects: &[Value]| {
         let post_url = format!("{}/ghost/api/admin/posts/?source=html", base_url);
         let payload = json!({
             "posts": [{
@@ -345,15 +307,109 @@ pub async fn publish_to_ghost(
                 "tags": tag_objects,
             }]
         });
-
         client
-            .post(&post_url)
-            .header("authorization", &auth_header)
+            .post(post_url)
+            .header("authorization", auth_header)
+            .header("Accept-Version", "v5.0")
             .header("user-agent", USER_AGENT)
             .json(&payload)
             .send()
+    };
+
+    let resp = if let Some(ref post_id) = clean_existing_id {
+        let fetch_url = format!("{}/ghost/api/admin/posts/{}/", base_url, post_id);
+        let get_resp = client
+            .get(&fetch_url)
+            .header("authorization", &auth_header)
+            .header("Accept-Version", "v5.0")
+            .header("user-agent", USER_AGENT)
+            .send()
             .await
-            .map_err(|e| format!("Ghost publish network error: {}", e))?
+            .map_err(|e| format!("Failed to fetch existing Ghost post: {}", e))?;
+
+        let get_status = get_resp.status();
+        if get_status == StatusCode::NOT_FOUND {
+            // Remote post was deleted in Ghost; fall back cleanly to creating a new post
+            create_new_post(
+                &client,
+                &base_url,
+                &auth_header,
+                &title,
+                &html,
+                ghost_status,
+                &tag_objects,
+            )
+            .await
+            .map_err(|e| format!("Ghost publish fallback network error: {}", e))?
+        } else {
+            let get_val: Value = get_resp
+                .json()
+                .await
+                .map_err(|e| format!("Failed to parse existing Ghost post response: {}", e))?;
+
+            if !get_status.is_success() {
+                let msg = get_val["errors"][0]["message"]
+                    .as_str()
+                    .unwrap_or("Could not load existing Ghost post");
+                return Err(format!("Ghost lookup error ({}): {}", get_status, msg));
+            }
+
+            let updated_at = get_val["posts"][0]["updated_at"]
+                .as_str()
+                .ok_or_else(|| "Existing Ghost post is missing updated_at timestamp.".to_string())?;
+
+            let put_url = format!(
+                "{}/ghost/api/admin/posts/{}/?source=html",
+                base_url, post_id
+            );
+            let payload = json!({
+                "posts": [{
+                    "title": title,
+                    "html": html,
+                    "status": ghost_status,
+                    "tags": tag_objects,
+                    "updated_at": updated_at,
+                }]
+            });
+
+            let put_resp = client
+                .put(&put_url)
+                .header("authorization", &auth_header)
+                .header("Accept-Version", "v5.0")
+                .header("user-agent", USER_AGENT)
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| format!("Ghost update network error: {}", e))?;
+
+            if put_resp.status() == StatusCode::NOT_FOUND {
+                create_new_post(
+                    &client,
+                    &base_url,
+                    &auth_header,
+                    &title,
+                    &html,
+                    ghost_status,
+                    &tag_objects,
+                )
+                .await
+                .map_err(|e| format!("Ghost publish fallback network error: {}", e))?
+            } else {
+                put_resp
+            }
+        }
+    } else {
+        create_new_post(
+            &client,
+            &base_url,
+            &auth_header,
+            &title,
+            &html,
+            ghost_status,
+            &tag_objects,
+        )
+        .await
+        .map_err(|e| format!("Ghost publish network error: {}", e))?
     };
 
     let resp_status = resp.status();
@@ -398,6 +454,15 @@ pub async fn publish_to_ghost(
     })
 }
 
+fn parse_pr_number(existing_id: Option<&str>) -> Option<u64> {
+    let raw = existing_id?.trim();
+    if let Some(rest) = raw.strip_prefix("pr-") {
+        rest.parse::<u64>().ok()
+    } else {
+        raw.parse::<u64>().ok()
+    }
+}
+
 #[tauri::command]
 pub async fn publish_to_github(
     repo: String,
@@ -407,6 +472,7 @@ pub async fn publish_to_github(
     commit_message: String,
     open_pr: bool,
     token_override: Option<String>,
+    existing_id: Option<String>,
 ) -> Result<PublishResult, String> {
     let full_repo = normalize_github_repo(&repo)?;
     let base_branch = if branch.trim().is_empty() {
@@ -435,74 +501,111 @@ pub async fn publish_to_github(
             })?,
     };
 
-    let client = Client::new();
+    let client = http_client();
+
+    // If updating via PR and an open PR already exists for `existing_id`, reuse its branch & PR!
+    let mut reused_pr: Option<(u64, String, String)> = None; // (pr_number, pr_html_url, head_branch)
+    if open_pr {
+        if let Some(pr_num) = parse_pr_number(existing_id.as_deref()) {
+            let pr_check_url = format!("https://api.github.com/repos/{}/pulls/{}", full_repo, pr_num);
+            if let Ok(pr_resp) = client
+                .get(&pr_check_url)
+                .bearer_auth(&token)
+                .header("user-agent", USER_AGENT)
+                .header("accept", "application/vnd.github+json")
+                .header("x-github-api-version", "2022-11-28")
+                .send()
+                .await
+            {
+                if pr_resp.status().is_success() {
+                    if let Ok(pr_val) = pr_resp.json::<Value>().await {
+                        if pr_val["state"].as_str() == Some("open") {
+                            if let (Some(head_ref), Some(html_url)) = (
+                                pr_val["head"]["ref"].as_str(),
+                                pr_val["html_url"].as_str(),
+                            ) {
+                                reused_pr = Some((
+                                    pr_num,
+                                    html_url.to_string(),
+                                    head_ref.to_string(),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let target_branch = if open_pr {
-        // Resolve base branch HEAD SHA and create a fresh `cadence/<timestamp>` branch
-        let ref_url = format!(
-            "https://api.github.com/repos/{}/git/ref/heads/{}",
-            full_repo,
-            urlencoding::encode(&base_branch)
-        );
-        let ref_resp = client
-            .get(&ref_url)
-            .bearer_auth(&token)
-            .header("user-agent", USER_AGENT)
-            .header("accept", "application/vnd.github+json")
-            .header("x-github-api-version", "2022-11-28")
-            .send()
-            .await
-            .map_err(|e| format!("GitHub branch lookup network error: {}", e))?;
+        if let Some((_, _, ref existing_head)) = reused_pr {
+            existing_head.clone()
+        } else {
+            let ref_url = format!(
+                "https://api.github.com/repos/{}/git/ref/heads/{}",
+                full_repo,
+                urlencoding::encode(&base_branch)
+            );
+            let ref_resp = client
+                .get(&ref_url)
+                .bearer_auth(&token)
+                .header("user-agent", USER_AGENT)
+                .header("accept", "application/vnd.github+json")
+                .header("x-github-api-version", "2022-11-28")
+                .send()
+                .await
+                .map_err(|e| format!("GitHub branch lookup network error: {}", e))?;
 
-        let ref_status = ref_resp.status();
-        let ref_val: Value = ref_resp
-            .json()
-            .await
-            .map_err(|e| format!("Failed to parse GitHub ref response: {}", e))?;
+            let ref_status = ref_resp.status();
+            let ref_val: Value = ref_resp
+                .json()
+                .await
+                .map_err(|e| format!("Failed to parse GitHub ref response: {}", e))?;
 
-        if !ref_status.is_success() {
-            let msg = ref_val["message"]
+            if !ref_status.is_success() {
+                let msg = ref_val["message"]
+                    .as_str()
+                    .unwrap_or("Failed to resolve base branch");
+                return Err(format!(
+                    "GitHub branch '{}' lookup failed ({}): {}",
+                    base_branch, ref_status, msg
+                ));
+            }
+
+            let base_sha = ref_val["object"]["sha"]
                 .as_str()
-                .unwrap_or("Failed to resolve base branch");
-            return Err(format!(
-                "GitHub branch '{}' lookup failed ({}): {}",
-                base_branch, ref_status, msg
-            ));
+                .ok_or_else(|| "GitHub base branch ref missing commit SHA.".to_string())?;
+
+            let pr_branch = format!("cadence/{}", Utc::now().timestamp());
+            let create_ref_url = format!("https://api.github.com/repos/{}/git/refs", full_repo);
+            let create_ref_resp = client
+                .post(&create_ref_url)
+                .bearer_auth(&token)
+                .header("user-agent", USER_AGENT)
+                .header("accept", "application/vnd.github+json")
+                .header("x-github-api-version", "2022-11-28")
+                .json(&json!({
+                    "ref": format!("refs/heads/{}", pr_branch),
+                    "sha": base_sha,
+                }))
+                .send()
+                .await
+                .map_err(|e| format!("GitHub branch creation network error: {}", e))?;
+
+            let create_ref_status = create_ref_resp.status();
+            if !create_ref_status.is_success() {
+                let err_val: Value = create_ref_resp.json().await.unwrap_or(Value::Null);
+                let msg = err_val["message"]
+                    .as_str()
+                    .unwrap_or("Failed to create PR branch");
+                return Err(format!(
+                    "GitHub branch creation failed ({}): {}",
+                    create_ref_status, msg
+                ));
+            }
+
+            pr_branch
         }
-
-        let base_sha = ref_val["object"]["sha"]
-            .as_str()
-            .ok_or_else(|| "GitHub base branch ref missing commit SHA.".to_string())?;
-
-        let pr_branch = format!("cadence/{}", Utc::now().timestamp());
-        let create_ref_url = format!("https://api.github.com/repos/{}/git/refs", full_repo);
-        let create_ref_resp = client
-            .post(&create_ref_url)
-            .bearer_auth(&token)
-            .header("user-agent", USER_AGENT)
-            .header("accept", "application/vnd.github+json")
-            .header("x-github-api-version", "2022-11-28")
-            .json(&json!({
-                "ref": format!("refs/heads/{}", pr_branch),
-                "sha": base_sha,
-            }))
-            .send()
-            .await
-            .map_err(|e| format!("GitHub branch creation network error: {}", e))?;
-
-        let create_ref_status = create_ref_resp.status();
-        if !create_ref_status.is_success() {
-            let err_val: Value = create_ref_resp.json().await.unwrap_or(Value::Null);
-            let msg = err_val["message"]
-                .as_str()
-                .unwrap_or("Failed to create PR branch");
-            return Err(format!(
-                "GitHub branch creation failed ({}): {}",
-                create_ref_status, msg
-            ));
-        }
-
-        pr_branch
     } else {
         base_branch.clone()
     };
@@ -588,6 +691,15 @@ pub async fn publish_to_github(
         });
 
     if open_pr {
+        if let Some((pr_num, pr_html_url, _)) = reused_pr {
+            return Ok(PublishResult {
+                provider: "github".into(),
+                remote_id: format!("pr-{}", pr_num),
+                remote_url: pr_html_url,
+                status: "draft".into(),
+            });
+        }
+
         let pr_url = format!("https://api.github.com/repos/{}/pulls", full_repo);
         let pr_resp = client
             .post(&pr_url)
@@ -656,7 +768,7 @@ pub async fn publish_to_google_docs(
         title.trim().to_string()
     };
 
-    let client = Client::new();
+    let client = http_client();
     let mut access_token = oauth::get_google_access_token().await?;
 
     let clean_existing = existing_file_id
@@ -756,6 +868,77 @@ pub async fn publish_to_google_docs(
     })
 }
 
+/// Resolves tag names into WordPress numeric tag IDs, creating missing tags when permitted.
+async fn resolve_wordpress_tag_ids(
+    client: &Client,
+    base_url: &str,
+    username: &str,
+    password: &str,
+    tags: &[String],
+) -> Vec<i64> {
+    let mut ids = Vec::new();
+    for raw_tag in tags {
+        let tag_name = raw_tag.trim();
+        if tag_name.is_empty() {
+            continue;
+        }
+        let search_url = format!(
+            "{}/wp-json/wp/v2/tags?search={}&per_page=20",
+            base_url,
+            urlencoding::encode(tag_name)
+        );
+        let mut found_id: Option<i64> = None;
+        if let Ok(resp) = client
+            .get(&search_url)
+            .basic_auth(username, Some(password))
+            .header("user-agent", USER_AGENT)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(Value::Array(items)) = resp.json::<Value>().await {
+                    for item in items {
+                        if item["name"]
+                            .as_str()
+                            .map(|n| n.eq_ignore_ascii_case(tag_name))
+                            .unwrap_or(false)
+                        {
+                            found_id = item["id"].as_i64();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(id) = found_id {
+            ids.push(id);
+            continue;
+        }
+
+        // Create tag if not found
+        let create_url = format!("{}/wp-json/wp/v2/tags", base_url);
+        if let Ok(resp) = client
+            .post(&create_url)
+            .basic_auth(username, Some(password))
+            .header("user-agent", USER_AGENT)
+            .json(&json!({ "name": tag_name }))
+            .send()
+            .await
+        {
+            if let Ok(val) = resp.json::<Value>().await {
+                if let Some(id) = val["id"]
+                    .as_i64()
+                    .or_else(|| val["data"]["term_id"].as_i64())
+                {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    ids
+}
+
 #[tauri::command]
 pub async fn publish_to_wordpress(
     site_url: String,
@@ -765,6 +948,7 @@ pub async fn publish_to_wordpress(
     html: String,
     status: String,
     existing_id: Option<String>,
+    tags: Option<Vec<String>>,
 ) -> Result<PublishResult, String> {
     let base_url = site_url.trim().trim_end_matches('/').to_string();
     let clean_user = username.trim().to_string();
@@ -798,16 +982,34 @@ pub async fn publish_to_wordpress(
         None => format!("{}/wp-json/wp/v2/posts", base_url),
     };
 
-    let client = Client::new();
+    let client = http_client();
+    let mut payload = json!({
+        "title": title,
+        "content": html,
+        "status": wp_status,
+    });
+
+    if let Some(ref tag_list) = tags {
+        if !tag_list.is_empty() {
+            let tag_ids = resolve_wordpress_tag_ids(
+                &client,
+                &base_url,
+                &clean_user,
+                password.trim(),
+                tag_list,
+            )
+            .await;
+            if !tag_ids.is_empty() {
+                payload["tags"] = json!(tag_ids);
+            }
+        }
+    }
+
     let resp = client
         .post(&endpoint)
         .basic_auth(&clean_user, Some(password.trim()))
         .header("user-agent", USER_AGENT)
-        .json(&json!({
-            "title": title,
-            "content": html,
-            "status": wp_status,
-        }))
+        .json(&payload)
         .send()
         .await
         .map_err(|e| format!("WordPress publish network error: {}", e))?;

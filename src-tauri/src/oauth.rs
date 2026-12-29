@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri_plugin_opener::OpenerExt;
 
@@ -23,7 +24,20 @@ pub const OPENROUTER_API_KEY_KEY: &str = "oauth:openrouter:api_key";
 
 const GOOGLE_SCOPES: &str =
     "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email";
-const USER_AGENT: &str = "Cadence-Writer/0.1";
+const USER_AGENT: &str = "Cadence-Writer/1.5";
+
+static GITHUB_DEVICE_INTERVALS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+
+fn device_intervals() -> &'static Mutex<HashMap<String, u64>> {
+    GITHUB_DEVICE_INTERVALS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn http_client() -> Client {
+    Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| Client::new())
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -66,12 +80,12 @@ fn parse_query_params(target: &str) -> HashMap<String, String> {
     let Some((_, query)) = target.split_once('?') else {
         return map;
     };
-    for pair in query.split('&') {
+    // Tolerate a stray second '?' if a provider naively appends `?code=...` onto a callback_url containing `?state=...`
+    for pair in query.split(['&', '?']) {
         if pair.is_empty() {
             continue;
         }
         let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
-        // Query strings may encode spaces as '+' in addition to '%20'
         let k = urlencoding::decode(&raw_k.replace('+', " "))
             .map(|c| c.into_owned())
             .unwrap_or_else(|_| raw_k.to_string());
@@ -151,6 +165,7 @@ fn build_html_response(status_line: &str, title: &str, body_message: &str) -> St
 fn wait_for_oauth_callback(
     listener: TcpListener,
     expected_state: &str,
+    provider_label: &str,
     timeout: Duration,
 ) -> Result<String, String> {
     listener
@@ -176,7 +191,6 @@ fn wait_for_oauth_callback(
                 let request_line = request.lines().next().unwrap_or("");
                 let target = request_line.split_whitespace().nth(1).unwrap_or("");
 
-                // Ignore browser side requests like /favicon.ico while waiting for /callback
                 if !target.starts_with("/callback") {
                     let not_found =
                         "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -195,11 +209,14 @@ fn wait_for_oauth_callback(
                     let resp = build_html_response(
                         "400 Bad Request",
                         "Sign-in Cancelled",
-                        "Google did not complete sign-in. You can close this tab and return to Cadence.",
+                        &format!(
+                            "{} did not complete sign-in. You can close this tab and return to Cadence.",
+                            provider_label
+                        ),
                     );
                     let _ = stream.write_all(resp.as_bytes());
                     let _ = stream.flush();
-                    return Err(format!("Google OAuth error: {}", detail));
+                    return Err(format!("{} OAuth error: {}", provider_label, detail));
                 }
 
                 let returned_state = params.get("state").map(|s| s.as_str()).unwrap_or("");
@@ -211,24 +228,33 @@ fn wait_for_oauth_callback(
                     );
                     let _ = stream.write_all(resp.as_bytes());
                     let _ = stream.flush();
-                    return Err("Google OAuth state mismatch.".into());
+                    return Err(format!("{} OAuth state mismatch.", provider_label));
                 }
 
                 let Some(code) = params.get("code").filter(|c| !c.is_empty()).cloned() else {
                     let resp = build_html_response(
                         "400 Bad Request",
                         "Missing Authorization Code",
-                        "Google did not return an authorization code. Please close this tab and try again.",
+                        &format!(
+                            "{} did not return an authorization code. Please close this tab and try again.",
+                            provider_label
+                        ),
                     );
                     let _ = stream.write_all(resp.as_bytes());
                     let _ = stream.flush();
-                    return Err("Google OAuth callback did not contain an authorization code.".into());
+                    return Err(format!(
+                        "{} OAuth callback did not contain an authorization code.",
+                        provider_label
+                    ));
                 };
 
                 let resp = build_html_response(
                     "200 OK",
                     "Connected to Cadence",
-                    "Connected to Cadence — you can close this tab and return to your desk.",
+                    &format!(
+                        "{} is connected to Cadence — you can close this tab and return to your desk.",
+                        provider_label
+                    ),
                 );
                 let _ = stream.write_all(resp.as_bytes());
                 let _ = stream.flush();
@@ -243,7 +269,10 @@ fn wait_for_oauth_callback(
         }
     }
 
-    Err("Timed out waiting for Google sign-in in your browser (180s).".into())
+    Err(format!(
+        "Timed out waiting for {} sign-in in your browser (180s).",
+        provider_label
+    ))
 }
 
 #[tauri::command]
@@ -287,7 +316,7 @@ pub async fn oauth_start_google(
 
     let expected_state = state.clone();
     let code = tauri::async_runtime::spawn_blocking(move || {
-        wait_for_oauth_callback(listener, &expected_state, Duration::from_secs(180))
+        wait_for_oauth_callback(listener, &expected_state, "Google", Duration::from_secs(180))
     })
     .await
     .map_err(|e| format!("OAuth listener task failed: {}", e))??;
@@ -304,7 +333,7 @@ pub async fn oauth_start_google(
     }
     let body = encode_form_body(&form_pairs);
 
-    let client = Client::new();
+    let client = http_client();
     let token_resp = client
         .post("https://oauth2.googleapis.com/token")
         .header("content-type", "application/x-www-form-urlencoded")
@@ -336,7 +365,6 @@ pub async fn oauth_start_google(
         .as_str()
         .filter(|s| !s.is_empty());
 
-    // Fetch authenticated user's email address for account label
     let user_resp = client
         .get("https://www.googleapis.com/oauth2/v2/userinfo")
         .bearer_auth(access_token)
@@ -399,7 +427,7 @@ pub async fn refresh_google_access_token() -> Result<String, String> {
     }
     let body = encode_form_body(&form_pairs);
 
-    let client = Client::new();
+    let client = http_client();
     let resp = client
         .post("https://oauth2.googleapis.com/token")
         .header("content-type", "application/x-www-form-urlencoded")
@@ -455,7 +483,7 @@ pub async fn oauth_start_github_device(
 
     let body = encode_form_body(&[("client_id", clean_client_id), ("scope", "repo read:user")]);
 
-    let client = Client::new();
+    let client = http_client();
     let resp = client
         .post("https://github.com/login/device/code")
         .header("accept", "application/json")
@@ -495,7 +523,11 @@ pub async fn oauth_start_github_device(
     let interval = val["interval"].as_u64().unwrap_or(5);
     let expires_in = val["expires_in"].as_u64().unwrap_or(900);
 
-    // Best-effort browser launch; the UI also displays verificationUri + userCode
+    {
+        let mut map = device_intervals().lock().unwrap_or_else(|e| e.into_inner());
+        map.insert(device_code.clone(), interval);
+    }
+
     let _ = app.opener().open_url(&verification_uri, None::<&str>);
 
     Ok(GithubDeviceChallenge {
@@ -524,7 +556,7 @@ pub async fn oauth_poll_github_device(
         ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
     ]);
 
-    let client = Client::new();
+    let client = http_client();
     let resp = client
         .post("https://github.com/login/oauth/access_token")
         .header("accept", "application/json")
@@ -551,15 +583,48 @@ pub async fn oauth_poll_github_device(
 
     if let Some(err) = val["error"].as_str() {
         return match err {
-            "authorization_pending" | "slow_down" => Err("PENDING".into()),
-            "expired_token" => Err("GitHub device code expired. Please restart sign-in.".into()),
-            "access_denied" => Err("GitHub authorization was cancelled.".into()),
+            "authorization_pending" => Err("PENDING".into()),
+            "slow_down" => {
+                // RFC 8628: increment poll interval by 5s (or honor GitHub's returned interval)
+                let new_interval = {
+                    let mut map = device_intervals().lock().unwrap_or_else(|e| e.into_inner());
+                    let prev = *map.get(clean_device_code).unwrap_or(&5);
+                    let next = val["interval"]
+                        .as_u64()
+                        .filter(|&n| n > prev)
+                        .unwrap_or(prev + 5);
+                    map.insert(clean_device_code.to_string(), next);
+                    next
+                };
+                // Enforce the 5s backoff immediately even if caller polls on a fixed timer
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Err(format!("SLOW_DOWN:{}", new_interval))
+            }
+            "expired_token" => {
+                device_intervals()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(clean_device_code);
+                Err("GitHub device code expired. Please restart sign-in.".into())
+            }
+            "access_denied" => {
+                device_intervals()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(clean_device_code);
+                Err("GitHub authorization was cancelled.".into())
+            }
             other => {
                 let desc = val["error_description"].as_str().unwrap_or(other);
                 Err(format!("GitHub OAuth error: {}", desc))
             }
         };
     }
+
+    device_intervals()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(clean_device_code);
 
     let access_token = val["access_token"]
         .as_str()
@@ -602,94 +667,11 @@ pub async fn oauth_poll_github_device(
     })
 }
 
-fn wait_for_openrouter_callback(
-    listener: TcpListener,
-    timeout: Duration,
-) -> Result<String, String> {
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| format!("Failed to configure OpenRouter callback listener: {}", e))?;
-
-    let deadline = Instant::now() + timeout;
-
-    while Instant::now() < deadline {
-        match listener.accept() {
-            Ok((mut stream, _)) => {
-                let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-
-                let mut buf = [0u8; 8192];
-                let bytes_read = match stream.read(&mut buf) {
-                    Ok(n) if n > 0 => n,
-                    _ => continue,
-                };
-
-                let request = String::from_utf8_lossy(&buf[..bytes_read]);
-                let request_line = request.lines().next().unwrap_or("");
-                let target = request_line.split_whitespace().nth(1).unwrap_or("");
-
-                if !target.starts_with("/callback") {
-                    let not_found =
-                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                    let _ = stream.write_all(not_found.as_bytes());
-                    let _ = stream.flush();
-                    continue;
-                }
-
-                let params = parse_query_params(target);
-
-                if let Some(err_code) = params.get("error") {
-                    let detail = params
-                        .get("error_description")
-                        .cloned()
-                        .unwrap_or_else(|| err_code.clone());
-                    let resp = build_html_response(
-                        "400 Bad Request",
-                        "Sign-in Cancelled",
-                        "OpenRouter did not complete sign-in. You can close this tab and return to Cadence.",
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                    let _ = stream.flush();
-                    return Err(format!("OpenRouter OAuth error: {}", detail));
-                }
-
-                let Some(code) = params.get("code").filter(|c| !c.is_empty()).cloned() else {
-                    let resp = build_html_response(
-                        "400 Bad Request",
-                        "Missing Authorization Code",
-                        "OpenRouter did not return an authorization code. Please close this tab and try again.",
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                    let _ = stream.flush();
-                    return Err("OpenRouter OAuth callback did not contain a code.".into());
-                };
-
-                let resp = build_html_response(
-                    "200 OK",
-                    "Connected to Cadence",
-                    "OpenRouter is connected to Cadence — you can close this tab and return to your desk.",
-                );
-                let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.flush();
-                return Ok(code);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(e) => {
-                return Err(format!("OpenRouter callback listener error: {}", e));
-            }
-        }
-    }
-
-    Err("Timed out waiting for OpenRouter sign-in in your browser (180s).".into())
-}
-
 #[tauri::command]
 pub async fn oauth_start_openrouter(app: tauri::AppHandle) -> Result<OAuthAccountResult, String> {
     let code_verifier = random_urlsafe_token(32);
     let code_challenge = pkce_s256_challenge(&code_verifier);
+    let state = random_urlsafe_token(24);
 
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| format!("Failed to open localhost OAuth callback listener: {}", e))?;
@@ -697,7 +679,12 @@ pub async fn oauth_start_openrouter(app: tauri::AppHandle) -> Result<OAuthAccoun
         .local_addr()
         .map_err(|e| format!("Failed to read OAuth listener port: {}", e))?
         .port();
-    let callback_url = format!("http://127.0.0.1:{}/callback", port);
+    // Embed anti-CSRF `state` in callback_url so OpenRouter preserves it on redirect
+    let callback_url = format!(
+        "http://127.0.0.1:{}/callback?state={}",
+        port,
+        urlencoding::encode(&state)
+    );
 
     let auth_url = format!(
         "https://openrouter.ai/auth?callback_url={}&code_challenge={}&code_challenge_method=S256",
@@ -709,13 +696,19 @@ pub async fn oauth_start_openrouter(app: tauri::AppHandle) -> Result<OAuthAccoun
         .open_url(&auth_url, None::<&str>)
         .map_err(|e| format!("Failed to open system browser for OpenRouter sign-in: {}", e))?;
 
+    let expected_state = state.clone();
     let code = tokio::task::spawn_blocking(move || {
-        wait_for_openrouter_callback(listener, Duration::from_secs(180))
+        wait_for_oauth_callback(
+            listener,
+            &expected_state,
+            "OpenRouter",
+            Duration::from_secs(180),
+        )
     })
     .await
     .map_err(|e| format!("OpenRouter OAuth wait task failed: {}", e))??;
 
-    let client = Client::new();
+    let client = http_client();
     let resp = client
         .post("https://openrouter.ai/api/v1/auth/keys")
         .header("content-type", "application/json")
@@ -750,7 +743,6 @@ pub async fn oauth_start_openrouter(app: tauri::AppHandle) -> Result<OAuthAccoun
 
     secrets::store_secret(OPENROUTER_API_KEY_KEY, api_key)?;
 
-    // Optional label lookup (best-effort)
     let mut account_label = "OpenRouter OAuth".to_string();
     if let Ok(info_resp) = client
         .get("https://openrouter.ai/api/v1/auth/key")
@@ -805,7 +797,7 @@ pub async fn oauth_connect_github_cli() -> Result<OAuthAccountResult, String> {
         return Err("GitHub CLI returned an empty token. Try `gh auth login` again.".into());
     }
 
-    let client = Client::new();
+    let client = http_client();
     let user_resp = client
         .get("https://api.github.com/user")
         .bearer_auth(&token)

@@ -1,34 +1,132 @@
-import { useEffect, useState } from 'react';
-import { Lock, Smartphone } from 'lucide-react';
-import { pairRemoteDevice } from '../services/remoteClient';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Lock, RefreshCw, Smartphone, WifiOff } from 'lucide-react';
+import { checkRemoteSession, pairRemoteDevice } from '../services/remoteClient';
 
-interface RemotePairGateProps {
+export interface RemotePairGateProps {
   onPaired: () => void;
+}
+
+function isNetworkFailure(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  if (err instanceof TypeError) return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('load failed') ||
+    msg.includes('econnrefused') ||
+    msg.includes('offline')
+  );
 }
 
 export function RemotePairGate({ onPaired }: RemotePairGateProps) {
   const [code, setCode] = useState('');
   const [deviceLabel, setDeviceLabel] = useState('');
   const [busy, setBusy] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [networkDropped, setNetworkDropped] = useState<boolean>(
+    () => typeof navigator !== 'undefined' && navigator.onLine === false
+  );
 
-  // Auto-consume ?pair=<token> when arriving from a scanned QR code
+  // Guard against React StrictMode double-invoking the ?pair= auto-consume effect
+  const consumedTokenRef = useRef<string | null>(null);
+  const failedTokenRef = useRef<string | null>(null);
+  const onPairedRef = useRef(onPaired);
+  useEffect(() => {
+    onPairedRef.current = onPaired;
+  }, [onPaired]);
+
+  // Monitor browser online/offline transitions
+  useEffect(() => {
+    const handleOffline = () => {
+      setNetworkDropped(true);
+    };
+    const handleOnline = () => {
+      setNetworkDropped(false);
+    };
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, []);
+
+  // Auto-consume ?pair=<token> ONCE when arriving from a scanned QR code
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const token = params.get('pair');
     if (!token) return;
+    if (consumedTokenRef.current === token) return;
+    consumedTokenRef.current = token;
 
-    // Immediately clean token from address bar history
-    window.history.replaceState({}, '', window.location.pathname);
+    // Immediately clean only `pair` from URL while preserving ?mode=teleprompter / ?mode=capture
+    params.delete('pair');
+    const remaining = params.toString();
+    const cleanUrl = remaining
+      ? `${window.location.pathname}?${remaining}`
+      : window.location.pathname;
+    window.history.replaceState({}, '', cleanUrl);
 
     setBusy(true);
+    setError(null);
     pairRemoteDevice({ token })
-      .then(() => onPaired())
+      .then(() => {
+        failedTokenRef.current = null;
+        onPairedRef.current();
+      })
       .catch((err) => {
-        setError(err instanceof Error ? err.message : 'QR pairing link expired.');
+        if (isNetworkFailure(err)) {
+          failedTokenRef.current = token;
+          setNetworkDropped(true);
+          setError('Unable to reach your desktop Cadence server. Check Wi-Fi or Tailscale and retry.');
+        } else {
+          failedTokenRef.current = null;
+          setError(err instanceof Error ? err.message : 'QR pairing link expired.');
+        }
         setBusy(false);
       });
-  }, [onPaired]);
+  }, []);
+
+  const handleRetryReconnect = useCallback(async () => {
+    setReconnecting(true);
+    setError(null);
+    try {
+      const health = await fetch('/api/health', { cache: 'no-store' });
+      if (!health.ok) {
+        throw new Error('Desktop server returned an unavailable status.');
+      }
+      setNetworkDropped(false);
+
+      // If this device already has a valid session cookie, enter immediately
+      const session = await checkRemoteSession();
+      if (session.authenticated) {
+        onPairedRef.current();
+        return;
+      }
+
+      // If a QR token failed strictly due to a network drop, retry pairing with it once
+      if (failedTokenRef.current) {
+        const retryToken = failedTokenRef.current;
+        failedTokenRef.current = null;
+        await pairRemoteDevice({ token: retryToken });
+        onPairedRef.current();
+        return;
+      }
+    } catch (err) {
+      if (isNetworkFailure(err)) {
+        setNetworkDropped(true);
+        setError('Still unable to reach the Cadence desktop server. Confirm it is running and on the same network.');
+      } else {
+        setNetworkDropped(false);
+        setError(err instanceof Error ? err.message : 'Reconnection failed — enter the 6-digit pairing code.');
+      }
+    } finally {
+      setReconnecting(false);
+    }
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -44,9 +142,15 @@ export function RemotePairGate({ onPaired }: RemotePairGateProps) {
         code: cleaned,
         deviceLabel: deviceLabel.trim() || undefined,
       });
+      setNetworkDropped(false);
       onPaired();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Pairing failed.');
+      if (isNetworkFailure(err)) {
+        setNetworkDropped(true);
+        setError('Network connection dropped while pairing. Check your connection and retry.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Pairing failed.');
+      }
     } finally {
       setBusy(false);
     }
@@ -80,6 +184,39 @@ export function RemotePairGate({ onPaired }: RemotePairGateProps) {
             desktop, or scan its QR code.
           </p>
         </div>
+
+        {networkDropped && (
+          <div
+            className="ai-error"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              padding: '12px 14px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+              <WifiOff size={14} style={{ flexShrink: 0 }} />
+              <span>Connection to desktop lost</span>
+            </div>
+            <span style={{ fontSize: 12, lineHeight: 1.45 }}>
+              Make sure Cadence is open on your desktop and your phone is on the same Wi-Fi or
+              Tailscale network.
+            </span>
+            <div>
+              <button
+                id="btn-retry-pair-reconnect"
+                type="button"
+                className="secondary-btn"
+                disabled={reconnecting || busy}
+                onClick={() => void handleRetryReconnect()}
+              >
+                <RefreshCw size={13} />
+                <span>{reconnecting ? 'Reconnecting…' : 'Retry / Reconnect'}</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="field-group">
@@ -118,13 +255,16 @@ export function RemotePairGate({ onPaired }: RemotePairGateProps) {
             />
           </div>
 
-          {error && <div className="ai-error">{error}</div>}
+          {error && !networkDropped && <div className="ai-error">{error}</div>}
+          {error && networkDropped && (
+            <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{error}</div>
+          )}
 
           <button
             id="btn-submit-pair"
             type="submit"
             className="primary-btn"
-            disabled={busy}
+            disabled={busy || reconnecting}
             style={{ height: 36, marginTop: 4 }}
           >
             <Smartphone size={14} />

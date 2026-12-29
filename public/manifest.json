@@ -1,17 +1,60 @@
 {
-  "name": "Cadence — Writing & Script Studio",
+  "name": "Cadence — Local Writing & Script Studio",
   "short_name": "Cadence",
-  "description": "A calm, local-first studio for prose, screenplays, AV scripts, and voice.",
+  "description": "A calm, local-first studio for Markdown prose, Fountain screenplays, spoken AV scripts, and voice-preserving AI editing.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "any",
   "background_color": "#faf9f6",
   "theme_color": "#faf9f6",
+  "categories": ["productivity", "writing", "utilities"],
   "icons": [
     {
       "src": "/favicon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
       "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Quick Capture",
+      "short_name": "Capture",
+      "description": "Jot a quick note straight into your Inbox",
+      "url": "/capture",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Teleprompter",
+      "short_name": "Prompter",
+      "description": "Open the synced spoken-script teleprompter",
+      "url": "/teleprompter",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
     }
   ]
 }

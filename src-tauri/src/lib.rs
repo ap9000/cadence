@@ -1,5 +1,7 @@
 mod ai;
 mod backup;
+mod export;
+mod git_ops;
 mod local_tools;
 mod oauth;
 mod publish;
@@ -22,13 +24,23 @@ pub fn run() {
             workspace::create_folder,
             workspace::rename_entry,
             workspace::delete_entry,
+            workspace::list_trash,
+            workspace::restore_trashed_entry,
+            workspace::save_workspace_asset,
+            workspace::read_workspace_asset,
             workspace::write_sidecar_meta,
             workspace::get_default_workspace_path,
             ai::ai_complete,
+            ai::ai_complete_stream,
+            ai::ai_cancel,
             local_tools::detect_local_tools,
             secrets::save_secret,
             secrets::get_secret,
             secrets::delete_secret,
+            secrets::save_ai_api_key,
+            secrets::has_ai_api_key,
+            secrets::delete_ai_api_key,
+            secrets::list_ai_key_status,
             oauth::oauth_start_google,
             oauth::oauth_start_github_device,
             oauth::oauth_poll_github_device,
@@ -41,9 +53,19 @@ pub fn run() {
             publish::publish_to_wordpress,
             backup::create_local_snapshot,
             backup::list_local_snapshots,
+            backup::delete_local_snapshot,
             backup::backup_workspace_to_github,
             backup::backup_workspace_to_drive,
+            backup::list_github_backups,
+            backup::restore_github_backup,
+            backup::list_drive_backups,
+            backup::restore_drive_backup,
             backup::start_workspace_watcher,
+            export::export_document_file,
+            git_ops::git_workspace_status,
+            git_ops::git_commit_workspace,
+            git_ops::git_file_history,
+            git_ops::git_show_file,
             remote_server::remote_start_server,
             remote_server::remote_stop_server,
             remote_server::remote_get_status,
@@ -52,6 +74,8 @@ pub fn run() {
             remote_server::remote_revoke_all_devices,
             remote_server::remote_sync_ai_bridge,
             remote_server::remote_notify_desktop_save,
+            remote_server::broadcast_teleprompter_state,
+            remote_server::set_window_content_protected,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Cadence");

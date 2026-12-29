@@ -1,6 +1,6 @@
 export type InlineStyleKey = 'bold' | 'italic' | 'underline' | 'strike';
 
-export type InlineNodeKind =
+export type BaseInlineNodeKind =
   | 'bold'
   | 'italic'
   | 'bold-italic'
@@ -9,15 +9,36 @@ export type InlineNodeKind =
   | 'code'
   | 'link';
 
-export interface InlineNode {
-  kind: InlineNodeKind;
+export type InlineNodeKind =
+  | BaseInlineNodeKind
+  | 'image'
+  | 'wikilink'
+  | 'footnote';
+
+export interface InlineParseOptions {
+  /** In `'fountain'` mode, `_word_` parses as `'underline'` and `[[...]]` is left for Fountain notes. */
+  mode?: 'markdown' | 'fountain';
+  /** Enable `[[WikiLink]]` / `[[target|label]]` parsing. Defaults to `true` in markdown mode, `false` in fountain mode. */
+  wikilinks?: boolean;
+  /** Enable `[^1]` footnote reference parsing. Defaults to `true` in markdown mode, `false` in fountain mode. */
+  footnotes?: boolean;
+}
+
+export interface InlineNode<K extends InlineNodeKind = BaseInlineNodeKind> {
+  kind: K;
   /** Offset relative to the parsed string */
   from: number;
   to: number;
   openLen: number;
   closeLen: number;
-  children?: InlineNode[];
+  children?: InlineNode<K>[];
+  /** Target URL, wikilink target note, or footnote ID */
+  target?: string;
+  /** Display label or image alt text */
+  label?: string;
 }
+
+export type RichInlineNode = InlineNode<InlineNodeKind>;
 
 export interface StyleFlags {
   bold: boolean;
@@ -27,19 +48,30 @@ export interface StyleFlags {
 }
 
 interface VisibleAtom {
-  /** Raw source text for this atom (1 char for normal text, or full code/link token) */
+  /** Raw source text for this atom (1 char for normal text, or full code/link/image/wikilink/footnote token) */
   text: string;
   /** Original [from, to) offset in the line body */
   srcFrom: number;
   srcTo: number;
-  /** Whether this is an atomic literal (inline code / link) that shouldn't be split */
+  /** Whether this is an atomic literal (inline code / link / image / wikilink / footnote) that shouldn't be split */
   atomic: boolean;
   flags: StyleFlags;
 }
 
+const ESCAPABLE_RE = /[\\`*_{}[\]()#+\-.!~<>|]/;
+
+function isEscaped(text: string, idx: number, min: number): boolean {
+  let backslashes = 0;
+  for (let p = idx - 1; p >= min && text[p] === '\\'; p--) {
+    backslashes++;
+  }
+  return (backslashes & 1) === 1;
+}
+
 function isSingleStarAt(text: string, idx: number, min: number, max: number): boolean {
   if (idx < min || idx >= max || text[idx] !== '*') return false;
-  const prevIsStar = idx > min && text[idx - 1] === '*';
+  if (isEscaped(text, idx, min)) return false;
+  const prevIsStar = idx > min && text[idx - 1] === '*' && !isEscaped(text, idx - 1, min);
   const nextIsStar = idx + 1 < max && text[idx + 1] === '*';
   return !prevIsStar && !nextIsStar;
 }
@@ -47,24 +79,34 @@ function isSingleStarAt(text: string, idx: number, min: number, max: number): bo
 function isDoubleStarAt(text: string, idx: number, min: number, max: number): boolean {
   if (idx < min || idx + 1 >= max) return false;
   if (text[idx] !== '*' || text[idx + 1] !== '*') return false;
-  const prevIsStar = idx > min && text[idx - 1] === '*';
+  if (isEscaped(text, idx, min)) return false;
+  const prevIsStar = idx > min && text[idx - 1] === '*' && !isEscaped(text, idx - 1, min);
   const nextIsStar = idx + 2 < max && text[idx + 2] === '*';
   return !prevIsStar && !nextIsStar;
 }
 
+function skipInlineCode(text: string, idx: number, end: number, min: number): number {
+  if (text[idx] === '`' && !isEscaped(text, idx, min)) {
+    const closeTick = text.indexOf('`', idx + 1);
+    if (closeTick !== -1 && closeTick < end) {
+      return closeTick;
+    }
+  }
+  return -1;
+}
+
 function findClosingTripleStar(text: string, start: number, end: number): number {
   for (let i = start; i + 2 < end; i++) {
-    if (text[i] === '`') {
-      const closeTick = text.indexOf('`', i + 1);
-      if (closeTick !== -1 && closeTick < end) {
-        i = closeTick;
-        continue;
-      }
+    const codeEnd = skipInlineCode(text, i, end, start);
+    if (codeEnd !== -1) {
+      i = codeEnd;
+      continue;
     }
     if (
       text[i] === '*' &&
       text[i + 1] === '*' &&
       text[i + 2] === '*' &&
+      !isEscaped(text, i, start) &&
       i > start &&
       !/\s/.test(text[i - 1])
     ) {
@@ -76,24 +118,22 @@ function findClosingTripleStar(text: string, start: number, end: number): number
 
 function findClosingDoubleStar(text: string, start: number, end: number): number {
   for (let i = start; i + 1 < end; i++) {
-    if (text[i] === '`') {
-      const closeTick = text.indexOf('`', i + 1);
-      if (closeTick !== -1 && closeTick < end) {
-        i = closeTick;
-        continue;
-      }
+    const codeEnd = skipInlineCode(text, i, end, start);
+    if (codeEnd !== -1) {
+      i = codeEnd;
+      continue;
     }
     if (
       text[i] === '*' &&
       text[i + 1] === '*' &&
+      !isEscaped(text, i, start) &&
       i > start &&
       !/\s/.test(text[i - 1])
     ) {
-      // Allow closing ** even if preceded by a single * (from ***), as long as not whitespace
       if (isDoubleStarAt(text, i, start, end)) {
         return i;
       }
-      // Also allow closing ** at the end of a *** run (e.g. **bold *italic***)
+      // Closing ** at the end of a *** run (e.g. **bold *italic***)
       if (i + 2 < end && text[i + 2] === '*' && (i + 3 >= end || text[i + 3] !== '*')) {
         return i + 1;
       }
@@ -104,14 +144,12 @@ function findClosingDoubleStar(text: string, start: number, end: number): number
 
 function findClosingSingleStar(text: string, start: number, end: number): number {
   for (let i = start; i < end; i++) {
-    if (text[i] === '`') {
-      const closeTick = text.indexOf('`', i + 1);
-      if (closeTick !== -1 && closeTick < end) {
-        i = closeTick;
-        continue;
-      }
+    const codeEnd = skipInlineCode(text, i, end, start);
+    if (codeEnd !== -1) {
+      i = codeEnd;
+      continue;
     }
-    if (text[i] === '*' && i > start && !/\s/.test(text[i - 1])) {
+    if (text[i] === '*' && !isEscaped(text, i, start) && i > start && !/\s/.test(text[i - 1])) {
       if (isSingleStarAt(text, i, start, end)) {
         return i;
       }
@@ -132,12 +170,10 @@ function findClosingSingleStar(text: string, start: number, end: number): number
 function countStandaloneStars(text: string, start: number, end: number): number {
   let count = 0;
   for (let i = start; i < end; i++) {
-    if (text[i] === '`') {
-      const closeTick = text.indexOf('`', i + 1);
-      if (closeTick !== -1 && closeTick < end) {
-        i = closeTick;
-        continue;
-      }
+    const codeEnd = skipInlineCode(text, i, end, start);
+    if (codeEnd !== -1) {
+      i = codeEnd;
+      continue;
     }
     if (isSingleStarAt(text, i, start, end)) count++;
   }
@@ -146,15 +182,14 @@ function countStandaloneStars(text: string, start: number, end: number): number 
 
 function findClosingUnderscore(text: string, start: number, end: number): number {
   for (let i = start; i < end; i++) {
-    if (text[i] === '`') {
-      const closeTick = text.indexOf('`', i + 1);
-      if (closeTick !== -1 && closeTick < end) {
-        i = closeTick;
-        continue;
-      }
+    const codeEnd = skipInlineCode(text, i, end, start);
+    if (codeEnd !== -1) {
+      i = codeEnd;
+      continue;
     }
     if (
       text[i] === '_' &&
+      !isEscaped(text, i, start) &&
       i > start &&
       !/\s/.test(text[i - 1]) &&
       (i + 1 >= end || !/[A-Za-z0-9_]/.test(text[i + 1]))
@@ -167,14 +202,18 @@ function findClosingUnderscore(text: string, start: number, end: number): number
 
 function findClosingTilde(text: string, start: number, end: number): number {
   for (let i = start; i + 1 < end; i++) {
-    if (text[i] === '`') {
-      const closeTick = text.indexOf('`', i + 1);
-      if (closeTick !== -1 && closeTick < end) {
-        i = closeTick;
-        continue;
-      }
+    const codeEnd = skipInlineCode(text, i, end, start);
+    if (codeEnd !== -1) {
+      i = codeEnd;
+      continue;
     }
-    if (text[i] === '~' && text[i + 1] === '~' && i > start && !/\s/.test(text[i - 1])) {
+    if (
+      text[i] === '~' &&
+      text[i + 1] === '~' &&
+      !isEscaped(text, i, start) &&
+      i > start &&
+      !/\s/.test(text[i - 1])
+    ) {
       return i;
     }
   }
@@ -184,17 +223,15 @@ function findClosingTilde(text: string, start: number, end: number): number {
 function findClosingUnderlineTag(text: string, start: number, end: number): number {
   let depth = 1;
   for (let i = start; i < end; i++) {
-    if (text[i] === '`') {
-      const closeTick = text.indexOf('`', i + 1);
-      if (closeTick !== -1 && closeTick < end) {
-        i = closeTick;
-        continue;
-      }
+    const codeEnd = skipInlineCode(text, i, end, start);
+    if (codeEnd !== -1) {
+      i = codeEnd;
+      continue;
     }
-    if (text.startsWith('<u>', i)) {
+    if (text.startsWith('<u>', i) && !isEscaped(text, i, start)) {
       depth++;
       i += 2;
-    } else if (text.startsWith('</u>', i)) {
+    } else if (text.startsWith('</u>', i) && !isEscaped(text, i, start)) {
       depth--;
       if (depth === 0) return i;
       i += 3;
@@ -204,15 +241,113 @@ function findClosingUnderlineTag(text: string, start: number, end: number): numb
 }
 
 /**
- * Recursive single-line inline Markdown parser supporting nested styles:
- * `code`, [label](url), <u>underline</u>, ~~strike~~, ***bold italic***, **bold**, *italic*, _italic_.
+ * Matches `[label](url)` starting at bracket index `openBracket`, supporting escaped `\]`
+ * in labels and balanced parentheses inside URLs (e.g. Wikipedia links).
  */
-export function parseInlineMarkdown(text: string, start = 0, end = text.length): InlineNode[] {
-  const nodes: InlineNode[] = [];
+function matchBracketUrl(
+  text: string,
+  openBracket: number,
+  end: number,
+  allowEmptyLabel: boolean
+): { closeBracket: number; closeParen: number; label: string; target: string } | null {
+  if (openBracket >= end || text[openBracket] !== '[') return null;
+
+  let closeBracket = -1;
+  for (let j = openBracket + 1; j < end; j++) {
+    if (text[j] === '\n') return null;
+    if (text[j] === '\\' && j + 1 < end) {
+      j++;
+      continue;
+    }
+    if (text[j] === ']') {
+      closeBracket = j;
+      break;
+    }
+  }
+  if (closeBracket === -1) return null;
+  if (!allowEmptyLabel && closeBracket === openBracket + 1) return null;
+  if (closeBracket + 1 >= end || text[closeBracket + 1] !== '(') return null;
+
+  let parenDepth = 1;
+  let closeParen = -1;
+  for (let j = closeBracket + 2; j < end; j++) {
+    if (text[j] === '\n') return null;
+    if (text[j] === '\\' && j + 1 < end) {
+      j++;
+      continue;
+    }
+    if (text[j] === '(') parenDepth++;
+    else if (text[j] === ')') {
+      parenDepth--;
+      if (parenDepth === 0) {
+        closeParen = j;
+        break;
+      }
+    }
+  }
+  if (closeParen === -1 || closeParen === closeBracket + 2) return null;
+
+  const label = text.slice(openBracket + 1, closeBracket);
+  const target = text.slice(closeBracket + 2, closeParen).trim();
+  if (!target) return null;
+
+  return { closeBracket, closeParen, label, target };
+}
+
+/**
+ * Unescapes backslash-escaped Markdown punctuation in a plain-text segment.
+ */
+export function unescapeInlineMarkdown(text: string): string {
+  return text.replace(/\\([\\`*_{}[\]()#+\-.!~<>|])/g, '$1');
+}
+
+/**
+ * Recursive single-line inline Markdown/Fountain parser supporting:
+ * - Escaped punctuation (`\*`, `\_`, `\[`, `` \` ``, etc.)
+ * - Inline code (`` `...` ``)
+ * - Images (`![alt](url)`)
+ * - WikiLinks (`[[target]]` / `[[target|label]]`)
+ * - Footnote references (`[^1]`)
+ * - Links (`[label](url)`)
+ * - Nested emphasis (`***bold italic***`, `**bold**`, `*italic*`, `_italic_` or `_underline_` in Fountain mode, `<u>underline</u>`, `~~strike~~`)
+ */
+export function parseInlineMarkdown(text: string): InlineNode[];
+export function parseInlineMarkdown(text: string, options: InlineParseOptions): RichInlineNode[];
+export function parseInlineMarkdown(text: string, start: number, end?: number): InlineNode[];
+export function parseInlineMarkdown(
+  text: string,
+  start: number,
+  end: number,
+  options: InlineParseOptions
+): RichInlineNode[];
+export function parseInlineMarkdown(
+  text: string,
+  startOrOptions?: number | InlineParseOptions,
+  endArg?: number,
+  optionsArg?: InlineParseOptions
+): RichInlineNode[] {
+  const start = typeof startOrOptions === 'number' ? startOrOptions : 0;
+  const end = typeof startOrOptions === 'number' ? (endArg ?? text.length) : text.length;
+  const options: InlineParseOptions =
+    typeof startOrOptions === 'object' && startOrOptions !== null
+      ? startOrOptions
+      : (optionsArg ?? {});
+
+  const mode = options.mode ?? 'markdown';
+  const enableWikilinks = options.wikilinks ?? mode !== 'fountain';
+  const enableFootnotes = options.footnotes ?? mode !== 'fountain';
+
+  const nodes: RichInlineNode[] = [];
   let i = start;
 
   while (i < end) {
     const ch = text[i];
+
+    // 0. Backslash escape (`\*`, `\_`, `\[`, `` \` ``, etc.) — treat next char as literal
+    if (ch === '\\' && i + 1 < end && ESCAPABLE_RE.test(text[i + 1])) {
+      i += 2;
+      continue;
+    }
 
     // 1. Inline code (`...`) — literal, no nested parsing
     if (ch === '`') {
@@ -224,26 +359,90 @@ export function parseInlineMarkdown(text: string, start = 0, end = text.length):
       }
     }
 
-    // 2. Link ([label](url))
-    if (ch === '[') {
+    // 2. Image (![alt](url)) — MUST precede [label](url) so `!` isn't left stranded
+    if (ch === '!' && i + 1 < end && text[i + 1] === '[') {
+      const img = matchBracketUrl(text, i + 1, end, true);
+      if (img) {
+        const to = img.closeParen + 1;
+        const closeLen = to - img.closeBracket; // "](url)"
+        nodes.push({
+          kind: 'image',
+          from: i,
+          to,
+          openLen: 2, // "!["
+          closeLen,
+          label: img.label,
+          target: img.target,
+        });
+        i = to;
+        continue;
+      }
+    }
+
+    // 3. WikiLink ([[target]] or [[target|label]])
+    if (enableWikilinks && ch === '[' && i + 1 < end && text[i + 1] === '[') {
       const slice = text.slice(i, end);
-      const m = slice.match(/^\[([^\]\n]+)\](\([^)\n]+\))/);
+      const m = slice.match(/^\[\[([^\]\n|]+?)(?:\|([^\]\n]+?))?\]\]/);
       if (m) {
         const totalLen = m[0].length;
-        const closeLen = 1 + m[2].length; // "](url)"
+        const target = m[1].trim();
+        const label = (m[2] ?? m[1]).trim();
+        const openLen = m[2] !== undefined ? 2 + m[1].length + 1 : 2;
         nodes.push({
-          kind: 'link',
+          kind: 'wikilink',
           from: i,
           to: i + totalLen,
-          openLen: 1,
-          closeLen,
+          openLen,
+          closeLen: 2,
+          target,
+          label,
         });
         i += totalLen;
         continue;
       }
     }
 
-    // 3. Underline (<u>...</u>)
+    // 4. Footnote reference ([^id]) — exclude definition syntax `[^id]:`
+    if (enableFootnotes && ch === '[' && i + 1 < end && text[i + 1] === '^') {
+      const slice = text.slice(i, end);
+      const m = slice.match(/^\[\^([^\]\s\n]+)\]/);
+      if (m && text[i + m[0].length] !== ':') {
+        const totalLen = m[0].length;
+        nodes.push({
+          kind: 'footnote',
+          from: i,
+          to: i + totalLen,
+          openLen: 2,
+          closeLen: 1,
+          target: m[1],
+          label: m[1],
+        });
+        i += totalLen;
+        continue;
+      }
+    }
+
+    // 5. Link ([label](url))
+    if (ch === '[') {
+      const link = matchBracketUrl(text, i, end, false);
+      if (link) {
+        const to = link.closeParen + 1;
+        const closeLen = to - link.closeBracket; // "](url)"
+        nodes.push({
+          kind: 'link',
+          from: i,
+          to,
+          openLen: 1,
+          closeLen,
+          label: link.label,
+          target: link.target,
+        });
+        i = to;
+        continue;
+      }
+    }
+
+    // 6. Underline (<u>...</u>)
     if (ch === '<' && text.startsWith('<u>', i)) {
       const close = findClosingUnderlineTag(text, i + 3, end);
       if (close !== -1 && close > i + 3) {
@@ -253,14 +452,14 @@ export function parseInlineMarkdown(text: string, start = 0, end = text.length):
           to: close + 4,
           openLen: 3,
           closeLen: 4,
-          children: parseInlineMarkdown(text, i + 3, close),
+          children: parseInlineMarkdown(text, i + 3, close, options),
         });
         i = close + 4;
         continue;
       }
     }
 
-    // 4. Strikethrough (~~...~~)
+    // 7. Strikethrough (~~...~~)
     if (ch === '~' && i + 1 < end && text[i + 1] === '~' && i + 2 < end && !/\s/.test(text[i + 2])) {
       const close = findClosingTilde(text, i + 2, end);
       if (close !== -1 && close > i + 2) {
@@ -270,17 +469,23 @@ export function parseInlineMarkdown(text: string, start = 0, end = text.length):
           to: close + 2,
           openLen: 2,
           closeLen: 2,
-          children: parseInlineMarkdown(text, i + 2, close),
+          children: parseInlineMarkdown(text, i + 2, close, options),
         });
         i = close + 2;
         continue;
       }
     }
 
-    // 5. Star emphasis (***, **, *)
+    // 8. Star emphasis (***, **, *)
     if (ch === '*') {
       // Case A: Starts with ***
-      if (i + 2 < end && text[i + 1] === '*' && text[i + 2] === '*' && i + 3 < end && !/\s/.test(text[i + 3])) {
+      if (
+        i + 2 < end &&
+        text[i + 1] === '*' &&
+        text[i + 2] === '*' &&
+        i + 3 < end &&
+        !/\s/.test(text[i + 3])
+      ) {
         const close3 = findClosingTripleStar(text, i + 3, end);
         if (close3 !== -1 && close3 > i + 3) {
           nodes.push({
@@ -289,7 +494,7 @@ export function parseInlineMarkdown(text: string, start = 0, end = text.length):
             to: close3 + 3,
             openLen: 3,
             closeLen: 3,
-            children: parseInlineMarkdown(text, i + 3, close3),
+            children: parseInlineMarkdown(text, i + 3, close3, options),
           });
           i = close3 + 3;
           continue;
@@ -303,7 +508,7 @@ export function parseInlineMarkdown(text: string, start = 0, end = text.length):
             to: close2 + 2,
             openLen: 2,
             closeLen: 2,
-            children: parseInlineMarkdown(text, i + 2, close2),
+            children: parseInlineMarkdown(text, i + 2, close2, options),
           });
           i = close2 + 2;
           continue;
@@ -317,7 +522,7 @@ export function parseInlineMarkdown(text: string, start = 0, end = text.length):
             to: close1 + 1,
             openLen: 1,
             closeLen: 1,
-            children: parseInlineMarkdown(text, i + 1, close1),
+            children: parseInlineMarkdown(text, i + 1, close1, options),
           });
           i = close1 + 1;
           continue;
@@ -334,7 +539,7 @@ export function parseInlineMarkdown(text: string, start = 0, end = text.length):
             to: close2 + 2,
             openLen: 2,
             closeLen: 2,
-            children: parseInlineMarkdown(text, i + 2, close2),
+            children: parseInlineMarkdown(text, i + 2, close2, options),
           });
           i = close2 + 2;
           continue;
@@ -351,7 +556,7 @@ export function parseInlineMarkdown(text: string, start = 0, end = text.length):
             to: close1 + 1,
             openLen: 1,
             closeLen: 1,
-            children: parseInlineMarkdown(text, i + 1, close1),
+            children: parseInlineMarkdown(text, i + 1, close1, options),
           });
           i = close1 + 1;
           continue;
@@ -359,7 +564,7 @@ export function parseInlineMarkdown(text: string, start = 0, end = text.length):
       }
     }
 
-    // 6. Underscore italic (_..._)
+    // 9. Underscore emphasis: `_..._` is underline in Fountain mode, italic in Markdown mode
     if (
       ch === '_' &&
       (i === start || !/[A-Za-z0-9_]/.test(text[i - 1])) &&
@@ -369,12 +574,12 @@ export function parseInlineMarkdown(text: string, start = 0, end = text.length):
       const closeU = findClosingUnderscore(text, i + 1, end);
       if (closeU !== -1 && closeU > i + 1) {
         nodes.push({
-          kind: 'italic',
+          kind: mode === 'fountain' ? 'underline' : 'italic',
           from: i,
           to: closeU + 1,
           openLen: 1,
           closeLen: 1,
-          children: parseInlineMarkdown(text, i + 1, closeU),
+          children: parseInlineMarkdown(text, i + 1, closeU, options),
         });
         i = closeU + 1;
         continue;
@@ -387,11 +592,42 @@ export function parseInlineMarkdown(text: string, start = 0, end = text.length):
   return nodes;
 }
 
+/**
+ * Extracts inline `#tag` and `#nested/subtopic` tags from a single line of Markdown,
+ * ignoring headings (`^#{1,6}\s`), inline code spans, and link/image URLs.
+ */
+export function extractInlineTagsFromLine(line: string): string[] {
+  if (/^\s*#{1,6}\s+/.test(line)) return [];
+
+  // Mask inline code and markdown links/images so `#anchor` in URLs or `#comment` in code isn't captured
+  const nodes = parseInlineMarkdown(line, { wikilinks: false, footnotes: false });
+  const maskedChars = line.split('');
+  for (const node of nodes) {
+    if (node.kind === 'code' || node.kind === 'link' || node.kind === 'image') {
+      for (let k = node.from; k < node.to; k++) {
+        maskedChars[k] = ' ';
+      }
+    }
+  }
+  const masked = maskedChars
+    .join('')
+    // Also mask bare URLs containing #anchors
+    .replace(/https?:\/\/\S+/gi, (u) => ' '.repeat(u.length));
+
+  const tags: string[] = [];
+  const tagRe = /(?:^|[\s([{"',;])#([A-Za-z][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_-]+)*)(?=$|[\s.,;:!?)\]}"'])/g;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(masked)) !== null) {
+    tags.push(m[1]);
+  }
+  return tags;
+}
+
 function flattenNodesToAtoms(
   text: string,
   start: number,
   end: number,
-  nodes: InlineNode[],
+  nodes: RichInlineNode[],
   inherited: StyleFlags,
   out: VisibleAtom[]
 ): void {
@@ -414,7 +650,13 @@ function flattenNodesToAtoms(
       pushPlainChars(cursor, node.from, inherited);
     }
 
-    if (node.kind === 'code' || node.kind === 'link') {
+    if (
+      node.kind === 'code' ||
+      node.kind === 'link' ||
+      node.kind === 'image' ||
+      node.kind === 'wikilink' ||
+      node.kind === 'footnote'
+    ) {
       out.push({
         text: text.slice(node.from, node.to),
         srcFrom: node.from,
@@ -509,7 +751,6 @@ function serializeAtoms(
   let newSelEnd = -1;
 
   const transitionTo = (target: StyleFlags) => {
-    // Find the lowest index in openStack that must close (because target[style] is false)
     let closeFrom = openStack.length;
     for (let s = 0; s < openStack.length; s++) {
       if (!target[openStack[s]]) {
@@ -517,12 +758,10 @@ function serializeAtoms(
         break;
       }
     }
-    // Close from top of stack down to closeFrom (LIFO guarantees strict nesting)
     while (openStack.length > closeFrom) {
       const top = openStack.pop()!;
       out += markerStrings(top)[1];
     }
-    // Open any newly required styles in canonical order
     for (const key of styleOrder) {
       if (target[key] && !openStack.includes(key)) {
         out += markerStrings(key)[0];
@@ -550,7 +789,6 @@ function serializeAtoms(
     i = j;
   }
 
-  // Close all remaining open styles cleanly at end of line
   transitionTo({ bold: false, italic: false, underline: false, strike: false });
 
   if (newSelStart === -1) newSelStart = out.length;
@@ -560,14 +798,16 @@ function serializeAtoms(
 }
 
 /**
- * Strips any leading Markdown block prefix (# , > , - , 1. ) so inline formatting
+ * Strips any leading Markdown block prefix (# , > , - [ ] , - , 1. ) so inline formatting
  * operates strictly on the line body and never wraps list bullets or heading hashes.
  */
 export function getLineBlockPrefixLen(lineText: string): number {
-  const heading = lineText.match(/^(#{1,4}\s+)/);
+  const heading = lineText.match(/^(#{1,6}\s+)/);
   if (heading) return heading[0].length;
   const quote = lineText.match(/^(\s*>\s?)/);
   if (quote) return quote[0].length;
+  const task = lineText.match(/^(\s*[-*+]\s+\[[ xX]\]\s+)/);
+  if (task) return task[0].length;
   const ul = lineText.match(/^(\s*[-*+]\s+)/);
   if (ul) return ul[0].length;
   const ol = lineText.match(/^(\s*\d+\.\s+)/);
@@ -612,12 +852,10 @@ export function toggleInlineStyleOnLine(
     atoms
   );
 
-  // Map source selection [relStart, relEnd) to visible atom indices [aStart, aEnd)
   let aStart = atoms.length;
   let aEnd = 0;
 
   if (relStart === relEnd) {
-    // Collapsed cursor: find atom touching cursor and expand to word bounds
     let caretAtom = atoms.findIndex((a) => relStart >= a.srcFrom && relStart < a.srcTo);
     if (caretAtom === -1) {
       caretAtom = atoms.findIndex((a) => a.srcTo === relStart);
@@ -633,7 +871,6 @@ export function toggleInlineStyleOnLine(
       aStart = wStart;
       aEnd = wEnd;
     } else {
-      // Empty whitespace / EOL: insert empty pair at cursor
       const pair: Record<InlineStyleKey, [string, string]> = {
         bold: ['**', '**'],
         italic: ['*', '*'],
@@ -653,7 +890,6 @@ export function toggleInlineStyleOnLine(
         if (idx + 1 > aEnd) aEnd = idx + 1;
       }
     }
-    // Trim leading/trailing whitespace atoms from selection
     while (aStart < aEnd && !atoms[aStart].atomic && /^\s+$/.test(atoms[aStart].text)) aStart++;
     while (aEnd > aStart && !atoms[aEnd - 1].atomic && /^\s+$/.test(atoms[aEnd - 1].text)) aEnd--;
   }
@@ -693,7 +929,7 @@ export interface ActiveFormats {
   underline: boolean;
   strike: boolean;
   code: boolean;
-  headingLevel: 0 | 1 | 2 | 3 | 4;
+  headingLevel: 0 | 1 | 2 | 3 | 4 | 5 | 6;
   quote: boolean;
 }
 
@@ -711,8 +947,8 @@ export function detectActiveFormats(
   const lineEnd = nextNl === -1 ? docText.length : nextNl;
   const firstLine = docText.slice(lineStart, lineEnd);
 
-  const hMatch = firstLine.match(/^(#{1,4})\s+/);
-  const headingLevel = (hMatch ? hMatch[1].length : 0) as 0 | 1 | 2 | 3 | 4;
+  const hMatch = firstLine.match(/^(#{1,6})\s+/);
+  const headingLevel = (hMatch ? hMatch[1].length : 0) as 0 | 1 | 2 | 3 | 4 | 5 | 6;
   const quote = /^\s*>\s?/.test(firstLine);
 
   const prefixLen = getLineBlockPrefixLen(firstLine);

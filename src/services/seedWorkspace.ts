@@ -1,6 +1,7 @@
 import type {
   AIProviderSettings,
   AppPreferences,
+  CustomCheck,
   DocKind,
   SidecarMetadata,
   VoiceProfile,
@@ -237,6 +238,37 @@ Pin this document as **AI Context** while editing \`Night Shift.fountain\` so di
   },
 ];
 
+export const DEFAULT_CUSTOM_CHECKS: CustomCheck[] = [
+  {
+    id: 'check-cliches-filler',
+    name: 'Clichés & Filler',
+    instruction:
+      'Flag tired idioms, throat-clearing openers, hedge words, weak intensifiers, and generic AI-sounding phrasing. Suggest concrete, vivid replacements that preserve the writer’s voice.',
+    builtIn: true,
+  },
+  {
+    id: 'check-brevity-rhythm',
+    name: 'Brevity & Rhythm',
+    instruction:
+      'Identify bloated sentences, redundant clauses, and monotonous cadence stretches where cutting 15–30% or varying sentence length will sharpen momentum.',
+    builtIn: true,
+  },
+  {
+    id: 'check-logical-gaps',
+    name: 'Logical Gaps',
+    instruction:
+      'Spot unsupported leaps, missing transitions, muddled cause-and-effect, or unresolved setup/payoff beats without rewriting the draft.',
+    builtIn: true,
+  },
+  {
+    id: 'check-spoken-flow',
+    name: 'Spoken Flow',
+    instruction:
+      'Check how lines land out loud at ~145 WPM. Flag tongue-twisters, overlong single-breath sentences (>22 spoken words), awkward contractions, and visual-to-spoken mismatches.',
+    builtIn: true,
+  },
+];
+
 export const DEFAULT_SIDECAR_META: SidecarMetadata = {
   version: 1,
   docs: {
@@ -260,6 +292,9 @@ export const DEFAULT_SIDECAR_META: SidecarMetadata = {
     },
   },
   voices: DEFAULT_VOICES,
+  customChecks: DEFAULT_CUSTOM_CHECKS,
+  smartFilters: [],
+  recentWorkspaces: [],
 };
 
 export const DEFAULT_AI_SETTINGS: AIProviderSettings = {
@@ -269,6 +304,7 @@ export const DEFAULT_AI_SETTINGS: AIProviderSettings = {
     anthropic: '',
     openai: '',
     openrouter: '',
+    'openai-compat': '',
   },
   models: {
     'agy-cli': 'default',
@@ -277,10 +313,11 @@ export const DEFAULT_AI_SETTINGS: AIProviderSettings = {
     'gemini-cli': 'default',
     ollama: 'llama3.2',
     lmstudio: 'default',
-    openrouter: 'anthropic/claude-sonnet-4',
-    gemini: 'gemini-2.5-flash',
-    anthropic: 'claude-sonnet-4-20250514',
-    openai: 'gpt-4.1',
+    openrouter: 'anthropic/claude-sonnet-4-6',
+    gemini: 'gemini-3-flash',
+    anthropic: 'claude-sonnet-4-6',
+    openai: 'gpt-5.2',
+    'openai-compat': 'deepseek-chat',
   },
   temperature: 0.45,
   cliPaths: {},
@@ -290,6 +327,9 @@ export const DEFAULT_AI_SETTINGS: AIProviderSettings = {
   },
   openrouterConnected: false,
   openrouterLabel: undefined,
+  customBaseUrl: '',
+  customModel: '',
+  keychainStatus: {},
 };
 
 export const DEFAULT_PREFERENCES: AppPreferences = {
@@ -304,4 +344,15 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   showMarkdownSyntax: true,
   speakingWpm: 145,
   autoFadeChrome: true,
+  liveFountainLayout: true,
+  includeNonPrintingFountain: false,
+  smartTypography: false,
+  posToggles: {
+    noun: true,
+    verb: true,
+    adj: true,
+    adv: true,
+    conj: true,
+    prep: true,
+  },
 };

@@ -270,14 +270,28 @@ function toggleInlineWrap(
   return { value: next, selStart: s + mLen, selEnd: e + mLen };
 }
 
-function applyHeading(value: string, selStart: number, selEnd: number, level: 1 | 2 | 3): FormatEditResult {
+/**
+ * Smart heading toggle:
+ * - Applying H2 to an H1 (`# Title`) replaces `# ` with `## `.
+ * - Re-applying H2 to an H2 (`## Title`) removes `## ` back to plain body text.
+ * - Applying H2 to plain body text prepends `## `.
+ */
+export function toggleHeading(
+  value: string,
+  selStart: number,
+  selEnd: number,
+  level: 1 | 2 | 3 | 4 | 5 | 6
+): FormatEditResult {
   const [lineStart, lineEnd] = getLineRange(value, selStart, selEnd);
   const block = value.slice(lineStart, lineEnd);
   const targetPrefix = `${'#'.repeat(level)} `;
   const lines = block.split('\n');
+  const nonEmpty = lines.filter((l) => l.trim().length > 0);
+  const checkLines = nonEmpty.length > 0 ? nonEmpty : lines;
 
-  const allAlreadyLevel = lines.every((l) => l.startsWith(targetPrefix));
+  const allAlreadyLevel = checkLines.every((l) => l.startsWith(targetPrefix));
   const transformed = lines.map((line) => {
+    if (lines.length > 1 && line.trim().length === 0) return line;
     const stripped = line.replace(/^#{1,6}\s+/, '');
     if (allAlreadyLevel) return stripped;
     return targetPrefix + stripped;
@@ -374,6 +388,164 @@ function insertTemplateBlock(
   };
 }
 
+/**
+ * Automatically renumbers the contiguous ordered list block surrounding 1-indexed `lineNum`,
+ * preserving independent numbering per indentation level.
+ */
+export function renumberOrderedListsAround(text: string, lineNum: number): string {
+  const lines = text.split('\n');
+  const pivot = Math.max(0, Math.min(lines.length - 1, lineNum - 1));
+  if (lines.length === 0) return text;
+
+  const isListOrContinuation = (line: string): boolean =>
+    /^\s*(?:\d+\.|[-*+])\s+/.test(line) || /^\s{2,}\S/.test(line);
+
+  if (!isListOrContinuation(lines[pivot])) return text;
+
+  let start = pivot;
+  while (start > 0 && isListOrContinuation(lines[start - 1])) start--;
+
+  let end = pivot;
+  while (end + 1 < lines.length && isListOrContinuation(lines[end + 1])) end++;
+
+  const counters = new Map<number, number>();
+  let changed = false;
+
+  const indentWidth = (ws: string) => {
+    let w = 0;
+    for (const ch of ws) w += ch === '\t' ? 2 : 1;
+    return w;
+  };
+
+  for (let i = start; i <= end; i++) {
+    const olMatch = lines[i].match(/^(\s*)(\d+)(\.\s+.*)$/);
+    if (olMatch) {
+      const ind = indentWidth(olMatch[1]);
+      for (const k of counters.keys()) {
+        if (k > ind) counters.delete(k);
+      }
+      const nextNum = (counters.get(ind) ?? 0) + 1;
+      counters.set(ind, nextNum);
+      const updated = `${olMatch[1]}${nextNum}${olMatch[3]}`;
+      if (updated !== lines[i]) {
+        lines[i] = updated;
+        changed = true;
+      }
+      continue;
+    }
+
+    const ulMatch = lines[i].match(/^(\s*)[-*+]\s+/);
+    if (ulMatch) {
+      const ind = indentWidth(ulMatch[1]);
+      for (const k of counters.keys()) {
+        if (k >= ind) counters.delete(k);
+      }
+    }
+  }
+
+  return changed ? lines.join('\n') : text;
+}
+
+/**
+ * Moves the line(s) covered by `[selStart, selEnd]` up by one line (`Opt+Up`),
+ * keeping the exact relative selection/caret offset intact.
+ */
+export function moveLinesUp(
+  value: string,
+  selStart: number,
+  selEnd: number
+): FormatEditResult | null {
+  const [blockStart, blockEnd] = getLineRange(value, selStart, selEnd);
+  if (blockStart === 0) return null;
+
+  const prevLineEnd = blockStart - 1; // index of '\n' before block
+  const prevLineStart = value.lastIndexOf('\n', Math.max(0, prevLineEnd - 1)) + 1;
+  const prevLine = value.slice(prevLineStart, prevLineEnd);
+  const block = value.slice(blockStart, blockEnd);
+
+  const next =
+    value.slice(0, prevLineStart) +
+    block +
+    '\n' +
+    prevLine +
+    value.slice(blockEnd);
+
+  const shift = prevLine.length + 1;
+  return {
+    value: next,
+    selStart: selStart - shift,
+    selEnd: selEnd - shift,
+  };
+}
+
+/**
+ * Moves the line(s) covered by `[selStart, selEnd]` down by one line (`Opt+Down`),
+ * keeping the exact relative selection/caret offset intact.
+ */
+export function moveLinesDown(
+  value: string,
+  selStart: number,
+  selEnd: number
+): FormatEditResult | null {
+  const [blockStart, blockEnd] = getLineRange(value, selStart, selEnd);
+  if (blockEnd >= value.length) return null;
+
+  const nextLineStart = blockEnd + 1;
+  const nextNl = value.indexOf('\n', nextLineStart);
+  const nextLineEnd = nextNl === -1 ? value.length : nextNl;
+  const nextLine = value.slice(nextLineStart, nextLineEnd);
+  const block = value.slice(blockStart, blockEnd);
+
+  const next =
+    value.slice(0, blockStart) +
+    nextLine +
+    '\n' +
+    block +
+    value.slice(nextLineEnd);
+
+  const shift = nextLine.length + 1;
+  return {
+    value: next,
+    selStart: selStart + shift,
+    selEnd: selEnd + shift,
+  };
+}
+
+/**
+ * Smart URL paste over selection: when clipboard text matches `^https?://\S+$`
+ * and there is a non-empty selection, wraps the selected text as `[selected](url)`.
+ */
+export function handleSmartPaste(
+  pastedText: string,
+  value: string,
+  selStart: number,
+  selEnd: number
+): FormatEditResult | null {
+  if (selStart === selEnd) return null;
+  const url = pastedText.trim();
+  if (!/^https?:\/\/\S+$/i.test(url)) return null;
+
+  const selected = value.slice(selStart, selEnd);
+  if (!selected.trim()) return null;
+
+  // Preserve leading/trailing whitespace outside the link brackets
+  const leadWs = selected.match(/^\s*/)?.[0] ?? '';
+  const trailWs = selected.match(/\s*$/)?.[0] ?? '';
+  const core = selected.slice(leadWs.length, selected.length - trailWs.length);
+  if (!core || core.includes('\n')) return null;
+
+  const linkMd = `[${core}](${url})`;
+  const inserted = `${leadWs}${linkMd}${trailWs}`;
+  const next = value.slice(0, selStart) + inserted + value.slice(selEnd);
+  const caretEnd = selStart + leadWs.length + linkMd.length;
+
+  return {
+    value: next,
+    selStart: caretEnd,
+    selEnd: caretEnd,
+  };
+}
+
 export function applyFormatAction(
   action: FormatActionId,
   value: string,
@@ -420,11 +592,11 @@ export function applyFormatAction(
       };
     }
     case 'h1':
-      return applyHeading(value, selStart, selEnd, 1);
+      return toggleHeading(value, selStart, selEnd, 1);
     case 'h2':
-      return applyHeading(value, selStart, selEnd, 2);
+      return toggleHeading(value, selStart, selEnd, 2);
     case 'h3':
-      return applyHeading(value, selStart, selEnd, 3);
+      return toggleHeading(value, selStart, selEnd, 3);
     case 'quote':
       return toggleLinePrefix(value, selStart, selEnd, '> ', /^>\s?/);
     case 'bullet-list':
@@ -432,7 +604,12 @@ export function applyFormatAction(
     case 'numbered-list':
       return toggleNumberedList(value, selStart, selEnd);
     case 'divider': {
-      const lead = selStart > 0 && value[selStart - 1] !== '\n' ? '\n\n' : selStart > 1 && value[selStart - 2] !== '\n' ? '\n' : '';
+      const lead =
+        selStart > 0 && value[selStart - 1] !== '\n'
+          ? '\n\n'
+          : selStart > 1 && value[selStart - 2] !== '\n'
+            ? '\n'
+            : '';
       const trail = selEnd < value.length && value[selEnd] !== '\n' ? '\n\n' : '\n';
       const inserted = `${lead}---${trail}`;
       const next = value.slice(0, selStart) + inserted + value.slice(selEnd);
@@ -493,7 +670,7 @@ export function applyFormatAction(
 }
 
 /**
- * Smart List & Blockquote continuation on Enter.
+ * Smart List & Blockquote continuation on Enter (with automatic ordered-list renumbering).
  * Returns null if default Enter behavior should run.
  */
 export function handleSmartEnter(
@@ -515,6 +692,22 @@ export function handleSmartEnter(
       return { value: next, selStart: lineStart, selEnd: lineStart };
     }
     const nextPrefix = `\n${indent}${Number(numStr) + 1}. `;
+    const rawNext = value.slice(0, selStart) + nextPrefix + value.slice(selEnd);
+    const pos = selStart + nextPrefix.length;
+    const lineNum = rawNext.slice(0, pos).split('\n').length;
+    const renumbered = renumberOrderedListsAround(rawNext, lineNum);
+    return { value: renumbered, selStart: pos, selEnd: pos };
+  }
+
+  // Task list: "  - [ ] item" or "  - [x] item"
+  const taskMatch = lineUpToCaret.match(/^(\s*)([-*+])\s+\[[ xX]\]\s+(.*)$/);
+  if (taskMatch) {
+    const [, indent, bullet, body] = taskMatch;
+    if (body.trim() === '') {
+      const next = value.slice(0, lineStart) + value.slice(selStart);
+      return { value: next, selStart: lineStart, selEnd: lineStart };
+    }
+    const nextPrefix = `\n${indent}${bullet} [ ] `;
     const next = value.slice(0, selStart) + nextPrefix + value.slice(selEnd);
     const pos = selStart + nextPrefix.length;
     return { value: next, selStart: pos, selEnd: pos };
@@ -535,7 +728,7 @@ export function handleSmartEnter(
   }
 
   // Heading line: "# Title"
-  const headingPrefixMatch = lineUpToCaret.match(/^(#{1,4}\s+)$/);
+  const headingPrefixMatch = lineUpToCaret.match(/^(#{1,6}\s+)$/);
   if (headingPrefixMatch) {
     const lineEndIdx = value.indexOf('\n', selStart);
     const fullLineEnd = lineEndIdx === -1 ? value.length : lineEndIdx;
@@ -572,8 +765,17 @@ const WRAP_PAIRS: Record<string, string> = {
   '[': ']',
 };
 
+const AUTO_CLOSE_PAIRS: Record<string, string> = {
+  '(': ')',
+  '[': ']',
+  '"': '"',
+  '`': '`',
+};
+
+const CLOSING_SKIP_CHARS = new Set([')', ']', '"', '`']);
+
 /**
- * Wraps an active text selection when the user types *, _, `, ~, ", (, or [.
+ * Wraps an active text selection when the user types `*`, `_`, `` ` ``, `~`, `"`, `(`, or `[`.
  */
 export function handleSmartWrapKey(
   key: string,
@@ -591,6 +793,216 @@ export function handleSmartWrapKey(
     selStart: selStart + 1,
     selEnd: selEnd + 1,
   };
+}
+
+/**
+ * Auto-closes `(`, `[`, `"`, and `` ` `` when typing with a collapsed caret,
+ * and skips over an already-present closing delimiter on overtype.
+ */
+export function handleAutoClosePair(
+  key: string,
+  value: string,
+  selStart: number,
+  selEnd: number
+): FormatEditResult | null {
+  if (selStart !== selEnd) return null;
+
+  const prevChar = selStart > 0 ? value[selStart - 1] : '';
+  const nextChar = selStart < value.length ? value[selStart] : '';
+
+  // Overtype skip: typing closing char when cursor sits immediately before it
+  if (CLOSING_SKIP_CHARS.has(key) && nextChar === key && prevChar !== '\\') {
+    // For symmetric pairs (" or `), only skip if we're not starting a triple backtick fence
+    if (!(key === '`' && value.slice(Math.max(0, selStart - 2), selStart) === '``')) {
+      return {
+        value,
+        selStart: selStart + 1,
+        selEnd: selStart + 1,
+      };
+    }
+  }
+
+  const close = AUTO_CLOSE_PAIRS[key];
+  if (!close) return null;
+
+  // Never auto-close an escaped delimiter
+  if (prevChar === '\\') return null;
+
+  // Don't auto-close directly before a word character (e.g. typing `(` before `foo`)
+  if (nextChar && /[A-Za-z0-9]/.test(nextChar)) return null;
+
+  // For symmetric delimiters (`"` and `` ` ``), don't auto-close immediately after a word char or ```` ``` ````
+  if (key === '"' || key === '`') {
+    if (prevChar && /[A-Za-z0-9]/.test(prevChar)) return null;
+    if (key === '`' && value.slice(Math.max(0, selStart - 2), selStart) === '``') return null;
+  }
+
+  const next = value.slice(0, selStart) + key + close + value.slice(selEnd);
+  return {
+    value: next,
+    selStart: selStart + 1,
+    selEnd: selStart + 1,
+  };
+}
+
+/**
+ * Checks if character position `pos` inside `value` lies in a protected zone where
+ * smart typography (`--` -> `—`, `...` -> `…`) must NOT trigger:
+ * - Fenced code blocks (` ``` ` / `~~~`)
+ * - Inline code spans (`` `...` ``)
+ * - Fountain `[[notes]]`, `/* boneyard *\/`, or `INT./EXT.` scene headings
+ * - AV / Fountain `[...]` cue brackets
+ */
+function isInTypographyProtectedZone(
+  value: string,
+  pos: number,
+  docKind: DocKind = 'markdown'
+): boolean {
+  const before = value.slice(0, pos);
+  const linesBefore = before.split('\n');
+
+  // 1. Inside fenced code block
+  let inFence = false;
+  for (let i = 0; i < linesBefore.length - 1; i++) {
+    if (/^\s*(?:`{3,}|~{3,})/.test(linesBefore[i])) {
+      inFence = !inFence;
+    }
+  }
+  if (inFence) return true;
+
+  const currentLineBefore = linesBefore[linesBefore.length - 1] ?? '';
+
+  // 2. Inside inline code span on the current line (odd number of unescaped backticks)
+  let tickCount = 0;
+  for (let i = 0; i < currentLineBefore.length; i++) {
+    if (currentLineBefore[i] === '`' && (i === 0 || currentLineBefore[i - 1] !== '\\')) {
+      tickCount++;
+    }
+  }
+  if ((tickCount & 1) === 1) return true;
+
+  // 3. Inside [...] cue bracket on the current line (AV cues, Fountain notes, Markdown links)
+  const lastOpenBracket = currentLineBefore.lastIndexOf('[');
+  const lastCloseBracket = currentLineBefore.lastIndexOf(']');
+  if (lastOpenBracket !== -1 && lastOpenBracket > lastCloseBracket) {
+    if (docKind === 'av' || docKind === 'fountain') return true;
+    // Also skip inside Markdown `[...]` if it looks like an AV/Fountain bracket or note
+    if (currentLineBefore.slice(lastOpenBracket).startsWith('[[')) return true;
+  }
+
+  // 4. Fountain-specific zones: boneyard /* ... */ and scene headings
+  if (docKind === 'fountain') {
+    const lastBoneyardOpen = before.lastIndexOf('/*');
+    const lastBoneyardClose = before.lastIndexOf('*/');
+    if (lastBoneyardOpen !== -1 && lastBoneyardOpen > lastBoneyardClose) return true;
+    if (/^\s*(?:INT\.|EXT\.|EST\.|INT\.\/EXT\.|INT\/EXT\.|I\/E\.)/i.test(currentLineBefore)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Opt-in live smart typography on keystroke (`--` -> `—`, `...` -> `…`).
+ * Automatically skipped inside fenced/inline code blocks, horizontal rules (`---`),
+ * and Fountain/AV cue brackets.
+ */
+export function handleSmartTypography(
+  key: string,
+  value: string,
+  selStart: number,
+  selEnd: number,
+  docKind: DocKind = 'markdown'
+): FormatEditResult | null {
+  if (selStart !== selEnd) return null;
+  if (key !== '-' && key !== '.') return null;
+  if (isInTypographyProtectedZone(value, selStart, docKind)) return null;
+
+  const lineStart = value.lastIndexOf('\n', Math.max(0, selStart - 1)) + 1;
+  const lineBefore = value.slice(lineStart, selStart);
+
+  // `--` -> `—` (skip start-of-line `-` so typing `---` for horizontal rule / frontmatter still works)
+  if (key === '-') {
+    if (
+      selStart >= 1 &&
+      value[selStart - 1] === '-' &&
+      (selStart < 2 || value[selStart - 2] !== '-') &&
+      !/^\s*-$/.test(lineBefore)
+    ) {
+      const next = value.slice(0, selStart - 1) + '—' + value.slice(selEnd);
+      return { value: next, selStart, selEnd: selStart };
+    }
+  }
+
+  // `...` -> `…`
+  if (key === '.') {
+    if (
+      selStart >= 2 &&
+      value[selStart - 1] === '.' &&
+      value[selStart - 2] === '.' &&
+      (selStart < 3 || value[selStart - 3] !== '.')
+    ) {
+      const next = value.slice(0, selStart - 2) + '…' + value.slice(selEnd);
+      const pos = selStart - 1;
+      return { value: next, selStart: pos, selEnd: pos };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Batch smart typography conversion (`--` -> `—`, `...` -> `…`) for a full text block,
+ * skipping fenced code blocks, inline code, horizontal rules, and Fountain/AV cue brackets.
+ */
+export function applySmartTypographyToText(text: string, docKind: DocKind = 'markdown'): string {
+  const lines = text.split('\n');
+  let inFence = false;
+  let inBoneyard = false;
+
+  const out = lines.map((line) => {
+    const trimmed = line.trim();
+    if (/^(?:`{3,}|~{3,})/.test(trimmed)) {
+      inFence = !inFence;
+      return line;
+    }
+    if (inFence) return line;
+
+    if (docKind === 'fountain') {
+      if (inBoneyard) {
+        if (trimmed.includes('*/')) inBoneyard = false;
+        return line;
+      }
+      if (trimmed.startsWith('/*')) {
+        if (!trimmed.includes('*/')) inBoneyard = true;
+        return line;
+      }
+      if (/^(?:INT\.|EXT\.|EST\.|INT\.\/EXT\.|INT\/EXT\.|I\/E\.)/i.test(trimmed)) {
+        return line;
+      }
+    }
+
+    // Preserve horizontal rules & YAML frontmatter delimiters
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) return line;
+    if (docKind === 'av' && /^\[[^\]\n]+\]$/.test(trimmed)) return line;
+
+    // Split line by inline code & protected bracket spans so we only transform prose segments
+    const protectedRe =
+      docKind === 'av' || docKind === 'fountain'
+        ? /(`[^`\n]+`|\[\[[^\]\n]+\]\]|\[[^\]\n]+\])/g
+        : /(`[^`\n]+`|\[\[[^\]\n]+\]\])/g;
+
+    return line
+      .split(protectedRe)
+      .map((part, idx) => {
+        if (idx % 2 === 1) return part; // protected span
+        return part.replace(/(?<!-)(--)(?!-)/g, '—').replace(/(?<!\.)(\.\.\.)(?!\.)/g, '…');
+      })
+      .join('');
+  });
+
+  return out.join('\n');
 }
 
 /**

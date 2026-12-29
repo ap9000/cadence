@@ -17,9 +17,11 @@ import {
 } from 'lucide-react';
 import type { ConnectedAccount, ConnectionsState, LocalToolStatus, PublishProviderId } from '../types';
 import {
+  GithubSlowDownError,
   connectGithubCli,
   connectGoogleOAuth,
   disconnectProvider,
+  parseGithubSlowDownError,
   pollGithubDeviceFlow,
   saveProviderSecret,
   startGithubDeviceFlow,
@@ -83,11 +85,15 @@ export function ConnectionsTab({
   const [busy, setBusy] = useState<Partial<Record<PublishProviderId, boolean>>>({});
   const [feedback, setFeedback] = useState<Partial<Record<PublishProviderId, ProviderFeedback>>>({});
 
-  // Keep latest connections in a ref for async polling callbacks
+  // Keep latest connections & challenge in refs for async polling callbacks
   const connectionsRef = useRef(connections);
+  const challengeRef = useRef(deviceChallenge);
   useEffect(() => {
     connectionsRef.current = connections;
   }, [connections]);
+  useEffect(() => {
+    challengeRef.current = deviceChallenge;
+  }, [deviceChallenge]);
 
   const updateProvider = (provider: PublishProviderId, patch: Partial<ConnectedAccount>) => {
     const current = connectionsRef.current;
@@ -110,13 +116,14 @@ export function ConnectionsTab({
   };
 
   const checkGithubApproval = async (silentPending = false) => {
-    if (!deviceChallenge) return;
+    const currentChallenge = challengeRef.current;
+    if (!currentChallenge) return;
     const clientId = (connectionsRef.current.github.clientId || '').trim();
     if (!clientId) return;
 
     setPollingGithub(true);
     try {
-      const result = await pollGithubDeviceFlow(clientId, deviceChallenge.deviceCode);
+      const result = await pollGithubDeviceFlow(clientId, currentChallenge.deviceCode);
       setDeviceChallenge(null);
       updateProvider('github', {
         connected: true,
@@ -128,8 +135,32 @@ export function ConnectionsTab({
         text: `Connected GitHub as @${result.accountLabel}. Token stored in OS Keychain.`,
       });
     } catch (err) {
+      const slowDownSec =
+        err instanceof GithubSlowDownError ? err.intervalSec : parseGithubSlowDownError(err);
+      if (slowDownSec !== null) {
+        const nextInterval = Math.max((currentChallenge.interval || 5) + 5, slowDownSec);
+        setDeviceChallenge((prev) =>
+          prev && prev.deviceCode === currentChallenge.deviceCode
+            ? { ...prev, interval: nextInterval }
+            : prev
+        );
+        setProviderFeedback('github', {
+          ok: true,
+          text: `GitHub requested slower polling — backing off to every ${nextInterval}s while waiting for approval.`,
+        });
+        return;
+      }
+
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.toUpperCase().includes('PENDING') || msg.toLowerCase().includes('slow_down')) {
+        if (msg.toLowerCase().includes('slow_down')) {
+          const nextInterval = Math.max(10, (currentChallenge.interval || 5) + 5);
+          setDeviceChallenge((prev) =>
+            prev && prev.deviceCode === currentChallenge.deviceCode
+              ? { ...prev, interval: nextInterval }
+              : prev
+          );
+        }
         if (!silentPending) {
           setProviderFeedback('github', {
             ok: true,
@@ -439,6 +470,7 @@ export function ConnectionsTab({
     alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: 12,
+    flexWrap: 'wrap',
   };
 
   const providerTitleRowStyle: React.CSSProperties = {
@@ -461,7 +493,7 @@ export function ConnectionsTab({
   };
 
   const renderStatusBadge = (account: ConnectedAccount, provider: PublishProviderId) => (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
       {account.connected ? (
         <>
           <span
@@ -539,7 +571,10 @@ export function ConnectionsTab({
             <strong style={{ fontSize: 12.5, fontWeight: 600 }}>
               {inTauri ? 'OS Keychain Protection Active' : 'Browser Preview Storage Mode'}
             </strong>
-            <span className="diff-badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <span
+              className="diff-badge"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+            >
               <Lock size={10} />
               {inTauri ? 'OS Keychain' : 'Session Only'}
             </span>
@@ -564,14 +599,15 @@ export function ConnectionsTab({
                 Google Docs &amp; Drive
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                Push formatted prose, Courier screenplays, and 2-column AV tables directly to Google Docs.
+                Push formatted prose, Courier screenplays, and 2-column AV tables directly to Google
+                Docs.
               </div>
             </div>
           </div>
           {renderStatusBadge(connections.google, 'google')}
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+        <div className="modal-form-grid-2">
           <div className="field-group">
             <label className="field-label" htmlFor="conn-google-client-id">
               OAuth Desktop Client ID
@@ -603,7 +639,10 @@ export function ConnectionsTab({
 
         <div className="field-group">
           <label className="field-label" htmlFor="conn-google-client-secret">
-            OAuth Client Secret <span style={{ color: 'var(--ink-muted)', fontWeight: 400 }}>(optional — if required by your GCP Desktop client)</span>
+            OAuth Client Secret{' '}
+            <span style={{ color: 'var(--ink-muted)', fontWeight: 400 }}>
+              (optional — if required by your GCP Desktop client)
+            </span>
           </label>
           <input
             id="conn-google-client-secret"
@@ -652,14 +691,15 @@ export function ConnectionsTab({
                 GitHub
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                Commit Markdown with YAML frontmatter, open Pull Requests, or back up your workspace privately.
+                Commit Markdown with YAML frontmatter, open Pull Requests, or back up your workspace
+                privately.
               </div>
             </div>
           </div>
           {renderStatusBadge(connections.github, 'github')}
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 0.7fr 1fr', gap: 10 }}>
+        <div className="modal-form-grid-3">
           <div className="field-group">
             <label className="field-label" htmlFor="conn-github-repo">
               Default Blog Repository
@@ -704,13 +744,7 @@ export function ConnectionsTab({
         </div>
 
         {/* Auth method switcher */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: '1fr 1fr 1fr',
-            gap: 6,
-          }}
-        >
+        <div className="modal-form-grid-3">
           <button
             type="button"
             className={`provider-pill ${githubAuthMode === 'cli' ? 'is-active' : ''}`}
@@ -809,7 +843,8 @@ export function ConnectionsTab({
                 onChange={(e) => updateProvider('github', { clientId: e.target.value })}
               />
               <span className="field-help">
-                Enable &ldquo;Device Flow&rdquo; in your GitHub OAuth App settings (no client secret needed).
+                Enable &ldquo;Device Flow&rdquo; in your GitHub OAuth App settings (no client secret
+                needed).
               </span>
             </div>
 
@@ -907,6 +942,7 @@ export function ConnectionsTab({
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     gap: 10,
+                    flexWrap: 'wrap',
                     fontSize: 11.5,
                     color: 'var(--ink-secondary)',
                     borderTop: '1px solid var(--border-hairline)',
@@ -944,7 +980,7 @@ export function ConnectionsTab({
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 0.7fr', gap: 10 }}>
+            <div className="modal-form-grid-2">
               <div className="field-group">
                 <label className="field-label" htmlFor="conn-github-pat">
                   Personal Access Token
@@ -974,7 +1010,8 @@ export function ConnectionsTab({
               </div>
             </div>
             <span className="field-help">
-              Grant <code>repo</code> scope (or fine-grained Contents &amp; Pull Requests write access).
+              Grant <code>repo</code> scope (or fine-grained Contents &amp; Pull Requests write
+              access).
             </span>
             <div>
               <button
@@ -1006,14 +1043,15 @@ export function ConnectionsTab({
                 Ghost
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                Push semantic HTML drafts or live posts via Ghost Admin API (HS256 JWT signed locally).
+                Push semantic HTML drafts or live posts via Ghost Admin API (HS256 JWT signed
+                locally).
               </div>
             </div>
           </div>
           {renderStatusBadge(connections.ghost, 'ghost')}
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+        <div className="modal-form-grid-2">
           <div className="field-group">
             <label className="field-label" htmlFor="conn-ghost-url">
               Ghost Site URL
@@ -1091,7 +1129,7 @@ export function ConnectionsTab({
           {renderStatusBadge(connections.wordpress, 'wordpress')}
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.8fr', gap: 10 }}>
+        <div className="modal-form-grid-2">
           <div className="field-group">
             <label className="field-label" htmlFor="conn-wp-url">
               Site URL

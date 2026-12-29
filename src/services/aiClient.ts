@@ -1,15 +1,22 @@
 import type {
   AIProviderId,
   AIProviderSettings,
+  AiUsage,
+  CustomCheck,
+  DiffHunk,
+  DiffProposal,
   DocKind,
   EditorialActionId,
   LocalToolsReport,
+  MarginComment,
+  MarginCommentReply,
   MarginNote,
   VoiceProfile,
   WorkspaceDocument,
 } from '../types';
-import { isTauriRuntime } from './storage';
+import { computeDiffHunks, fnv1aHash } from './diffEngine';
 import { isRemoteCompanionCached, remoteAiComplete } from './remoteClient';
+import { isTauriRuntime } from './storage';
 import { computeCadenceStats } from './styleEngine';
 
 interface AiCompletePayload {
@@ -24,10 +31,21 @@ interface AiCompletePayload {
   baseUrl?: string;
 }
 
-interface AiCompleteResult {
+export interface AiCompleteResult {
   text: string;
   model: string;
   provider: AIProviderId;
+  usage?: AiUsage;
+  finishReason?: string;
+}
+
+export interface AiStreamChunkEvent {
+  requestId: string;
+  delta: string;
+  done: boolean;
+  usage?: AiUsage;
+  finishReason?: string;
+  error?: string;
 }
 
 export interface ProviderMeta {
@@ -39,6 +57,8 @@ export interface ProviderMeta {
   models: string[];
   docsUrl: string;
   description: string;
+  supportsCustomModel?: boolean;
+  supportsCustomBaseUrl?: boolean;
 }
 
 export const PROVIDER_CATALOG: Record<AIProviderId, ProviderMeta> = {
@@ -68,7 +88,7 @@ export const PROVIDER_CATALOG: Record<AIProviderId, ProviderMeta> = {
     kind: 'cli',
     requiresKey: false,
     placeholder: '',
-    models: ['default', 'gpt-5', 'o3'],
+    models: ['default', 'gpt-5.2', 'gpt-5-mini', 'o4-mini'],
     docsUrl: 'https://developers.openai.com/codex/cli',
     description: 'Uses your local `codex` CLI login in read-only exec mode.',
   },
@@ -78,7 +98,7 @@ export const PROVIDER_CATALOG: Record<AIProviderId, ProviderMeta> = {
     kind: 'cli',
     requiresKey: false,
     placeholder: '',
-    models: ['default', 'gemini-2.5-pro', 'gemini-2.5-flash'],
+    models: ['default', 'gemini-3-flash', 'gemini-3-pro', 'gemini-2.5-pro', 'gemini-2.5-flash'],
     docsUrl: 'https://geminicli.com',
     description: 'Uses your local `gemini` CLI login in headless mode.',
   },
@@ -88,7 +108,7 @@ export const PROVIDER_CATALOG: Record<AIProviderId, ProviderMeta> = {
     kind: 'local-server',
     requiresKey: false,
     placeholder: '',
-    models: ['llama3.2', 'qwen2.5', 'mistral', 'gemma3'],
+    models: ['llama3.2', 'qwen3', 'mistral', 'gemma3'],
     docsUrl: 'https://ollama.com',
     description: 'Runs open-weight models locally on your machine — 100% offline.',
   },
@@ -109,13 +129,17 @@ export const PROVIDER_CATALOG: Record<AIProviderId, ProviderMeta> = {
     requiresKey: false,
     placeholder: 'sk-or-v1-... (optional manual key)',
     models: [
-      'anthropic/claude-sonnet-4',
-      'google/gemini-2.5-pro',
-      'google/gemini-2.5-flash',
-      'openai/gpt-4.1',
+      'anthropic/claude-sonnet-4-6',
+      'anthropic/claude-opus-4-6',
+      'openai/gpt-5.2',
+      'google/gemini-3-flash',
+      'google/gemini-3-pro',
+      'deepseek/deepseek-r1',
     ],
+    supportsCustomModel: true,
     docsUrl: 'https://openrouter.ai',
-    description: 'One-click browser login (PKCE) for Claude, Gemini, and GPT with zero manual key copy.',
+    description:
+      'One-click browser login (PKCE) for Claude, Gemini, GPT, and DeepSeek — supports custom model routes.',
   },
   gemini: {
     label: 'Google Gemini API',
@@ -123,9 +147,9 @@ export const PROVIDER_CATALOG: Record<AIProviderId, ProviderMeta> = {
     kind: 'api-key',
     requiresKey: true,
     placeholder: 'AIza...',
-    models: ['gemini-2.5-flash', 'gemini-2.5-pro'],
+    models: ['gemini-3-flash', 'gemini-3-pro', 'gemini-2.5-flash', 'gemini-2.5-pro'],
     docsUrl: 'https://aistudio.google.com/apikey',
-    description: 'Direct BYOK Gemini API key.',
+    description: 'Direct BYOK Gemini API key (stored in OS Keychain on desktop).',
   },
   anthropic: {
     label: 'Anthropic API',
@@ -133,9 +157,14 @@ export const PROVIDER_CATALOG: Record<AIProviderId, ProviderMeta> = {
     kind: 'api-key',
     requiresKey: true,
     placeholder: 'sk-ant-...',
-    models: ['claude-sonnet-4-20250514', 'claude-3-7-sonnet-latest', 'claude-3-5-haiku-latest'],
+    models: [
+      'claude-sonnet-4-6',
+      'claude-opus-4-6',
+      'claude-haiku-4-5',
+      'claude-sonnet-4-20250514',
+    ],
     docsUrl: 'https://console.anthropic.com/settings/keys',
-    description: 'Direct BYOK Anthropic API key.',
+    description: 'Direct BYOK Anthropic API key (stored in OS Keychain on desktop).',
   },
   openai: {
     label: 'OpenAI API',
@@ -143,31 +172,112 @@ export const PROVIDER_CATALOG: Record<AIProviderId, ProviderMeta> = {
     kind: 'api-key',
     requiresKey: true,
     placeholder: 'sk-...',
-    models: ['gpt-4.1', 'gpt-4.1-mini', 'gpt-4o'],
+    models: ['gpt-5.2', 'gpt-5-mini', 'o4-mini', 'gpt-4.1'],
     docsUrl: 'https://platform.openai.com/api-keys',
-    description: 'Direct BYOK OpenAI API key.',
+    description: 'Direct BYOK OpenAI API key (stored in OS Keychain on desktop).',
+  },
+  'openai-compat': {
+    label: 'OpenAI-Compatible API',
+    shortLabel: 'Custom API',
+    kind: 'api-key',
+    requiresKey: false,
+    placeholder: 'sk-... (optional for local servers)',
+    models: [
+      'deepseek-chat',
+      'deepseek-reasoner',
+      'llama-3.3-70b-versatile',
+      'mistral-large-latest',
+    ],
+    supportsCustomBaseUrl: true,
+    supportsCustomModel: true,
+    docsUrl: 'https://platform.openai.com/docs/api-reference',
+    description:
+      'Any OpenAI-compatible endpoint (DeepSeek, Groq, Together, Mistral, vLLM, LiteLLM) with custom Base URL and Model ID.',
   },
 };
 
-export function isAIProviderReady(settings: AIProviderSettings): boolean {
+const ACTION_LABELS: Record<EditorialActionId, string> = {
+  'match-voice': 'Match Voice Profile',
+  tighten: 'Tighten Prose',
+  'punch-dialogue': 'Sharpen Dialogue',
+  'spoken-flow': 'Optimize Spoken Flow',
+  critique: 'Margin Critique',
+  custom: 'Custom Editorial Pass',
+};
+
+const MAX_PINNED_CONTEXT_TOTAL_CHARS = 10_000;
+const MAX_PINNED_CONTEXT_PER_DOC_CHARS = 3_500;
+const CONTEXT_WINDOW_HALF_CHARS = 900;
+
+export function resolveModelForProvider(
+  settings: AIProviderSettings,
+  provider: AIProviderId = settings.activeProvider
+): string {
+  const meta = PROVIDER_CATALOG[provider];
+  const configured = (settings.models[provider] || '').trim();
+  const customModel = (settings.customModel || '').trim();
+
+  if (provider === 'openai-compat') {
+    return customModel || configured || meta.models[0] || 'default';
+  }
+  if (provider === 'openrouter') {
+    if (!configured || configured === 'custom' || configured === '__custom__') {
+      return customModel || meta.models[0] || 'anthropic/claude-sonnet-4-6';
+    }
+    return configured;
+  }
+  return configured || meta.models[0] || 'default';
+}
+
+export function isAIProviderReady(
+  settings: AIProviderSettings,
+  localTools?: LocalToolsReport | null
+): boolean {
+  // Remote companion delegates AI to the paired desktop Cadence app's AI bridge
+  if (isRemoteCompanionCached()) {
+    return true;
+  }
+
   const provider = settings.activeProvider;
   const meta = PROVIDER_CATALOG[provider];
   if (!meta) return false;
+
   if (meta.kind === 'cli' || meta.kind === 'local-server') {
+    if (!isTauriRuntime()) return false;
+    if (localTools) {
+      const tool = localTools.tools.find((t) => t.id === provider);
+      if (tool) return Boolean(tool.ready);
+    }
     return true;
   }
+
   if (provider === 'openrouter') {
-    return Boolean(settings.openrouterConnected || (settings.keys[provider] || '').trim());
+    return Boolean(
+      settings.openrouterConnected ||
+        settings.keychainStatus?.openrouter ||
+        (settings.keys.openrouter || '').trim()
+    );
   }
-  return Boolean((settings.keys[provider] || '').trim());
+
+  if (provider === 'openai-compat') {
+    return Boolean((settings.customBaseUrl || '').trim());
+  }
+
+  return Boolean(settings.keychainStatus?.[provider] || (settings.keys[provider] || '').trim());
 }
 
-export async function detectLocalTools(): Promise<LocalToolsReport> {
+export async function detectLocalTools(
+  ollamaUrl?: string,
+  lmstudioUrl?: string
+): Promise<LocalToolsReport> {
   if (isTauriRuntime()) {
     const { invoke } = await import('@tauri-apps/api/core');
-    return invoke<LocalToolsReport>('detect_local_tools');
+    return invoke<LocalToolsReport>('detect_local_tools', {
+      ollamaUrl: ollamaUrl?.trim() || null,
+      lmstudioUrl: lmstudioUrl?.trim() || null,
+    });
   }
-  // Browser preview fallback: show clean non-installed state with helpful desktop note
+  // Browser preview fallback: clean non-installed state including export & git CLIs
   return {
     tools: [
       {
@@ -194,7 +304,7 @@ export async function detectLocalTools(): Promise<LocalToolsReport> {
         label: 'Codex CLI',
         installed: false,
         ready: false,
-        models: ['default', 'gpt-5', 'o3'],
+        models: ['default', 'gpt-5.2', 'gpt-5-mini', 'o4-mini'],
         hint: 'Auto-detected automatically in the Cadence desktop app.',
       },
       {
@@ -203,7 +313,7 @@ export async function detectLocalTools(): Promise<LocalToolsReport> {
         label: 'Gemini CLI',
         installed: false,
         ready: false,
-        models: ['default', 'gemini-2.5-pro', 'gemini-2.5-flash'],
+        models: ['default', 'gemini-3-flash', 'gemini-3-pro', 'gemini-2.5-pro'],
         hint: 'Auto-detected automatically in the Cadence desktop app.',
       },
       {
@@ -233,6 +343,33 @@ export async function detectLocalTools(): Promise<LocalToolsReport> {
         models: [],
         hint: 'Auto-detected automatically in the Cadence desktop app.',
       },
+      {
+        id: 'git',
+        kind: 'integration-cli',
+        label: 'Git',
+        installed: false,
+        ready: false,
+        models: [],
+        hint: 'Auto-detected automatically in the Cadence desktop app.',
+      },
+      {
+        id: 'pandoc',
+        kind: 'integration-cli',
+        label: 'Pandoc',
+        installed: false,
+        ready: false,
+        models: [],
+        hint: 'Optional local PDF/document engine in the Cadence desktop app.',
+      },
+      {
+        id: 'typst',
+        kind: 'integration-cli',
+        label: 'Typst',
+        installed: false,
+        ready: false,
+        models: [],
+        hint: 'Optional fast native PDF typesetter in the Cadence desktop app.',
+      },
     ],
     openrouterConnected: false,
     openrouterLabel: null,
@@ -256,35 +393,64 @@ export async function disconnectOpenRouterOAuth(): Promise<void> {
   await invoke<void>('oauth_disconnect', { provider: 'openrouter' });
 }
 
-export async function runAICompletion(
+export async function cancelAIRequest(requestId: string): Promise<boolean> {
+  if (!isTauriRuntime() || !requestId) return false;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<boolean>('ai_cancel', { requestId });
+  } catch {
+    return false;
+  }
+}
+
+function isOpenAIReasoningModel(model: string): boolean {
+  const lower = model.trim().toLowerCase();
+  const short = lower.split('/').pop() || lower;
+  return (
+    short.startsWith('o1') ||
+    short.startsWith('o3') ||
+    short.startsWith('o4') ||
+    short.startsWith('gpt-5')
+  );
+}
+
+function stripThinkBlocks(input: string): string {
+  return input.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+}
+
+function buildPayload(
   settings: AIProviderSettings,
   systemPrompt: string,
   userPrompt: string,
-  maxTokens = 2048
-): Promise<AiCompleteResult> {
-  if (isRemoteCompanionCached()) {
-    return remoteAiComplete({
-      systemPrompt,
-      userPrompt,
-      temperature: settings.temperature,
-      maxTokens,
-    });
-  }
-
+  maxTokens: number
+): { payload: AiCompletePayload; meta: ProviderMeta } {
   const provider = settings.activeProvider;
   const meta = PROVIDER_CATALOG[provider];
-  const apiKey = (settings.keys[provider] || '').trim();
-  const model = settings.models[provider] || meta.models[0] || 'default';
+  const rawKey = (settings.keys[provider] || '').trim();
+  const hasKeychain = Boolean(settings.keychainStatus?.[provider]);
+  const apiKey = rawKey || (isTauriRuntime() && hasKeychain ? '__keychain__' : '');
+  const model = resolveModelForProvider(settings, provider);
 
-  if (meta.requiresKey && !apiKey) {
+  if (meta.requiresKey && !rawKey && !(isTauriRuntime() && hasKeychain)) {
     throw new Error(
       `No API key configured for ${meta.label}. Open Settings (⌘,) to add a key or pick a detected local CLI.`
     );
   }
 
-  if (provider === 'openrouter' && !settings.openrouterConnected && !apiKey) {
+  if (
+    provider === 'openrouter' &&
+    !settings.openrouterConnected &&
+    !rawKey &&
+    !(isTauriRuntime() && hasKeychain)
+  ) {
     throw new Error(
       'OpenRouter is not connected yet. Open Settings (⌘,) and click "Sign in with OpenRouter".'
+    );
+  }
+
+  if (provider === 'openai-compat' && !(settings.customBaseUrl || '').trim()) {
+    throw new Error(
+      'Enter a Base URL for your OpenAI-compatible provider (e.g. https://api.deepseek.com/v1) in Settings (⌘,).'
     );
   }
 
@@ -293,7 +459,9 @@ export async function runAICompletion(
       ? settings.localEndpoints?.ollama
       : provider === 'lmstudio'
         ? settings.localEndpoints?.lmstudio
-        : undefined;
+        : provider === 'openai-compat'
+          ? settings.customBaseUrl?.trim()
+          : undefined;
 
   const payload: AiCompletePayload = {
     provider,
@@ -306,6 +474,39 @@ export async function runAICompletion(
     cliPath: settings.cliPaths?.[provider],
     baseUrl,
   };
+
+  return { payload, meta };
+}
+
+function resolveOpenAICompatUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  if (/\/chat\/completions$/i.test(trimmed)) return trimmed;
+  if (/\/v\d+$/i.test(trimmed)) return `${trimmed}/chat/completions`;
+  return `${trimmed}/v1/chat/completions`;
+}
+
+export async function runAICompletion(
+  settings: AIProviderSettings,
+  systemPrompt: string,
+  userPrompt: string,
+  maxTokens = 2048,
+  signal?: AbortSignal
+): Promise<AiCompleteResult> {
+  if (signal?.aborted) {
+    throw new DOMException('AI request aborted.', 'AbortError');
+  }
+
+  if (isRemoteCompanionCached()) {
+    return remoteAiComplete({
+      systemPrompt,
+      userPrompt,
+      temperature: settings.temperature,
+      maxTokens,
+    });
+  }
+
+  const { payload, meta } = buildPayload(settings, systemPrompt, userPrompt, maxTokens);
+  const { provider, apiKey, model } = payload;
 
   if (isTauriRuntime()) {
     const { invoke } = await import('@tauri-apps/api/core');
@@ -320,12 +521,17 @@ export async function runAICompletion(
 
   // Browser preview fallback (direct BYOK request)
   if (provider === 'gemini') {
+    // Always pass Gemini API key via x-goog-api-key header (never in URL query params)
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    )}:generateContent`;
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
@@ -337,12 +543,26 @@ export async function runAICompletion(
     const text = (data?.candidates?.[0]?.content?.parts || [])
       .map((p: { text?: string }) => p.text || '')
       .join('');
-    return { text, model, provider };
+    const usage: AiUsage | undefined = data?.usageMetadata
+      ? {
+          inputTokens: data.usageMetadata.promptTokenCount,
+          outputTokens: data.usageMetadata.candidatesTokenCount,
+          finishReason: data?.candidates?.[0]?.finishReason,
+        }
+      : undefined;
+    return {
+      text: stripThinkBlocks(text),
+      model,
+      provider,
+      usage,
+      finishReason: data?.candidates?.[0]?.finishReason,
+    };
   }
 
   if (provider === 'anthropic') {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
+      signal,
       headers: {
         'Content-Type': 'application/json',
         'x-api-key': apiKey,
@@ -360,12 +580,26 @@ export async function runAICompletion(
     const data = await res.json();
     if (!res.ok) throw new Error(data?.error?.message || `Anthropic HTTP ${res.status}`);
     const text = (data?.content || []).map((b: { text?: string }) => b.text || '').join('');
-    return { text, model, provider };
+    const usage: AiUsage | undefined = data?.usage
+      ? {
+          inputTokens: data.usage.input_tokens,
+          outputTokens: data.usage.output_tokens,
+          finishReason: data.stop_reason,
+        }
+      : undefined;
+    return {
+      text: stripThinkBlocks(text),
+      model,
+      provider,
+      usage,
+      finishReason: data?.stop_reason,
+    };
   }
 
   if (provider === 'openrouter') {
     const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
+      signal,
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
@@ -385,30 +619,148 @@ export async function runAICompletion(
     const data = await res.json();
     if (!res.ok) throw new Error(data?.error?.message || `OpenRouter HTTP ${res.status}`);
     const text = data?.choices?.[0]?.message?.content || '';
-    return { text, model, provider };
+    const usage: AiUsage | undefined = data?.usage
+      ? {
+          inputTokens: data.usage.prompt_tokens,
+          outputTokens: data.usage.completion_tokens,
+          finishReason: data?.choices?.[0]?.finish_reason,
+        }
+      : undefined;
+    return {
+      text: stripThinkBlocks(text),
+      model,
+      provider,
+      usage,
+      finishReason: data?.choices?.[0]?.finish_reason,
+    };
   }
 
-  const res = await fetch('https://api.openai.com/v1/chat/completions', {
+  // OpenAI or OpenAI-compatible endpoint
+  const endpoint =
+    provider === 'openai-compat' && payload.baseUrl
+      ? resolveOpenAICompatUrl(payload.baseUrl)
+      : 'https://api.openai.com/v1/chat/completions';
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+  const reasoning = provider === 'openai' && isOpenAIReasoningModel(model);
+  const bodyObj: Record<string, unknown> = {
+    model,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+  };
+  if (reasoning) {
+    bodyObj.max_completion_tokens = maxTokens;
+  } else {
+    bodyObj.max_tokens = maxTokens;
+    bodyObj.temperature = settings.temperature;
+  }
+
+  const res = await fetch(endpoint, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      temperature: settings.temperature,
-      max_tokens: maxTokens,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-    }),
+    signal,
+    headers,
+    body: JSON.stringify(bodyObj),
   });
   const data = await res.json();
-  if (!res.ok) throw new Error(data?.error?.message || `OpenAI HTTP ${res.status}`);
+  if (!res.ok) {
+    throw new Error(
+      data?.error?.message ||
+        `${provider === 'openai-compat' ? 'Custom API' : 'OpenAI'} HTTP ${res.status}`
+    );
+  }
   const text = data?.choices?.[0]?.message?.content || '';
-  return { text, model, provider };
+  const usage: AiUsage | undefined = data?.usage
+    ? {
+        inputTokens: data.usage.prompt_tokens,
+        outputTokens: data.usage.completion_tokens,
+        finishReason: data?.choices?.[0]?.finish_reason,
+      }
+    : undefined;
+  return {
+    text: stripThinkBlocks(text),
+    model,
+    provider,
+    usage,
+    finishReason: data?.choices?.[0]?.finish_reason,
+  };
 }
+
+export async function runAICompletionStream(
+  settings: AIProviderSettings,
+  systemPrompt: string,
+  userPrompt: string,
+  options?: {
+    maxTokens?: number;
+    onDelta?: (delta: string, accumulated: string) => void;
+    signal?: AbortSignal;
+  }
+): Promise<AiCompleteResult> {
+  const maxTokens = options?.maxTokens ?? 2048;
+  const onDelta = options?.onDelta;
+  const signal = options?.signal;
+
+  if (signal?.aborted) {
+    throw new DOMException('AI request aborted.', 'AbortError');
+  }
+
+  // In Remote Companion or browser mode, cleanly fall back to runAICompletion
+  if (isRemoteCompanionCached() || !isTauriRuntime()) {
+    const res = await runAICompletion(settings, systemPrompt, userPrompt, maxTokens, signal);
+    if (res.text) {
+      onDelta?.(res.text, res.text);
+    }
+    return res;
+  }
+
+  const { payload } = buildPayload(settings, systemPrompt, userPrompt, maxTokens);
+  const requestId = `ai-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  const [{ invoke }, { listen }] = await Promise.all([
+    import('@tauri-apps/api/core'),
+    import('@tauri-apps/api/event'),
+  ]);
+
+  let accumulated = '';
+  const unlisten = await listen<AiStreamChunkEvent>('cadence://ai-chunk', (event) => {
+    const chunk = event.payload;
+    if (!chunk || chunk.requestId !== requestId) return;
+    if (chunk.delta) {
+      accumulated += chunk.delta;
+      onDelta?.(chunk.delta, accumulated);
+    }
+  });
+
+  const handleAbort = () => {
+    void invoke<boolean>('ai_cancel', { requestId }).catch(() => {});
+  };
+  signal?.addEventListener('abort', handleAbort, { once: true });
+
+  try {
+    if (signal?.aborted) {
+      handleAbort();
+      throw new DOMException('AI request aborted.', 'AbortError');
+    }
+    const res = await invoke<AiCompleteResult>('ai_complete_stream', {
+      requestId,
+      req: payload,
+    });
+    if (res.text && !accumulated) {
+      onDelta?.(res.text, res.text);
+    }
+    return res;
+  } finally {
+    unlisten();
+    signal?.removeEventListener('abort', handleAbort);
+  }
+}
+
+// ================= PROMPT BUILDERS & ROBUST JSON EXTRACTION =================
 
 function buildVoiceBlock(voice?: VoiceProfile): string {
   if (!voice) {
@@ -431,9 +783,18 @@ function buildVoiceBlock(voice?: VoiceProfile): string {
 
 function buildContextBlock(contextDocs: WorkspaceDocument[]): string {
   if (!contextDocs.length) return '';
-  const blocks = contextDocs.map(
-    (doc) => `--- PINNED CONTEXT: ${doc.path} ---\n${doc.content.slice(0, 3500)}`
-  );
+  let remainingBudget = MAX_PINNED_CONTEXT_TOTAL_CHARS;
+  const blocks: string[] = [];
+
+  for (const doc of contextDocs) {
+    if (remainingBudget <= 200) break;
+    const perDocLimit = Math.min(MAX_PINNED_CONTEXT_PER_DOC_CHARS, remainingBudget);
+    const slice = doc.content.slice(0, perDocLimit);
+    remainingBudget -= slice.length;
+    blocks.push(`--- PINNED CONTEXT: ${doc.path} ---\n${slice}`);
+  }
+
+  if (!blocks.length) return '';
   return `\nREFERENCE PROJECT CONTEXT (respect character voices, facts, and notes below):\n${blocks.join('\n\n')}\n`;
 }
 
@@ -447,17 +808,152 @@ function formatGuidance(kind: DocKind): string {
   return 'FORMAT: Plain Markdown prose. Preserve headings, emphasis, and paragraph structure. Never wrap output in Markdown code fences.';
 }
 
-export async function runEditorialPass(params: {
-  settings: AIProviderSettings;
+/**
+ * Slices a balanced ±900-char surrounding context window centered around `[startOffset, endOffset]`
+ * rather than truncating from Page 1 (`content.slice(0, 1400)`).
+ */
+export function buildSurroundingContextWindow(
+  fullOrExcerpt: string,
+  passage: string,
+  startOffset?: number,
+  endOffset?: number
+): string {
+  if (!fullOrExcerpt || fullOrExcerpt === passage) return '';
+
+  let start = startOffset;
+  let end = endOffset;
+
+  if (
+    typeof start !== 'number' ||
+    typeof end !== 'number' ||
+    start < 0 ||
+    end > fullOrExcerpt.length ||
+    end < start
+  ) {
+    const idx = passage ? fullOrExcerpt.indexOf(passage) : -1;
+    if (idx !== -1) {
+      start = idx;
+      end = idx + passage.length;
+    } else {
+      return fullOrExcerpt.slice(0, CONTEXT_WINDOW_HALF_CHARS * 2);
+    }
+  }
+
+  const beforeStart = Math.max(0, start - CONTEXT_WINDOW_HALF_CHARS);
+  const afterEnd = Math.min(fullOrExcerpt.length, end + CONTEXT_WINDOW_HALF_CHARS);
+  const before = fullOrExcerpt.slice(beforeStart, start).trim();
+  const after = fullOrExcerpt.slice(end, afterEnd).trim();
+
+  if (!before && !after) return '';
+  const parts: string[] = [];
+  if (before) {
+    parts.push(`${beforeStart > 0 ? '…' : ''}${before}`);
+  }
+  parts.push('[... PASSAGE TO REVISE ...]');
+  if (after) {
+    parts.push(`${after}${afterEnd < fullOrExcerpt.length ? '…' : ''}`);
+  }
+  return parts.join('\n\n');
+}
+
+function computeDynamicMaxTokens(passage: string, floor = 2048): number {
+  const estimated = Math.ceil(passage.length / 2.2) + 512;
+  return Math.min(8192, Math.max(floor, estimated));
+}
+
+/**
+ * Extracts a JSON object or array from model output using:
+ * 1. Direct parse after stripping `<think>` blocks and markdown code fences
+ * 2. String-aware brace/bracket-balanced scanning to recover JSON embedded in prose
+ */
+export function extractJsonFromText<T>(raw: string, expected: 'object' | 'array'): T | null {
+  const stripped = stripThinkBlocks(raw).trim();
+  const unfenced = stripped
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  const matchesExpected = (val: unknown): val is T => {
+    if (expected === 'array') return Array.isArray(val);
+    return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+  };
+
+  try {
+    const direct = JSON.parse(unfenced) as unknown;
+    if (matchesExpected(direct)) return direct;
+  } catch {
+    // Fall through to balanced scan
+  }
+
+  const openChar = expected === 'array' ? '[' : '{';
+  const closeChar = expected === 'array' ? ']' : '}';
+
+  for (let i = 0; i < stripped.length; i++) {
+    if (stripped[i] !== openChar) continue;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+
+    for (let j = i; j < stripped.length; j++) {
+      const ch = stripped[j];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === openChar) {
+        depth++;
+      } else if (ch === closeChar) {
+        depth--;
+        if (depth === 0) {
+          const candidate = stripped.slice(i, j + 1);
+          try {
+            const parsed = JSON.parse(candidate) as unknown;
+            if (matchesExpected(parsed)) return parsed;
+          } catch {
+            // Try next balanced candidate
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+function buildEditorialPrompts(params: {
   action: EditorialActionId;
   docKind: DocKind;
   passage: string;
   surroundingExcerpt: string;
+  fullContent?: string;
+  startOffset?: number;
+  endOffset?: number;
   voice?: VoiceProfile;
   contextDocs: WorkspaceDocument[];
   customInstruction?: string;
-}): Promise<{ proposedText: string; rationale: string; provider: AIProviderId; model: string }> {
-  const { settings, action, docKind, passage, surroundingExcerpt, voice, contextDocs, customInstruction } = params;
+}): { systemPrompt: string; userPrompt: string; maxTokens: number } {
+  const {
+    action,
+    docKind,
+    passage,
+    surroundingExcerpt,
+    fullContent,
+    startOffset,
+    endOffset,
+    voice,
+    contextDocs,
+    customInstruction,
+  } = params;
 
   const actionDirectives: Record<EditorialActionId, string> = {
     'match-voice':
@@ -481,39 +977,188 @@ export async function runEditorialPass(params: {
     'Return ONLY a JSON object with keys "revised" (string: the revised passage only) and "rationale" (string: 1 concise sentence explaining the editorial edit). No markdown code fences.',
   ].join('\n\n');
 
+  const contextWindow = buildSurroundingContextWindow(
+    fullContent ?? surroundingExcerpt,
+    passage,
+    startOffset,
+    endOffset
+  );
+
   const userPrompt = [
     `EDITORIAL TASK: ${actionDirectives[action]}`,
-    surroundingExcerpt && surroundingExcerpt !== passage
-      ? `SURROUNDING CONTEXT (do not repeat in output):\n"""\n${surroundingExcerpt.slice(0, 1400)}\n"""`
+    contextWindow
+      ? `SURROUNDING CONTEXT (do not repeat in output):\n"""\n${contextWindow}\n"""`
       : '',
     `PASSAGE TO REVISE:\n"""\n${passage}\n"""`,
   ]
     .filter(Boolean)
     .join('\n\n');
 
-  const res = await runAICompletion(settings, systemPrompt, userPrompt, 2048);
-  const cleaned = res.text.trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+  const maxTokens = computeDynamicMaxTokens(passage, 2048);
+  return { systemPrompt, userPrompt, maxTokens };
+}
 
-  try {
-    const parsed = JSON.parse(cleaned) as { revised?: string; rationale?: string };
-    if (typeof parsed.revised === 'string' && parsed.revised.trim()) {
-      return {
-        proposedText: parsed.revised.trim(),
-        rationale: parsed.rationale?.trim() || 'Edited to sharpen cadence and voice.',
-        provider: res.provider,
-        model: res.model,
-      };
-    }
-  } catch {
-    // Graceful fallback if model returned plain revised text
+function parseEditorialResponse(
+  rawText: string
+): { proposedText: string; rationale: string } {
+  const parsed = extractJsonFromText<{ revised?: string; rationale?: string }>(rawText, 'object');
+  if (parsed && typeof parsed.revised === 'string' && parsed.revised.trim()) {
+    return {
+      proposedText: parsed.revised.trim(),
+      rationale: parsed.rationale?.trim() || 'Edited to sharpen cadence and voice.',
+    };
   }
-
+  const cleaned = stripThinkBlocks(rawText)
+    .trim()
+    .replace(/^```(?:json|markdown|fountain)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
   return {
     proposedText: cleaned,
     rationale: 'Suggested editorial revision.',
+  };
+}
+
+export async function runEditorialPass(params: {
+  settings: AIProviderSettings;
+  action: EditorialActionId;
+  docKind: DocKind;
+  passage: string;
+  surroundingExcerpt: string;
+  fullContent?: string;
+  startOffset?: number;
+  endOffset?: number;
+  voice?: VoiceProfile;
+  contextDocs: WorkspaceDocument[];
+  customInstruction?: string;
+}): Promise<{
+  proposedText: string;
+  rationale: string;
+  provider: AIProviderId;
+  model: string;
+  usage?: AiUsage;
+  hunks?: DiffHunk[];
+  baseContentHash?: string;
+}> {
+  const { systemPrompt, userPrompt, maxTokens } = buildEditorialPrompts(params);
+  const res = await runAICompletion(params.settings, systemPrompt, userPrompt, maxTokens);
+  const { proposedText, rationale } = parseEditorialResponse(res.text);
+  const usage: AiUsage | undefined =
+    res.usage || res.finishReason
+      ? {
+          ...(res.usage || {}),
+          finishReason: res.usage?.finishReason ?? res.finishReason,
+        }
+      : undefined;
+
+  return {
+    proposedText,
+    rationale,
     provider: res.provider,
     model: res.model,
+    usage,
+    hunks: computeDiffHunks(params.passage, proposedText),
+    baseContentHash: fnv1aHash(params.fullContent ?? params.surroundingExcerpt ?? params.passage),
   };
+}
+
+export async function runEditorialPassStream(
+  params: {
+    settings: AIProviderSettings;
+    action: EditorialActionId;
+    docKind: DocKind;
+    passage: string;
+    surroundingExcerpt?: string;
+    fullContent?: string;
+    startOffset?: number;
+    endOffset?: number;
+    docPath?: string;
+    voice?: VoiceProfile;
+    contextDocs: WorkspaceDocument[];
+    customInstruction?: string;
+  },
+  hooks?: {
+    onDelta?: (delta: string, accumulated: string) => void;
+    signal?: AbortSignal;
+  }
+): Promise<DiffProposal> {
+  const surroundingExcerpt = params.surroundingExcerpt ?? params.fullContent ?? params.passage;
+  const { systemPrompt, userPrompt, maxTokens } = buildEditorialPrompts({
+    ...params,
+    surroundingExcerpt,
+  });
+
+  const res = await runAICompletionStream(params.settings, systemPrompt, userPrompt, {
+    maxTokens,
+    onDelta: hooks?.onDelta,
+    signal: hooks?.signal,
+  });
+
+  const { proposedText, rationale } = parseEditorialResponse(res.text);
+  const baseDoc = params.fullContent ?? surroundingExcerpt;
+  const startOffset =
+    typeof params.startOffset === 'number'
+      ? params.startOffset
+      : Math.max(0, baseDoc.indexOf(params.passage));
+  const endOffset =
+    typeof params.endOffset === 'number' ? params.endOffset : startOffset + params.passage.length;
+
+  const usage: AiUsage | undefined =
+    res.usage || res.finishReason
+      ? {
+          ...(res.usage || {}),
+          finishReason: res.usage?.finishReason ?? res.finishReason,
+        }
+      : undefined;
+
+  return {
+    id: `diff-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    action: params.action,
+    label: ACTION_LABELS[params.action] || 'Editorial Pass',
+    originalText: params.passage,
+    proposedText,
+    startOffset,
+    endOffset,
+    rationale,
+    provider: res.provider,
+    model: res.model,
+    docPath: params.docPath,
+    baseContentHash: fnv1aHash(baseDoc),
+    hunks: computeDiffHunks(params.passage, proposedText),
+    usage,
+  };
+}
+
+// ================= MARGIN CRITIQUE, CUSTOM CHECKS & THREAD REPLIES =================
+
+function findQuoteLineHint(content: string, quote: string): number | undefined {
+  const cleanQuote = quote.trim();
+  if (!cleanQuote) return undefined;
+
+  const lines = content.split('\n');
+  // 1. Exact substring search on a single line
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].includes(cleanQuote)) return i + 1;
+  }
+  // 2. Case-insensitive single-line match
+  const lowerQuote = cleanQuote.toLowerCase();
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].toLowerCase().includes(lowerQuote)) return i + 1;
+  }
+  // 3. Full-document match (handles multi-line quotes)
+  const docIdx = content.toLowerCase().indexOf(lowerQuote);
+  if (docIdx !== -1) {
+    return content.slice(0, docIdx).split('\n').length;
+  }
+  // 4. Anchor by first 4 significant words
+  const words = lowerQuote.split(/\s+/).filter((w) => w.length > 2).slice(0, 4);
+  if (words.length >= 2) {
+    const phrase = words.join(' ');
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].toLowerCase().includes(phrase)) return i + 1;
+    }
+  }
+  return undefined;
 }
 
 export async function runMarginCritique(params: {
@@ -537,20 +1182,126 @@ export async function runMarginCritique(params: {
   const res = await runAICompletion(
     settings,
     systemPrompt,
-    `DRAFT TO CRITIQUE:\n"""\n${passage.slice(0, 8000)}\n"""`,
-    1600
+    `DRAFT TO CRITIQUE:\n"""\n${passage.slice(0, 12000)}\n"""`,
+    2048
   );
 
-  const cleaned = res.text.trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-  const parsed = JSON.parse(cleaned) as Array<Omit<MarginNote, 'id'>>;
+  const parsed = extractJsonFromText<Array<Partial<Omit<MarginNote, 'id'>>>>(res.text, 'array');
+  if (!parsed) {
+    throw new Error('Could not parse margin critique notes from the AI response. Please try again.');
+  }
+
   return parsed.slice(0, 6).map((item, idx) => ({
     id: `mn-${Date.now()}-${idx}`,
-    quote: String(item.quote || '').slice(0, 120),
+    quote: String(item.quote || '').slice(0, 140),
     note: String(item.note || ''),
-    severity: (['voice', 'pacing', 'clarity', 'subtext'].includes(item.severity)
+    severity: (['voice', 'pacing', 'clarity', 'subtext'].includes(String(item.severity))
       ? item.severity
       : 'voice') as MarginNote['severity'],
   }));
+}
+
+export async function runCustomCheck(
+  doc: WorkspaceDocument,
+  check: CustomCheck,
+  settings: AIProviderSettings,
+  voice?: VoiceProfile,
+  contextDocs: WorkspaceDocument[] = []
+): Promise<MarginComment[]> {
+  const systemPrompt = [
+    `You are Cadence running the custom editorial check: "${check.name}".`,
+    `CHECK CRITERIA: ${check.instruction}`,
+    'Leave concise, specific margin comments anchored to exact quotes from the draft. Do NOT rewrite the full document.',
+    formatGuidance(doc.kind),
+    buildVoiceBlock(voice),
+    buildContextBlock(contextDocs),
+    'Return ONLY a JSON array of 2 to 6 objects: [{"quote": "exact short excerpt (4-14 words verbatim from draft)", "body": "specific actionable feedback (1-2 sentences)"}]. If nothing needs flagging, return []. No markdown code fences.',
+  ].join('\n\n');
+
+  const res = await runAICompletion(
+    settings,
+    systemPrompt,
+    `DOCUMENT (${doc.path}):\n"""\n${doc.content.slice(0, 16000)}\n"""`,
+    2048
+  );
+
+  const parsed = extractJsonFromText<Array<{ quote?: string; body?: string; note?: string }>>(
+    res.text,
+    'array'
+  );
+  if (!parsed) {
+    throw new Error(`Could not parse findings for "${check.name}". Please try again.`);
+  }
+
+  const now = Date.now();
+  return parsed
+    .filter((item) => (item.body || item.note || '').trim().length > 0)
+    .slice(0, 8)
+    .map((item, idx) => {
+      const quote = String(item.quote || '').trim().slice(0, 160);
+      return {
+        id: `mc-${now}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        quote,
+        lineHint: findQuoteLineHint(doc.content, quote),
+        body: String(item.body || item.note || '').trim(),
+        author: 'ai' as const,
+        resolved: false,
+        createdAt: now + idx,
+        replies: [],
+        checkName: check.name,
+      };
+    });
+}
+
+export async function replyToMarginComment(params: {
+  doc: WorkspaceDocument;
+  comment: MarginComment;
+  userReply: string;
+  settings: AIProviderSettings;
+  voice?: VoiceProfile;
+  contextDocs?: WorkspaceDocument[];
+}): Promise<MarginCommentReply> {
+  const { doc, comment, userReply, settings, voice, contextDocs = [] } = params;
+  const quoteIdx = comment.quote ? doc.content.indexOf(comment.quote) : -1;
+  const localExcerpt =
+    quoteIdx !== -1
+      ? doc.content.slice(
+          Math.max(0, quoteIdx - 600),
+          Math.min(doc.content.length, quoteIdx + comment.quote.length + 600)
+        )
+      : doc.content.slice(0, 1600);
+
+  const threadHistory = [
+    `[${comment.author === 'ai' ? 'Editor' : 'Writer'}]: ${comment.body}`,
+    ...(comment.replies || []).map(
+      (r) => `[${r.author === 'ai' ? 'Editor' : 'Writer'}]: ${r.body}`
+    ),
+    `[Writer]: ${userReply.trim()}`,
+  ].join('\n');
+
+  const systemPrompt = [
+    'You are Cadence, a sharp, concise line editor replying in a margin comment thread.',
+    'Keep replies brief (2–4 sentences), concrete, and directly responsive to the writer’s note. Offer an optional 1-line suggested phrasing only if helpful.',
+    formatGuidance(doc.kind),
+    buildVoiceBlock(voice),
+    buildContextBlock(contextDocs),
+  ].join('\n\n');
+
+  const userPrompt = [
+    comment.quote ? `ANCHORED QUOTE:\n"${comment.quote}"` : '',
+    `LOCAL DRAFT EXCERPT:\n"""\n${localExcerpt}\n"""`,
+    `MARGIN THREAD:\n${threadHistory}`,
+    'Write the next concise Editor reply in plain text (no JSON, no speaker prefix).',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const res = await runAICompletion(settings, systemPrompt, userPrompt, 1024);
+  return {
+    author: 'ai',
+    body: stripThinkBlocks(res.text).trim() || 'Noted — keeping that nuance intact.',
+    createdAt: Date.now(),
+  };
 }
 
 export async function extractVoiceFromSample(
@@ -582,7 +1333,7 @@ export async function extractVoiceFromSample(
             : 'Grounded, personal editorial prose.',
       rhythm: `Average ${stats.avgSentenceLength} words per sentence with ${stats.sentenceLengthVariance} pacing across ${stats.paragraphs} paragraphs.`,
       povAndDiction: 'Preserve the exact diction and sentence cadence found in the reference excerpt.',
-      bannedPatterns: ['delve into', 'game-changer', 'tapestry', 'in today\'s fast-paced world'],
+      bannedPatterns: ['delve into', 'game-changer', 'tapestry', "in today's fast-paced world"],
       sampleExcerpt: firstCleanPara.slice(0, 260),
       isCharacterVoice: docKind === 'fountain',
     };
@@ -595,11 +1346,11 @@ export async function extractVoiceFromSample(
     settings,
     systemPrompt,
     `SAMPLE TITLE: ${sampleTitle}\nFORMAT: ${docKind}\n\nSAMPLE TEXT:\n"""\n${sampleContent.slice(0, 6000)}\n"""`,
-    1200
+    1400
   );
 
-  const cleaned = res.text.trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-  const parsed = JSON.parse(cleaned) as Partial<Omit<VoiceProfile, 'id'>>;
+  const parsed =
+    extractJsonFromText<Partial<Omit<VoiceProfile, 'id'>>>(res.text, 'object') || {};
   return {
     name: parsed.name || `${sampleTitle.replace(/\.[^.]+$/, '')} Voice`,
     tagline: parsed.tagline || 'Distilled from your writing sample',

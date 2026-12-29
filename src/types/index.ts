@@ -1,8 +1,10 @@
 export type DocKind = 'markdown' | 'fountain' | 'av';
+export type DocumentKind = DocKind;
 
 export type ThemeMode = 'paper' | 'light' | 'graphite' | 'midnight';
 
-export type EditorFont = 'mono' | 'serif' | 'sans';
+export type EditorFont = 'mono' | 'serif' | 'sans' | 'quattro';
+export type FontFamily = EditorFont;
 
 export type FocusMode = 'off' | 'sentence' | 'paragraph';
 
@@ -16,9 +18,21 @@ export type AIProviderId =
   | 'openrouter'
   | 'gemini'
   | 'anthropic'
-  | 'openai';
+  | 'openai'
+  | 'openai-compat';
+export type AIProvider = AIProviderId;
 
 export type PublishProviderId = 'google' | 'github' | 'ghost' | 'wordpress';
+
+export type ExportFormat =
+  | 'pdf'
+  | 'docx'
+  | 'fdx'
+  | 'epub'
+  | 'html'
+  | 'fountain'
+  | 'markdown'
+  | 'srt';
 
 export interface LocalToolStatus {
   id: string;
@@ -52,9 +66,11 @@ export interface WorkspaceDocument {
 export interface AuthorshipSpan {
   startLine: number;
   endLine: number;
-  source: 'ai-assisted';
+  source?: 'ai-assisted' | 'ai' | 'paste';
   provider?: AIProviderId;
   timestamp: string;
+  lineHash?: string;
+  snippet?: string;
 }
 
 export interface PublicationRecord {
@@ -65,6 +81,49 @@ export interface PublicationRecord {
   status: 'draft' | 'published';
 }
 
+export interface ShelfItem {
+  id: string;
+  title: string;
+  text: string;
+  createdAt: number;
+  sourceHeading?: string;
+}
+
+export interface MarginCommentReply {
+  author: 'ai' | 'user';
+  body: string;
+  createdAt: number;
+}
+
+export interface MarginComment {
+  id: string;
+  quote: string;
+  lineHint?: number;
+  body: string;
+  author: 'ai' | 'user';
+  resolved?: boolean;
+  createdAt: number;
+  replies?: MarginCommentReply[];
+  checkName?: string;
+}
+
+export interface CustomCheck {
+  id: string;
+  name: string;
+  instruction: string;
+  builtIn?: boolean;
+}
+
+export interface SmartFilter {
+  id: string;
+  name: string;
+  query: string;
+  tag?: string;
+  kind?: DocumentKind;
+  favoritesOnly?: boolean;
+  materialOnly?: boolean;
+}
+
 export interface DocMeta {
   favorite?: boolean;
   tags?: string[];
@@ -72,7 +131,17 @@ export interface DocMeta {
   voiceProfileId?: string;
   authorship?: AuthorshipSpan[];
   publications?: Partial<Record<PublishProviderId, PublicationRecord>>;
+  material?: boolean;
+  shelf?: ShelfItem[];
+  goalWords?: number;
+  targetRuntimeSec?: number;
+  characterGenders?: Record<string, 'F' | 'M' | 'NB' | 'U'>;
+  checkedAssets?: string[];
+  marginComments?: MarginComment[];
+  revisionBaselineId?: string;
+  lastOpenedAt?: number;
 }
+export type DocumentMeta = DocMeta;
 
 export interface VoiceProfile {
   id: string;
@@ -90,12 +159,17 @@ export interface SidecarMetadata {
   version: 1;
   docs: Record<string, DocMeta>;
   voices: VoiceProfile[];
+  customChecks?: CustomCheck[];
+  smartFilters?: SmartFilter[];
+  sessionWordBaseline?: Record<string, number>;
+  recentWorkspaces?: string[];
 }
+export type SidecarMeta = SidecarMetadata;
 
 export interface AIProviderSettings {
   activeProvider: AIProviderId;
   keys: Partial<Record<AIProviderId, string>>;
-  models: Record<AIProviderId, string>;
+  models: Partial<Record<AIProviderId, string>>;
   temperature: number;
   cliPaths?: Partial<Record<AIProviderId, string>>;
   localEndpoints?: {
@@ -104,6 +178,19 @@ export interface AIProviderSettings {
   };
   openrouterConnected?: boolean;
   openrouterLabel?: string;
+  customBaseUrl?: string;
+  customModel?: string;
+  keychainStatus?: Partial<Record<AIProviderId, boolean>>;
+}
+export type AISettings = AIProviderSettings;
+
+export interface PosToggles {
+  noun: boolean;
+  verb: boolean;
+  adj: boolean;
+  adv: boolean;
+  conj: boolean;
+  prep: boolean;
 }
 
 export interface AppPreferences {
@@ -118,7 +205,14 @@ export interface AppPreferences {
   showMarkdownSyntax: boolean; // false = Bear/Obsidian Live Preview; true = iA Writer dimmed syntax
   speakingWpm: number; // default 145
   autoFadeChrome: boolean;
+  liveFountainLayout?: boolean;
+  includeNonPrintingFountain?: boolean;
+  smartTypography?: boolean;
+  posToggles?: PosToggles;
+  writingGoalWords?: number;
+  targetRuntimeSec?: number;
 }
+export type EditorPrefs = AppPreferences;
 
 export interface ConnectedAccount {
   provider: PublishProviderId;
@@ -167,7 +261,16 @@ export interface OutlineItem {
   kind: 'heading' | 'scene' | 'beat';
 }
 
-export type StyleIssueCategory = 'filler' | 'cliche' | 'adverb' | 'passive' | 'long-sentence' | 'repetition';
+export type StyleIssueCategory =
+  | 'filler'
+  | 'cliche'
+  | 'adverb'
+  | 'passive'
+  | 'long-sentence'
+  | 'repetition'
+  | 'breath'
+  | 'visual-drought'
+  | 'hook-length';
 
 export interface StyleIssue {
   id: string;
@@ -178,6 +281,16 @@ export interface StyleIssue {
   line: number;
   startOffset: number;
   endOffset: number;
+}
+
+export interface AvAssetItem {
+  id: string;
+  cueType: string;
+  description: string;
+  beatLabel: string;
+  timestampSec: number;
+  line: number;
+  checked?: boolean;
 }
 
 export interface CadenceStats {
@@ -202,6 +315,21 @@ export type EditorialActionId =
   | 'critique'
   | 'custom';
 
+export interface AiUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  finishReason?: string;
+}
+
+export interface DiffHunk {
+  id: string;
+  startLine: number;
+  endLine: number;
+  originalText: string;
+  proposedText: string;
+  status: 'pending' | 'accepted' | 'rejected';
+}
+
 export interface DiffProposal {
   id: string;
   action: EditorialActionId;
@@ -213,13 +341,42 @@ export interface DiffProposal {
   rationale?: string;
   provider: AIProviderId;
   model: string;
+  docPath?: string;
+  baseContentHash?: string;
+  hunks?: DiffHunk[];
+  usage?: AiUsage;
 }
+export type PendingDiff = DiffProposal;
 
 export interface MarginNote {
   id: string;
   quote: string;
   note: string;
   severity: 'voice' | 'pacing' | 'clarity' | 'subtext';
+}
+
+export interface TeleprompterState {
+  docPath: string;
+  playing: boolean;
+  wpm: number;
+  scrollRatio: number;
+  mirrorX: boolean;
+  mirrorY: boolean;
+  columnWidthPct: number;
+  fontSizePx: number;
+  cueMode: 'pills' | 'hidden' | 'full';
+  activeBeatIndex: number;
+  eyeLinePct: number;
+  updatedAt: number;
+}
+
+export interface GitRepoStatus {
+  isRepo: boolean;
+  branch?: string;
+  dirtyCount: number;
+  ahead?: number;
+  behind?: number;
+  changedFiles?: string[];
 }
 
 export interface PairedDevice {
@@ -250,4 +407,3 @@ export interface RemoteServerConfig {
   bindMode: 'loopback' | 'lan';
   port: number;
 }
-

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
@@ -7,8 +7,10 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   ExternalLink,
   FileText,
+  FileUp,
   GitBranch,
   Globe,
   ListVideo,
@@ -16,35 +18,42 @@ import {
   Settings,
   Sparkles,
   Video,
+  Wifi,
   X,
 } from 'lucide-react';
 import type {
   ConnectionsState,
   DocKind,
   DocMeta,
+  ExportFormat,
   PublicationRecord,
   PublishProviderId,
   WorkspaceDocument,
 } from '../types';
+import { exportDocument, importFdxFile } from '../services/exporter';
 import {
   buildGithubFilePath,
   buildGithubMarkdown,
   buildPublishHtml,
   buildTeleprompterText,
   buildYoutubeChapters,
-  copyRichHtmlToClipboard,
+  copyRichHtmlForSubstack,
   extractDocTitle,
   publishDocument,
 } from '../services/publishing';
+import { isRemoteMode } from '../services/remoteClient';
 
 export interface PublishModalProps {
   doc: WorkspaceDocument;
   docMeta: DocMeta;
   connections: ConnectionsState;
   speakingWpm: number;
+  includeNonPrinting?: boolean;
   onPublished: (record: PublicationRecord) => void;
   onCreatePrePublishSnapshot: () => Promise<void>;
   onOpenConnections: () => void;
+  onUpdateTags?: (tags: string[]) => void;
+  onImportFdx?: (title: string, fountainContent: string) => void;
   onClose: () => void;
 }
 
@@ -53,6 +62,13 @@ interface ProviderOption {
   label: string;
   subtitle: string;
   recommended?: boolean;
+}
+
+interface NativeExportOption {
+  format: ExportFormat;
+  badge: string;
+  label: string;
+  detail: string;
 }
 
 function getOrderedProviders(kind: DocKind): ProviderOption[] {
@@ -134,6 +150,38 @@ function getOrderedProviders(kind: DocKind): ProviderOption[] {
   ];
 }
 
+function getNativeExportsForKind(kind: DocKind): NativeExportOption[] {
+  const commonTail: NativeExportOption[] = [
+    { format: 'epub', badge: '.EPUB', label: 'EPUB Ebook', detail: 'Reflowable reader' },
+    { format: 'html', badge: '.HTML', label: 'Standalone HTML', detail: 'Self-contained page' },
+  ];
+
+  if (kind === 'fountain') {
+    return [
+      { format: 'pdf', badge: '.PDF', label: 'Screenplay PDF', detail: 'Courier Letter pages' },
+      { format: 'fdx', badge: '.FDX', label: 'Final Draft', detail: 'Industry XML exchange' },
+      { format: 'fountain', badge: '.FOUNTAIN', label: 'Fountain', detail: 'Plain screenplay text' },
+      { format: 'docx', badge: '.DOCX', label: 'Word Doc', detail: 'Formatted manuscript' },
+      ...commonTail,
+    ];
+  }
+  if (kind === 'av') {
+    return [
+      { format: 'pdf', badge: '.PDF', label: 'AV Script PDF', detail: '2-column cue table' },
+      { format: 'srt', badge: '.SRT', label: 'Subtitles', detail: 'Timed caption track' },
+      { format: 'docx', badge: '.DOCX', label: 'Word Doc', detail: 'Production script' },
+      { format: 'markdown', badge: '.MD', label: 'Markdown', detail: 'Raw .av.md source' },
+      ...commonTail,
+    ];
+  }
+  return [
+    { format: 'pdf', badge: '.PDF', label: 'Typeset PDF', detail: 'Print-ready manuscript' },
+    { format: 'docx', badge: '.DOCX', label: 'Word Doc', detail: 'Editable .docx' },
+    { format: 'markdown', badge: '.MD', label: 'Markdown', detail: 'Plain .md source' },
+    ...commonTail,
+  ];
+}
+
 function renderProviderIcon(id: PublishProviderId, size = 15) {
   switch (id) {
     case 'google':
@@ -166,17 +214,27 @@ function formatShortTimestamp(iso: string): string {
   }
 }
 
+function tagsEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((v, idx) => v === b[idx]);
+}
+
 export function PublishModal({
   doc,
   docMeta,
   connections,
   speakingWpm,
+  includeNonPrinting = false,
   onPublished,
   onCreatePrePublishSnapshot,
   onOpenConnections,
+  onUpdateTags,
+  onImportFdx,
   onClose,
 }: PublishModalProps) {
+  const remoteMode = isRemoteMode();
   const providerOptions = useMemo(() => getOrderedProviders(doc.kind), [doc.kind]);
+  const nativeExports = useMemo(() => getNativeExportsForKind(doc.kind), [doc.kind]);
 
   const [selectedProvider, setSelectedProvider] = useState<PublishProviderId>(() => {
     const firstConnected = providerOptions.find((p) => connections[p.id]?.connected);
@@ -194,11 +252,14 @@ export function PublishModal({
   const [previewMode, setPreviewMode] = useState<'rendered' | 'source'>('rendered');
 
   const [publishing, setPublishing] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<ExportFormat | null>(null);
+  const [importingFdx, setImportingFdx] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<PublicationRecord | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
   const [exportNotice, setExportNotice] = useState<{ kind: string; message: string } | null>(null);
+  const fdxFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -219,13 +280,25 @@ export function PublishModal({
     [tagsInput]
   );
 
+  const persistTagsIfChanged = (tags: string[]) => {
+    if (!onUpdateTags) return;
+    const prevTags = docMeta.tags || [];
+    if (!tagsEqual(prevTags, tags)) {
+      onUpdateTags(tags);
+    }
+  };
+
   const activeAccount = connections[selectedProvider];
+  const canPublishActive = activeAccount.connected || remoteMode;
   const existingRecord = docMeta.publications?.[selectedProvider];
   const isUpdatingExisting = Boolean(existingRecord && updateExisting);
 
   const previewHtml = useMemo(
-    () => buildPublishHtml(doc, speakingWpm),
-    [doc, speakingWpm]
+    () =>
+      buildPublishHtml(doc, speakingWpm, {
+        includeNonPrinting,
+      }),
+    [doc, speakingWpm, includeNonPrinting]
   );
 
   const previewGithubContent = useMemo(
@@ -246,13 +319,16 @@ export function PublishModal({
   };
 
   const handleSmartExport = async (kind: 'rich' | 'teleprompter' | 'chapters') => {
+    setError(null);
     try {
       if (kind === 'rich') {
-        await copyRichHtmlToClipboard(previewHtml, doc.content);
+        const res = await copyRichHtmlForSubstack(doc, speakingWpm, title);
         setExportNotice({
           kind: 'rich',
           message:
-            'Copied rich formatted HTML — paste directly into Substack, Medium, or Google Docs.',
+            res.format === 'html'
+              ? 'Copied rich formatted HTML — paste directly into Substack, Medium, or Google Docs.'
+              : 'Clipboard restricted rich HTML — copied clean plain text (frontmatter stripped).',
         });
       } else if (kind === 'teleprompter') {
         const text = buildTeleprompterText(doc.content);
@@ -273,9 +349,67 @@ export function PublishModal({
       }
       window.setTimeout(() => {
         setExportNotice((curr) => (curr?.kind === kind ? null : curr));
-      }, 3600);
+      }, 4000);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to copy to clipboard.');
+    }
+  };
+
+  const handleNativeExport = async (format: ExportFormat) => {
+    setError(null);
+    setExportingFormat(format);
+    try {
+      const result = await exportDocument({
+        doc,
+        format,
+        speakingWpm,
+        includeNonPrinting,
+      });
+      if (result.canceled) return;
+      if (result.ok) {
+        setExportNotice({
+          kind: `file:${format}`,
+          message: result.message,
+        });
+      } else {
+        setError(result.message || `Export to .${format} failed.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to export .${format}.`);
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  const handleFdxFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError(null);
+    setImportingFdx(true);
+    try {
+      const xmlText = await file.text();
+      const fountain = importFdxFile(xmlText);
+      const titleMatch = fountain.match(/^Title:\s*(.+)$/im);
+      const importedTitle =
+        titleMatch?.[1]?.trim() || file.name.replace(/\.fdx$/i, '').trim() || 'Imported Screenplay';
+      if (onImportFdx) {
+        onImportFdx(importedTitle, fountain);
+        setExportNotice({
+          kind: 'import-fdx',
+          message: `Imported "${importedTitle}" from Final Draft (.fdx) as Fountain.`,
+        });
+      } else {
+        await navigator.clipboard.writeText(fountain).catch(() => {});
+        setExportNotice({
+          kind: 'import-fdx',
+          message: `Converted "${importedTitle}" to Fountain and copied to clipboard.`,
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to parse Final Draft (.fdx) file.');
+    } finally {
+      setImportingFdx(false);
     }
   };
 
@@ -283,6 +417,9 @@ export function PublishModal({
     setError(null);
     setLastResult(null);
     setPublishing(true);
+
+    // Persist edited tags to doc metadata right away
+    persistTagsIfChanged(parsedTags);
 
     try {
       if (createSnapshot) {
@@ -342,7 +479,7 @@ export function PublishModal({
     <div className="modal-backdrop" onClick={onClose}>
       <div
         className="modal-panel"
-        style={{ maxWidth: 840 }}
+        style={{ maxWidth: 860 }}
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-label="Publish and Export Document"
@@ -374,11 +511,19 @@ export function PublishModal({
           </button>
         </div>
 
+        {/* Hidden FDX file picker */}
+        <input
+          ref={fdxFileInputRef}
+          type="file"
+          accept=".fdx,application/xml,text/xml"
+          style={{ display: 'none' }}
+          onChange={(e) => void handleFdxFilePicked(e)}
+        />
+
         {/* 2-Column Body */}
         <div
+          className="modal-split-grid"
           style={{
-            display: 'grid',
-            gridTemplateColumns: '248px 1fr',
             minHeight: 460,
             maxHeight: 'calc(86vh - 120px)',
             overflow: 'hidden',
@@ -417,6 +562,7 @@ export function PublishModal({
                 const isSelected = selectedProvider === opt.id;
                 const conn = connections[opt.id];
                 const pub = docMeta.publications?.[opt.id];
+                const isReady = conn?.connected || remoteMode;
                 return (
                   <button
                     key={opt.id}
@@ -460,14 +606,18 @@ export function PublishModal({
                         <span>{opt.label}</span>
                       </span>
                       <span
-                        title={conn?.connected ? 'Connected' : 'Not connected'}
+                        title={
+                          conn?.connected
+                            ? 'Connected'
+                            : remoteMode
+                              ? 'Proxied via paired desktop'
+                              : 'Not connected'
+                        }
                         style={{
                           width: 7,
                           height: 7,
                           borderRadius: 99,
-                          background: conn?.connected
-                            ? 'var(--diff-add-ink)'
-                            : 'var(--ink-faint)',
+                          background: isReady ? 'var(--diff-add-ink)' : 'var(--ink-faint)',
                           flexShrink: 0,
                         }}
                       />
@@ -506,7 +656,7 @@ export function PublishModal({
               }}
             >
               <div className="panel-label" style={{ padding: '0 6px 2px' }}>
-                Smart Exports
+                Smart Copy &amp; Import
               </div>
 
               <button
@@ -590,10 +740,35 @@ export function PublishModal({
                   </button>
                 </>
               )}
+
+              <button
+                id="btn-import-fdx"
+                type="button"
+                className="secondary-btn"
+                disabled={importingFdx}
+                style={{
+                  width: '100%',
+                  justifyContent: 'flex-start',
+                  height: 'auto',
+                  padding: '8px 10px',
+                  fontSize: 12,
+                }}
+                onClick={() => fdxFileInputRef.current?.click()}
+              >
+                <FileUp size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                <div style={{ textAlign: 'left', lineHeight: 1.3 }}>
+                  <div style={{ fontWeight: 500 }}>
+                    {importingFdx ? 'Importing .fdx…' : 'Import .fdx Screenplay'}
+                  </div>
+                  <div style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontWeight: 400 }}>
+                    Convert Final Draft to Fountain
+                  </div>
+                </div>
+              </button>
             </div>
           </aside>
 
-          {/* Right Column: Configuration, Preview & Status */}
+          {/* Right Column: Native Exports + Cloud Destination Configuration & Preview */}
           <div
             style={{
               padding: '18px 20px',
@@ -601,8 +776,90 @@ export function PublishModal({
               display: 'flex',
               flexDirection: 'column',
               gap: 14,
+              minWidth: 0,
             }}
           >
+            {/* Native File Exports Grid */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                }}
+              >
+                <span
+                  className="panel-label"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                >
+                  <Download size={12} />
+                  <span>Native File Exports</span>
+                </span>
+                <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                  Offline-ready · zero external services
+                </span>
+              </div>
+
+              <div className="export-grid">
+                {nativeExports.map((item) => {
+                  const isBusy = exportingFormat === item.format;
+                  const isDone = exportNotice?.kind === `file:${item.format}`;
+                  return (
+                    <button
+                      key={item.format}
+                      id={`btn-native-export-${item.format}`}
+                      type="button"
+                      className="export-format-btn"
+                      disabled={exportingFormat !== null}
+                      onClick={() => void handleNativeExport(item.format)}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          width: '100%',
+                          gap: 6,
+                        }}
+                      >
+                        <span className="format-badge" style={{ fontSize: 10 }}>
+                          {item.badge}
+                        </span>
+                        {isDone && (
+                          <Check size={12} style={{ color: 'var(--diff-add-ink)' }} />
+                        )}
+                      </div>
+                      <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-primary)' }}>
+                        {isBusy ? 'Exporting…' : item.label}
+                      </span>
+                      <span style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                        {item.detail}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {exportNotice && (
+              <div
+                className="ai-notice"
+                style={{ display: 'flex', alignItems: 'center', gap: 8 }}
+              >
+                <CheckCircle2 size={15} style={{ color: 'var(--diff-add-ink)', flexShrink: 0 }} />
+                <span>{exportNotice.message}</span>
+              </div>
+            )}
+
+            <hr
+              style={{
+                border: 'none',
+                borderTop: '1px solid var(--border-hairline)',
+                margin: 0,
+              }}
+            />
+
             {/* Destination Summary Header */}
             <div
               style={{
@@ -610,6 +867,7 @@ export function PublishModal({
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: 12,
+                flexWrap: 'wrap',
                 paddingBottom: 10,
                 borderBottom: '1px solid var(--border-hairline)',
               }}
@@ -637,7 +895,9 @@ export function PublishModal({
                   <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
                     {activeAccount.connected
                       ? `Connected${activeAccount.accountLabel ? ` · ${activeAccount.accountLabel}` : ''}`
-                      : 'Not connected yet'}
+                      : remoteMode
+                        ? 'Publishing through paired desktop Keychain'
+                        : 'Not connected yet'}
                   </div>
                 </div>
               </div>
@@ -659,6 +919,23 @@ export function PublishModal({
                   <CheckCircle2 size={12} />
                   <span>Ready</span>
                 </span>
+              ) : remoteMode ? (
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    padding: '3px 9px',
+                    borderRadius: 999,
+                    fontSize: 11,
+                    fontWeight: 500,
+                    background: 'var(--diff-add-bg)',
+                    color: 'var(--diff-add-ink)',
+                  }}
+                >
+                  <Wifi size={12} />
+                  <span>Desktop Bridge</span>
+                </span>
               ) : (
                 <button
                   type="button"
@@ -672,17 +949,7 @@ export function PublishModal({
               )}
             </div>
 
-            {exportNotice && (
-              <div
-                className="ai-notice"
-                style={{ display: 'flex', alignItems: 'center', gap: 8 }}
-              >
-                <CheckCircle2 size={15} style={{ color: 'var(--diff-add-ink)', flexShrink: 0 }} />
-                <span>{exportNotice.message}</span>
-              </div>
-            )}
-
-            {!activeAccount.connected && (
+            {!canPublishActive && (
               <div
                 className="ai-notice"
                 style={{
@@ -690,6 +957,7 @@ export function PublishModal({
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   gap: 12,
+                  flexWrap: 'wrap',
                 }}
               >
                 <span style={{ fontSize: 12 }}>
@@ -726,6 +994,7 @@ export function PublishModal({
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     gap: 8,
+                    flexWrap: 'wrap',
                     fontSize: 12,
                   }}
                 >
@@ -792,10 +1061,10 @@ export function PublishModal({
 
             {/* Provider-Specific Controls */}
             {(selectedProvider === 'ghost' || selectedProvider === 'wordpress') && (
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.2fr', gap: 12 }}>
+              <div className="modal-form-grid-2">
                 <div className="field-group">
                   <label className="field-label">Publish Status</label>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  <div className="modal-form-grid-2" style={{ gap: 6 }}>
                     <button
                       type="button"
                       className={`provider-pill ${status === 'draft' ? 'is-active' : ''}`}
@@ -817,7 +1086,10 @@ export function PublishModal({
 
                 <div className="field-group">
                   <label className="field-label" htmlFor="publish-tags-input">
-                    Tags <span style={{ color: 'var(--ink-muted)', fontWeight: 400 }}>(comma-separated)</span>
+                    Tags{' '}
+                    <span style={{ color: 'var(--ink-muted)', fontWeight: 400 }}>
+                      (comma-separated)
+                    </span>
                   </label>
                   <input
                     id="publish-tags-input"
@@ -826,6 +1098,7 @@ export function PublishModal({
                     placeholder="essays, software, craft"
                     value={tagsInput}
                     onChange={(e) => setTagsInput(e.target.value)}
+                    onBlur={() => persistTagsIfChanged(parsedTags)}
                   />
                 </div>
               </div>
@@ -848,17 +1121,22 @@ export function PublishModal({
                   }}
                 >
                   <div>
-                    <strong>Repo:</strong> {connections.github.repo || '(not set — configure in Connections)'}
+                    <strong>Repo:</strong>{' '}
+                    {connections.github.repo ||
+                      (remoteMode
+                        ? '(uses desktop default repo)'
+                        : '(not set — configure in Connections)')}
                   </div>
                   <div>
-                    <strong>Target:</strong> {connections.github.branch || 'main'} → {computedGithubPath}
+                    <strong>Target:</strong> {connections.github.branch || 'main'} →{' '}
+                    {computedGithubPath}
                   </div>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.2fr', gap: 12 }}>
+                <div className="modal-form-grid-2">
                   <div className="field-group">
                     <label className="field-label">Frontmatter Status</label>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                    <div className="modal-form-grid-2" style={{ gap: 6 }}>
                       <button
                         type="button"
                         className={`provider-pill ${status === 'draft' ? 'is-active' : ''}`}
@@ -889,6 +1167,7 @@ export function PublishModal({
                       placeholder="essays, craft"
                       value={tagsInput}
                       onChange={(e) => setTagsInput(e.target.value)}
+                      onBlur={() => persistTagsIfChanged(parsedTags)}
                       disabled={doc.kind !== 'markdown'}
                     />
                   </div>
@@ -967,7 +1246,13 @@ export function PublishModal({
                   {showPreview ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                   <span>Output Payload Preview</span>
                 </span>
-                <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                <span
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 10.5,
+                    color: 'var(--ink-muted)',
+                  }}
+                >
                   {selectedProvider === 'github'
                     ? doc.kind === 'markdown'
                       ? 'Markdown + YAML'
@@ -1091,7 +1376,15 @@ export function PublishModal({
                   gap: 8,
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 600 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 7,
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                  }}
+                >
                   <CheckCircle2 size={15} />
                   <span>
                     {lastResult.status === 'published'
@@ -1109,13 +1402,18 @@ export function PublishModal({
                 >
                   {lastResult.remoteUrl}
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <a
                     href={lastResult.remoteUrl}
                     target="_blank"
                     rel="noreferrer"
                     className="primary-btn"
-                    style={{ height: 28, padding: '0 10px', fontSize: 12, textDecoration: 'none' }}
+                    style={{
+                      height: 28,
+                      padding: '0 10px',
+                      fontSize: 12,
+                      textDecoration: 'none',
+                    }}
                   >
                     <ExternalLink size={12} />
                     <span>Open Remote Draft</span>
@@ -1136,13 +1434,18 @@ export function PublishModal({
         </div>
 
         {/* Footer */}
-        <div className="modal-footer" style={{ justifyContent: 'space-between' }}>
+        <div
+          className="modal-footer"
+          style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
+        >
           <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
             {activeAccount.connected
               ? `Destination: ${activeProviderMeta.label}${
                   activeAccount.accountLabel ? ` (${activeAccount.accountLabel})` : ''
                 }`
-              : 'Connect a provider or use Smart Exports on the left.'}
+              : remoteMode
+                ? `Destination: ${activeProviderMeta.label} (via paired desktop)`
+                : 'Connect a provider or export files directly above.'}
           </span>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -1153,7 +1456,7 @@ export function PublishModal({
               id="btn-confirm-publish"
               type="button"
               className="primary-btn"
-              disabled={publishing || !activeAccount.connected}
+              disabled={publishing || !canPublishActive}
               onClick={() => void handlePublish()}
             >
               <Send size={13} />

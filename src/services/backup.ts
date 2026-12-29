@@ -1,10 +1,10 @@
 import type { BackupConfig, SnapshotEntry } from '../types';
-import { isTauriRuntime } from './storage';
 import {
   isRemoteCompanionCached,
   remoteCreateSnapshot,
   remoteListSnapshots,
 } from './remoteClient';
+import { isTauriRuntime } from './storage';
 
 const LS_BACKUP_CONFIG = 'cadence.v1.backupConfig';
 const LS_SNAPSHOTS = 'cadence.v1.snapshots';
@@ -16,6 +16,27 @@ export interface BackupRunResult {
   timestamp: string;
 }
 
+export interface CloudBackupEntry {
+  id: string;
+  provider: 'github' | 'drive' | string;
+  label: string;
+  createdAt: string;
+  url?: string | null;
+  size?: number | null;
+}
+
+export interface CloudRestoreResult {
+  ok: boolean;
+  provider: string;
+  restoredFiles: string[];
+  detail: string;
+}
+
+export interface WorkspaceChangedEvent {
+  kind: 'doc' | 'meta' | 'folder';
+  path: string;
+}
+
 export const DEFAULT_BACKUP_CONFIG: BackupConfig = {
   localAutoSnapshot: true,
   githubAutoBackup: false,
@@ -24,6 +45,36 @@ export const DEFAULT_BACKUP_CONFIG: BackupConfig = {
   driveBackupFolder: 'Cadence Backups',
   intervalMinutes: 10,
 };
+
+type WarningListener = (warning: string) => void;
+const storageWarningListeners = new Set<WarningListener>();
+
+/**
+ * Registers a callback notified whenever browser localStorage snapshot persistence
+ * hits quota limits (trimming older snapshots or failing to persist).
+ */
+export function onBackupStorageWarning(listener: WarningListener): () => void {
+  storageWarningListeners.add(listener);
+  return () => {
+    storageWarningListeners.delete(listener);
+  };
+}
+
+function emitStorageWarning(message: string, onWarning?: WarningListener): void {
+  console.warn(`[Cadence Backup] ${message}`);
+  try {
+    onWarning?.(message);
+  } catch {
+    // Isolate callback errors
+  }
+  for (const listener of storageWarningListeners) {
+    try {
+      listener(message);
+    } catch {
+      // Isolate listener errors
+    }
+  }
+}
 
 async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core');
@@ -86,19 +137,41 @@ function readBrowserSnapshotStore(): Record<string, SnapshotEntry[]> {
   }
 }
 
-function writeBrowserSnapshotStore(store: Record<string, SnapshotEntry[]>): void {
+function isNamedMilestone(entry: SnapshotEntry): boolean {
+  const lower = (entry.label || '').trim().toLowerCase();
+  return lower.length > 0 && !lower.startsWith('auto-snapshot') && !lower.startsWith('auto ');
+}
+
+function writeBrowserSnapshotStore(
+  store: Record<string, SnapshotEntry[]>,
+  onWarning?: WarningListener
+): boolean {
   try {
     localStorage.setItem(LS_SNAPSHOTS, JSON.stringify(store));
+    return true;
   } catch {
-    // If browser storage quota is tight, trim older entries across documents and retry once
+    // Browser storage quota is tight: preserve named milestones + 8 newest auto-snapshots per doc
     const trimmed: Record<string, SnapshotEntry[]> = {};
     for (const [path, entries] of Object.entries(store)) {
-      trimmed[path] = entries.slice(0, 12);
+      const milestones = entries.filter(isNamedMilestone).slice(0, 6);
+      const autos = entries.filter((e) => !isNamedMilestone(e)).slice(0, 6);
+      trimmed[path] = [...milestones, ...autos].sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
     }
     try {
       localStorage.setItem(LS_SNAPSHOTS, JSON.stringify(trimmed));
+      emitStorageWarning(
+        'Browser snapshot storage is near quota. Older auto-snapshots were trimmed to make room.',
+        onWarning
+      );
+      return true;
     } catch {
-      // Ignore secondary storage quota failure
+      emitStorageWarning(
+        'Browser localStorage quota exceeded — this snapshot could not be persisted locally. Delete older snapshots or use the Cadence desktop app for unlimited disk snapshots.',
+        onWarning
+      );
+      return false;
     }
   }
 }
@@ -146,7 +219,7 @@ export function saveBackupConfig(cfg: BackupConfig): void {
   try {
     localStorage.setItem(LS_BACKUP_CONFIG, JSON.stringify(cfg));
   } catch {
-    // Ignore storage write errors in restricted browser modes
+    emitStorageWarning('Could not save backup configuration: browser storage is full or restricted.');
   }
 }
 
@@ -154,7 +227,8 @@ export async function createSnapshot(
   rootPath: string,
   docPath: string,
   label: string,
-  content: string
+  content: string,
+  onWarning?: WarningListener
 ): Promise<SnapshotEntry> {
   const cleanLabel = label.trim() || 'Auto-snapshot';
 
@@ -171,6 +245,18 @@ export async function createSnapshot(
     });
   }
 
+  const store = readBrowserSnapshotStore();
+  const existing = Array.isArray(store[docPath]) ? store[docPath] : [];
+
+  // Deduplicate consecutive identical auto-snapshots in browser mode too
+  if (
+    existing.length > 0 &&
+    existing[0].content === content &&
+    cleanLabel.toLowerCase().startsWith('auto')
+  ) {
+    return existing[0];
+  }
+
   const entry: SnapshotEntry = {
     id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     docPath,
@@ -181,10 +267,8 @@ export async function createSnapshot(
     content,
   };
 
-  const store = readBrowserSnapshotStore();
-  const existing = Array.isArray(store[docPath]) ? store[docPath] : [];
   store[docPath] = [entry, ...existing].slice(0, MAX_BROWSER_SNAPSHOTS_PER_DOC);
-  writeBrowserSnapshotStore(store);
+  writeBrowserSnapshotStore(store, onWarning);
 
   return entry;
 }
@@ -211,6 +295,30 @@ export async function listSnapshots(
   return [...entries].sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
+}
+
+export async function deleteLocalSnapshot(
+  rootPath: string,
+  docPath: string,
+  snapshotId: string
+): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return tauriInvoke<boolean>('delete_local_snapshot', {
+      root: rootPath,
+      docPath,
+      snapshotId,
+    });
+  }
+  if (isRemoteCompanionCached()) {
+    throw new Error('Deleting local snapshots is only available directly on the Cadence desktop app.');
+  }
+  const store = readBrowserSnapshotStore();
+  const entries = Array.isArray(store[docPath]) ? store[docPath] : [];
+  const next = entries.filter((e) => e.id !== snapshotId);
+  if (next.length === entries.length) return false;
+  store[docPath] = next;
+  writeBrowserSnapshotStore(store);
+  return true;
 }
 
 interface RawBackupResponse {
@@ -278,6 +386,61 @@ export async function runGithubBackup(
   }
 }
 
+export async function listGithubBackups(
+  repo: string,
+  limit = 20
+): Promise<CloudBackupEntry[]> {
+  const cleanRepo = repo.trim();
+  if (!cleanRepo || !isTauriRuntime()) {
+    return [];
+  }
+  const entries = await tauriInvoke<CloudBackupEntry[]>('list_github_backups', {
+    repo: cleanRepo,
+    limit,
+  });
+  return Array.isArray(entries) ? entries : [];
+}
+
+export async function restoreGithubBackup(
+  rootPath: string,
+  repo: string,
+  commitSha: string,
+  docPath?: string
+): Promise<CloudRestoreResult> {
+  const cleanRepo = repo.trim();
+  if (!isTauriRuntime()) {
+    return {
+      ok: false,
+      provider: 'github',
+      restoredFiles: [],
+      detail: 'Restoring GitHub backups runs natively in the Cadence desktop app (Tauri).',
+    };
+  }
+  if (!cleanRepo || !commitSha.trim()) {
+    return {
+      ok: false,
+      provider: 'github',
+      restoredFiles: [],
+      detail: 'Repository and commit SHA are required to restore a GitHub backup.',
+    };
+  }
+  try {
+    return await tauriInvoke<CloudRestoreResult>('restore_github_backup', {
+      root: rootPath,
+      repo: cleanRepo,
+      commitSha: commitSha.trim(),
+      docPath: docPath?.trim() || null,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      provider: 'github',
+      restoredFiles: [],
+      detail: formatErrorMessage(err),
+    };
+  }
+}
+
 export async function runDriveBackup(
   rootPath: string,
   folderName: string
@@ -299,12 +462,67 @@ export async function runDriveBackup(
       root: rootPath,
       folderName: cleanFolder,
     });
-    return normalizeBackupResult(res, `Uploaded workspace archive to Google Drive /${cleanFolder}.`);
+    return normalizeBackupResult(
+      res,
+      `Uploaded workspace archive to Google Drive /${cleanFolder}.`
+    );
   } catch (err) {
     return {
       ok: false,
       detail: formatErrorMessage(err),
       timestamp: new Date().toISOString(),
+    };
+  }
+}
+
+export async function listDriveBackups(
+  folderName: string,
+  limit = 20
+): Promise<CloudBackupEntry[]> {
+  if (!isTauriRuntime()) {
+    return [];
+  }
+  const cleanFolder = folderName.trim() || DEFAULT_BACKUP_CONFIG.driveBackupFolder;
+  const entries = await tauriInvoke<CloudBackupEntry[]>('list_drive_backups', {
+    folderName: cleanFolder,
+    limit,
+  });
+  return Array.isArray(entries) ? entries : [];
+}
+
+export async function restoreDriveBackup(
+  rootPath: string,
+  fileId: string,
+  docPath?: string
+): Promise<CloudRestoreResult> {
+  if (!isTauriRuntime()) {
+    return {
+      ok: false,
+      provider: 'drive',
+      restoredFiles: [],
+      detail: 'Restoring Google Drive archives runs natively in the Cadence desktop app (Tauri).',
+    };
+  }
+  if (!fileId.trim()) {
+    return {
+      ok: false,
+      provider: 'drive',
+      restoredFiles: [],
+      detail: 'Google Drive archive file ID is required to restore.',
+    };
+  }
+  try {
+    return await tauriInvoke<CloudRestoreResult>('restore_drive_backup', {
+      root: rootPath,
+      fileId: fileId.trim(),
+      docPath: docPath?.trim() || null,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      provider: 'drive',
+      restoredFiles: [],
+      detail: formatErrorMessage(err),
     };
   }
 }
@@ -321,6 +539,33 @@ export async function startDiskWatcher(
   const unlisten = await listen<string>('cadence://external-change', (event) => {
     if (typeof event.payload === 'string' && event.payload.trim()) {
       onExternalChange(event.payload);
+    }
+  });
+
+  try {
+    await tauriInvoke<void>('start_workspace_watcher', { root: rootPath });
+  } catch (err) {
+    unlisten();
+    throw err;
+  }
+
+  return () => {
+    unlisten();
+  };
+}
+
+export async function startWorkspaceWatcher(
+  rootPath: string,
+  onWorkspaceChanged: (event: WorkspaceChangedEvent) => void
+): Promise<() => void> {
+  if (!isTauriRuntime() || !rootPath.trim()) {
+    return () => {};
+  }
+
+  const { listen } = await import('@tauri-apps/api/event');
+  const unlisten = await listen<WorkspaceChangedEvent>('cadence://workspace-changed', (event) => {
+    if (event.payload && typeof event.payload.path === 'string') {
+      onWorkspaceChanged(event.payload);
     }
   });
 

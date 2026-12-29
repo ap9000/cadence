@@ -5,11 +5,12 @@ import {
   CloudUpload,
   GitBranch,
   HardDrive,
+  History,
   Link2,
   ShieldCheck,
   X,
 } from 'lucide-react';
-import type { BackupConfig, ConnectionsState } from '../types';
+import type { BackupConfig, ConnectionsState, GitRepoStatus } from '../types';
 import {
   formatExactTimestamp,
   formatRelativeTimestamp,
@@ -18,12 +19,14 @@ import {
 } from '../services/backup';
 import { isTauriRuntime } from '../services/storage';
 
-interface BackupSettingsPanelProps {
+export interface BackupSettingsPanelProps {
   rootPath: string;
   backupConfig: BackupConfig;
   connections: ConnectionsState;
+  gitStatus?: GitRepoStatus;
   onUpdateBackupConfig: (next: BackupConfig) => void;
   onOpenConnections: () => void;
+  onOpenHistory?: () => void;
 }
 
 type StatusBanner = {
@@ -46,8 +49,10 @@ export function BackupSettingsPanel({
   rootPath,
   backupConfig,
   connections,
+  gitStatus,
   onUpdateBackupConfig,
   onOpenConnections,
+  onOpenHistory,
 }: BackupSettingsPanelProps) {
   const [runningGithub, setRunningGithub] = useState(false);
   const [runningDrive, setRunningDrive] = useState(false);
@@ -168,6 +173,112 @@ export function BackupSettingsPanel({
         </div>
       )}
 
+      {/* Quick Cloud Restore Entry */}
+      {onOpenHistory && (
+        <div
+          style={{
+            padding: '10px 14px',
+            borderRadius: 'var(--radius-md)',
+            border: '1px solid var(--border-hairline)',
+            background: 'var(--bg-elevated)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-primary)' }}>
+              Version Rewind &amp; Cloud Restore
+            </span>
+            <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+              Scrub local snapshots or restore documents from GitHub Vault, Google Drive, or Git.
+            </span>
+          </div>
+          <button
+            id="btn-browse-cloud-backups"
+            type="button"
+            className="secondary-btn"
+            onClick={onOpenHistory}
+          >
+            <History size={13} />
+            <span>Browse &amp; Restore Cloud Backups</span>
+          </button>
+        </div>
+      )}
+
+      {/* Optional Local Git Repository Status Card */}
+      {gitStatus && (
+        <section
+          style={{
+            padding: 14,
+            borderRadius: 'var(--radius-md)',
+            border: '1px solid var(--border-hairline)',
+            background: 'var(--bg-surface)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+              <GitBranch size={15} style={{ color: 'var(--accent)' }} />
+              <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--ink-primary)' }}>
+                Local Git Repository
+              </span>
+            </div>
+            {gitStatus.isRepo ? (
+              <span className="local-tool-badge is-ready">
+                <span className="local-tool-dot" />
+                <span>{gitStatus.branch || 'HEAD'}</span>
+              </span>
+            ) : (
+              <span className="local-tool-badge is-missing">Not a Git repo</span>
+            )}
+          </div>
+
+          {gitStatus.isRepo ? (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                flexWrap: 'wrap',
+                fontSize: 11.5,
+                color: 'var(--ink-secondary)',
+              }}
+            >
+              <span>
+                {gitStatus.dirtyCount === 0
+                  ? 'Working tree is clean.'
+                  : `${gitStatus.dirtyCount} uncommitted ${gitStatus.dirtyCount === 1 ? 'change' : 'changes'}.`}
+                {typeof gitStatus.ahead === 'number' && gitStatus.ahead > 0
+                  ? ` · ${gitStatus.ahead} ahead`
+                  : ''}
+                {typeof gitStatus.behind === 'number' && gitStatus.behind > 0
+                  ? ` · ${gitStatus.behind} behind`
+                  : ''}
+              </span>
+              {onOpenHistory && (
+                <button
+                  type="button"
+                  className="text-link-btn"
+                  onClick={onOpenHistory}
+                >
+                  Inspect Git history →
+                </button>
+              )}
+            </div>
+          ) : (
+            <span className="field-help">
+              Initialize Git in your workspace folder to browse commit history and diff revisions directly inside Draft History.
+            </span>
+          )}
+        </section>
+      )}
+
       {/* 1. Local Rolling Snapshots */}
       <section
         style={{
@@ -229,7 +340,7 @@ export function BackupSettingsPanel({
             <ShieldCheck size={12} style={{ color: 'var(--accent)' }} />
             <span>
               {isDesktop
-                ? `Stored locally inside ${rootPath}/.cadence/snapshots/ (up to 50 per draft).`
+                ? `Stored locally inside ${rootPath}/.cadence/snapshots/ (up to 50 per draft; named milestones protected).`
                 : 'Stored locally in browser preview (up to 35 snapshots per draft).'}
             </span>
           </span>
@@ -256,7 +367,7 @@ export function BackupSettingsPanel({
           gap: 12,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <GitBranch size={15} style={{ color: 'var(--ink-primary)' }} />
             <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--ink-primary)' }}>
@@ -315,7 +426,7 @@ export function BackupSettingsPanel({
           </span>
         </label>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 180px', gap: 10 }}>
+        <div className="modal-form-grid-2">
           <div className="field-group">
             <label className="field-label" htmlFor="input-github-backup-repo">
               Private Repository Name
@@ -360,7 +471,7 @@ export function BackupSettingsPanel({
             gap: 10,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <button
               id="btn-backup-github-now"
               type="button"
@@ -405,7 +516,7 @@ export function BackupSettingsPanel({
           gap: 12,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <Cloud size={15} style={{ color: 'var(--ink-primary)' }} />
             <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--ink-primary)' }}>
@@ -477,7 +588,11 @@ export function BackupSettingsPanel({
             onChange={(e) => updateConfig({ driveBackupFolder: e.target.value })}
           />
           <span className="field-help">
-            Archives are saved as dated bundles inside <code style={{ fontFamily: 'var(--font-mono)' }}>/{backupConfig.driveBackupFolder || 'Cadence Backups'}/</code>.
+            Archives are saved as dated bundles inside{' '}
+            <code style={{ fontFamily: 'var(--font-mono)' }}>
+              /{backupConfig.driveBackupFolder || 'Cadence Backups'}/
+            </code>
+            .
           </span>
         </div>
 
@@ -490,7 +605,7 @@ export function BackupSettingsPanel({
             gap: 10,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <button
               id="btn-backup-drive-now"
               type="button"

@@ -1,6 +1,6 @@
 [package]
 name = "cadence"
-version = "1.5.1"
+version = "2.0.0"
 description = "A calm, local-first studio for prose, scripts, and voice"
 authors = ["Cadence Studio"]
 edition = "2021"
@@ -32,3 +32,6 @@ axum = { version = "0.8", features = ["ws", "json"] }
 tokio = { version = "1", features = ["sync", "net", "time", "macros", "rt-multi-thread", "process", "io-util"] }
 rust-embed = "8"
 mime_guess = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sha1 = "0.10"
+subtle = "2"
