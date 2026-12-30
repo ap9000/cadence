@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArrowUpDown,
+  Calendar,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   Clapperboard,
@@ -18,6 +20,7 @@ import {
   Layers,
   Mic,
   MoreHorizontal,
+  NotebookPen,
   PanelLeft,
   Pin,
   Plus,
@@ -68,6 +71,11 @@ export interface SidebarProps {
   onTrashDoc?: (path: string) => void;
   onOpenTrash?: () => void;
   onGitCommit?: (message: string) => Promise<void> | void;
+  onOpenDailyNote?: () => void;
+  onOpenVaultTasks?: () => void;
+  onToggleScratchpad?: () => void;
+  scratchpadOpen?: boolean;
+  externalTagFilter?: { tag: string; seq: number } | null;
 }
 
 type LibraryFilter = 'all' | 'favorites' | 'prose' | 'scripts' | 'av' | 'material';
@@ -183,6 +191,11 @@ export function Sidebar({
   onTrashDoc,
   onOpenTrash,
   onGitCommit,
+  onOpenDailyNote,
+  onOpenVaultTasks,
+  onToggleScratchpad,
+  scratchpadOpen = false,
+  externalTagFilter,
 }: SidebarProps) {
   const isMac = useMemo(() => detectIsMac(isMacDesktop), [isMacDesktop]);
   const modKey = isMac ? '⌘' : 'Ctrl+';
@@ -194,6 +207,13 @@ export function Sidebar({
   const [sortOrder, setSortOrder] = useState<SortOrder>('recent');
   const [viewsOpen, setViewsOpen] = useState(false);
   const [tagsOpen, setTagsOpen] = useState(false);
+
+  const [lastAppliedTagSeq, setLastAppliedTagSeq] = useState<number>(0);
+  if (externalTagFilter?.tag && externalTagFilter.seq !== lastAppliedTagSeq) {
+    setLastAppliedTagSeq(externalTagFilter.seq);
+    setSelectedTag(externalTagFilter.tag.toLowerCase());
+    setTagsOpen(true);
+  }
 
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [creatingFolder, setCreatingFolder] = useState(false);
@@ -1526,6 +1546,47 @@ export function Sidebar({
       </div>
 
       <div className="sidebar-footer">
+        {(onOpenDailyNote || onOpenVaultTasks || onToggleScratchpad) && (
+          <div className="sidebar-quick-strip" role="toolbar" aria-label="Quick Note Tools">
+            {onOpenDailyNote && (
+              <button
+                id="btn-sidebar-daily"
+                type="button"
+                className="sidebar-quick-btn"
+                onClick={onOpenDailyNote}
+                title={`Open Today's Daily Note (${modKey}⇧Y)`}
+              >
+                <Calendar size={11} strokeWidth={1.6} />
+                <span>Today</span>
+              </button>
+            )}
+            {onOpenVaultTasks && (
+              <button
+                id="btn-sidebar-tasks"
+                type="button"
+                className="sidebar-quick-btn"
+                onClick={onOpenVaultTasks}
+                title={`Tasks Across Notes (${modKey}⇧L)`}
+              >
+                <CheckSquare size={11} strokeWidth={1.6} />
+                <span>Tasks</span>
+              </button>
+            )}
+            {onToggleScratchpad && (
+              <button
+                id="btn-sidebar-scratchpad"
+                type="button"
+                className={`sidebar-quick-btn ${scratchpadOpen ? 'is-active' : ''}`}
+                onClick={onToggleScratchpad}
+                title={`Toggle Persistent Scratchpad (${modKey}⇧S)`}
+                aria-pressed={scratchpadOpen}
+              >
+                <NotebookPen size={11} strokeWidth={1.6} />
+                <span>Pad</span>
+              </button>
+            )}
+          </div>
+        )}
         <div className="new-doc-bar">
           <button
             id="btn-new-md"

@@ -436,6 +436,18 @@ export function TopBar({
                       onChange={(e) => onUpdatePrefs({ smartTypography: e.target.checked })}
                     />
                   </label>
+                  <label
+                    className="craft-toggle-row"
+                    title="Show subtle left-margin marks for AI edits and external pastes (ignores internal cut/copy)"
+                  >
+                    <span>Authorship Marks</span>
+                    <input
+                      id="toggle-show-authorship"
+                      type="checkbox"
+                      checked={Boolean(prefs.showAuthorship)}
+                      onChange={(e) => onUpdatePrefs({ showAuthorship: e.target.checked })}
+                    />
+                  </label>
                   {docKind === 'fountain' && (
                     <label
                       className="craft-toggle-row"

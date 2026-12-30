@@ -212,6 +212,11 @@ export interface AppPreferences {
   writingGoalWords?: number;
   targetRuntimeSec?: number;
   inlineAiTrigger?: boolean;
+  showFrontmatterBar?: boolean;
+  wikilinkHoverPreview?: boolean;
+  dailyTaskCarryover?: boolean;
+  showMenubarTray?: boolean;
+  globalQuickCaptureHotkey?: boolean;
 }
 export type EditorPrefs = AppPreferences;
 

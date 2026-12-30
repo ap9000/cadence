@@ -13,9 +13,14 @@ import {
   AlignRight,
   Archive,
   Bold,
+  Calendar,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Code,
+  Columns2,
+  FilePlus2,
   Heading1,
   Heading2,
   Heading3,
@@ -45,7 +50,17 @@ import type {
   EditorialActionId,
   MarginComment,
   StyleIssue,
+  WorkspaceDocument,
 } from '../types';
+import { FrontmatterBar } from './FrontmatterBar';
+import {
+  expandTemplate,
+  formatLongDate,
+  getAdjacentDailyInfo,
+  parseDailyNoteDate,
+  parseFrontmatter,
+  type NoteTemplate,
+} from '../services/pkmEngine';
 import {
   applyDiffHunks,
   computeDiffHunks,
@@ -100,6 +115,48 @@ import {
   type PipeTableBlock,
   type TableActionKind,
 } from '../services/tableOps';
+
+const MAX_INTERNAL_CLIPBOARD_ENTRIES = 24;
+const recentInternalClipboard = new Set<string>();
+
+function normalizeClipboardText(text: string): string {
+  return text.replace(/\r\n?/g, '\n');
+}
+
+function recordInternalClipboard(text: string): void {
+  const normalized = normalizeClipboardText(text);
+  if (!normalized) return;
+  const variants = [normalized];
+  const trimmed = normalized.trim();
+  if (trimmed && trimmed !== normalized) {
+    variants.push(trimmed);
+  }
+  for (const variant of variants) {
+    recentInternalClipboard.delete(variant);
+    recentInternalClipboard.add(variant);
+    while (recentInternalClipboard.size > MAX_INTERNAL_CLIPBOARD_ENTRIES) {
+      const oldest = recentInternalClipboard.values().next().value;
+      if (oldest === undefined) break;
+      recentInternalClipboard.delete(oldest);
+    }
+  }
+}
+
+function isInternalClipboardText(text: string): boolean {
+  const normalized = normalizeClipboardText(text);
+  if (!normalized) return false;
+  if (recentInternalClipboard.has(normalized)) return true;
+  const trimmed = normalized.trim();
+  return Boolean(trimmed && recentInternalClipboard.has(trimmed));
+}
+
+function getSelectedEditorText(view: EditorView): string {
+  const nonEmpty = view.state.selection.ranges.filter((r) => !r.empty);
+  if (nonEmpty.length > 0) {
+    return nonEmpty.map((r) => view.state.sliceDoc(r.from, r.to)).join('\n');
+  }
+  return view.state.doc.lineAt(view.state.selection.main.head).text;
+}
 
 interface SelectionRange {
   start: number;
@@ -199,6 +256,13 @@ export interface EditorCanvasProps {
   onToggleRawSyntax?: () => void;
   onOpenCraft?: () => void;
   onInlineAiPrompt?: (prompt: string) => void;
+  documents?: WorkspaceDocument[];
+  templates?: NoteTemplate[];
+  onOpenSplitDoc?: (path: string) => void;
+  onSelectTag?: (tag: string) => void;
+  onOpenDailyDate?: (isoDate: string) => void;
+  priorDailyOpenTaskCount?: number;
+  onCarryOverDailyTasks?: () => void;
 }
 
 function getPlaceholderText(docKind: DocKind): string {
@@ -247,6 +311,13 @@ export function EditorCanvas({
   onToggleRawSyntax,
   onOpenCraft,
   onInlineAiPrompt,
+  documents,
+  templates,
+  onOpenSplitDoc,
+  onSelectTag,
+  onOpenDailyDate,
+  priorDailyOpenTaskCount = 0,
+  onCarryOverDailyTasks,
 }: EditorCanvasProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -281,12 +352,33 @@ export function EditorCanvas({
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
   const [inlineAiPrompt, setInlineAiPrompt] = useState('');
   const [inlineAiLine, setInlineAiLine] = useState<number | null>(null);
+  const [templatePickerLine, setTemplatePickerLine] = useState<number | null>(null);
+  const [wikiHover, setWikiHover] = useState<{
+    target: string;
+    top: number;
+    left: number;
+    doc: WorkspaceDocument | null;
+    excerpt: string;
+    words: number;
+  } | null>(null);
+  const wikiHoverTimerRef = useRef<number | null>(null);
+  const wikiLeaveTimerRef = useRef<number | null>(null);
+  const documentsRef = useRef(documents);
+  const templatesRef = useRef(templates);
   const onInlineAiPromptRef = useRef(onInlineAiPrompt);
   const onDropAssetRef = useRef(onDropAsset);
   useEffect(() => {
+    documentsRef.current = documents;
+    templatesRef.current = templates;
     onInlineAiPromptRef.current = onInlineAiPrompt;
     onDropAssetRef.current = onDropAsset;
-  }, [onInlineAiPrompt, onDropAsset]);
+  }, [documents, templates, onInlineAiPrompt, onDropAsset]);
+  useEffect(() => {
+    return () => {
+      if (wikiHoverTimerRef.current !== null) window.clearTimeout(wikiHoverTimerRef.current);
+      if (wikiLeaveTimerRef.current !== null) window.clearTimeout(wikiLeaveTimerRef.current);
+    };
+  }, []);
   const [localRawOverride, setLocalRawOverride] = useState<{
     prefKey: string;
     raw: boolean;
@@ -1142,6 +1234,7 @@ export function EditorCanvas({
 
         const pasted = dt.getData('text/plain');
         const { from, to } = view.state.selection.main;
+        const isInternalPaste = Boolean(pasted && isInternalClipboardText(pasted));
 
         // 2. Smart URL link wrap on selected text
         if (pasted && from !== to) {
@@ -1154,8 +1247,8 @@ export function EditorCanvas({
           }
         }
 
-        // 3. Spreadsheet TSV -> GFM Pipe Table (Markdown docs)
-        if (docKindRef.current === 'markdown' && pasted) {
+        // 3. Spreadsheet TSV -> GFM Pipe Table (Markdown docs, external pastes only)
+        if (!isInternalPaste && docKindRef.current === 'markdown' && pasted) {
           const pipeTable = convertTsvToPipeTable(pasted);
           if (pipeTable) {
             event.preventDefault();
@@ -1170,8 +1263,8 @@ export function EditorCanvas({
           }
         }
 
-        // 4. Rich HTML -> clean GFM Markdown (Markdown docs, skip inside fenced code)
-        if (docKindRef.current === 'markdown') {
+        // 4. Rich HTML -> clean GFM Markdown (Markdown docs, external pastes only)
+        if (!isInternalPaste && docKindRef.current === 'markdown') {
           const html = dt.getData('text/html');
           if (html) {
             const converted = convertHtmlToMarkdown(html);
@@ -1192,6 +1285,7 @@ export function EditorCanvas({
         return false;
       },
       copy(_event, view) {
+        recordInternalClipboard(getSelectedEditorText(view));
         const main = view.state.selection.main;
         if (!main.empty) {
           flashTextAnim(view, 'copy', main.from, main.to);
@@ -1200,6 +1294,7 @@ export function EditorCanvas({
         return false;
       },
       cut(_event, view) {
+        recordInternalClipboard(getSelectedEditorText(view));
         if (!view.state.selection.main.empty) {
           showWhisperToast('Cut');
         }
@@ -1288,15 +1383,17 @@ export function EditorCanvas({
             });
             if (maxTo > minFrom) {
               if (insertedLen > 20 && onExternalPasteRef.current) {
-                const startLine = update.state.doc.lineAt(minFrom).number;
-                const endLine = update.state.doc.lineAt(maxTo).number;
                 const pastedSlice = update.state.doc.sliceString(minFrom, maxTo);
-                onExternalPasteRef.current({
-                  startLine,
-                  endLine,
-                  lineHash: fnv1aHash(pastedSlice),
-                  snippet: pastedSlice.trim().slice(0, 80),
-                });
+                if (!isInternalClipboardText(pastedSlice)) {
+                  const startLine = update.state.doc.lineAt(minFrom).number;
+                  const endLine = update.state.doc.lineAt(maxTo).number;
+                  onExternalPasteRef.current({
+                    startLine,
+                    endLine,
+                    lineHash: fnv1aHash(pastedSlice),
+                    snippet: pastedSlice.trim().slice(0, 80),
+                  });
+                }
               }
               window.requestAnimationFrame(() => {
                 if (viewRef.current === update.view) {
@@ -1411,21 +1508,26 @@ export function EditorCanvas({
           setActiveTable((prev) => (prev ? null : prev));
         }
 
-        // Optional inline canvas AI trigger (`/ai` or `+++` on its own line)
-        if (
-          update.docChanged &&
-          !isSecondaryPane &&
-          prefsRef.current.inlineAiTrigger !== false &&
-          onInlineAiPromptRef.current
-        ) {
+        // Optional inline canvas AI trigger (`/ai` or `+++`) and `/template` slash trigger
+        if (update.docChanged && !isSecondaryPane) {
           const typed = update.transactions.some((tr) => tr.isUserEvent('input.type'));
           if (typed) {
             const curLine = update.state.doc.lineAt(main.head);
             const trimmedLine = curLine.text.trim();
-            if (trimmedLine === '/ai' || trimmedLine === '+++') {
+            if (
+              prefsRef.current.inlineAiTrigger !== false &&
+              onInlineAiPromptRef.current &&
+              (trimmedLine === '/ai' || trimmedLine === '+++')
+            ) {
               setInlineAiLine(curLine.number);
               setInlineAiPrompt('');
               setInlineAiOpen(true);
+            } else if (
+              (trimmedLine === '/template' || trimmedLine === '/tpl') &&
+              templatesRef.current &&
+              templatesRef.current.length > 0
+            ) {
+              setTemplatePickerLine(curLine.number);
             }
           }
         }
@@ -1960,6 +2062,125 @@ export function EditorCanvas({
   // Prevent toolbar clicks from blurring CodeMirror or clearing selection
   const keepEditorFocus = (e: React.MouseEvent) => e.preventDefault();
 
+  const dailyDate = useMemo(() => parseDailyNoteDate(docPath), [docPath]);
+  const prevDaily = useMemo(() => (dailyDate ? getAdjacentDailyInfo(docPath, -1) : null), [dailyDate, docPath]);
+  const nextDaily = useMemo(() => (dailyDate ? getAdjacentDailyInfo(docPath, 1) : null), [dailyDate, docPath]);
+
+  const resolveWikiTargetDoc = useCallback((target: string): WorkspaceDocument | null => {
+    const docs = documentsRef.current;
+    if (!docs || docs.length === 0) return null;
+    const clean = target.trim().toLowerCase();
+    if (!clean) return null;
+    return (
+      docs.find((d) => d.path.toLowerCase() === clean) ||
+      docs.find((d) => {
+        const stem = d.name.replace(/\.(av\.md|markdown|mdx|fountain|md|txt)$/i, '').toLowerCase();
+        return stem === clean;
+      }) ||
+      docs.find((d) => {
+        const pathStem = d.path.replace(/\.(av\.md|markdown|mdx|fountain|md|txt)$/i, '').toLowerCase();
+        return pathStem === clean || pathStem.endsWith(`/${clean}`);
+      }) ||
+      null
+    );
+  }, []);
+
+  const scheduleWikiHoverClose = useCallback(() => {
+    if (wikiHoverTimerRef.current !== null) {
+      window.clearTimeout(wikiHoverTimerRef.current);
+      wikiHoverTimerRef.current = null;
+    }
+    if (wikiLeaveTimerRef.current !== null) window.clearTimeout(wikiLeaveTimerRef.current);
+    wikiLeaveTimerRef.current = window.setTimeout(() => {
+      wikiLeaveTimerRef.current = null;
+      setWikiHover(null);
+    }, 180);
+  }, []);
+
+  const handleEditorMouseOver = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (effectivePrefs.wikilinkHoverPreview === false) return;
+      const el = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-wikilink]');
+      if (!el) return;
+      const target = el.getAttribute('data-wikilink')?.trim();
+      if (!target) return;
+
+      if (wikiLeaveTimerRef.current !== null) {
+        window.clearTimeout(wikiLeaveTimerRef.current);
+        wikiLeaveTimerRef.current = null;
+      }
+      if (wikiHover?.target === target) return;
+
+      const scroller = scrollRef.current;
+      if (!scroller) return;
+      const rect = el.getBoundingClientRect();
+      const sRect = scroller.getBoundingClientRect();
+      const top = rect.bottom - sRect.top + scroller.scrollTop + 6;
+      const rawLeft = rect.left - sRect.left + scroller.scrollLeft;
+      const maxLeft = Math.max(12, scroller.clientWidth - 332);
+      const left = Math.max(12, Math.min(rawLeft, maxLeft));
+
+      if (wikiHoverTimerRef.current !== null) window.clearTimeout(wikiHoverTimerRef.current);
+      wikiHoverTimerRef.current = window.setTimeout(() => {
+        wikiHoverTimerRef.current = null;
+        const found = resolveWikiTargetDoc(target);
+        let excerpt = '';
+        let words = 0;
+        if (found) {
+          const fm = parseFrontmatter(found.content);
+          const body = (fm ? found.content.slice(fm.endOffset) : found.content).trim();
+          const plain = stripMarkupForWordCount(body);
+          words = countWords(plain);
+          excerpt = body
+            .replace(/^#+\s+/gm, '')
+            .replace(/\n{2,}/g, '\n')
+            .trim()
+            .slice(0, 260);
+        }
+        setWikiHover({ target, top, left, doc: found, excerpt, words });
+      }, 260);
+    },
+    [effectivePrefs.wikilinkHoverPreview, wikiHover?.target, resolveWikiTargetDoc]
+  );
+
+  const handleEditorMouseOut = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const fromWiki = (e.target as HTMLElement | null)?.closest('[data-wikilink]');
+      if (!fromWiki) return;
+      const toEl = e.relatedTarget as HTMLElement | null;
+      if (toEl && (toEl.closest('[data-wikilink]') === fromWiki || toEl.closest('.wikilink-hover-card'))) {
+        return;
+      }
+      scheduleWikiHoverClose();
+    },
+    [scheduleWikiHoverClose]
+  );
+
+  const handleInsertInlineTemplate = useCallback(
+    (tpl: NoteTemplate) => {
+      const view = viewRef.current;
+      const titleStem = docPath
+        .split('/')
+        .pop()
+        ?.replace(/\.(av\.md|markdown|mdx|fountain|md|txt)$/i, '');
+      const { content: expanded, cursorOffset } = expandTemplate(tpl.body, { title: titleStem });
+      if (view && templatePickerLine && templatePickerLine <= view.state.doc.lines) {
+        const lineObj = view.state.doc.line(templatePickerLine);
+        const anchor = lineObj.from + (cursorOffset ?? expanded.length);
+        view.dispatch({
+          changes: { from: lineObj.from, to: lineObj.to, insert: expanded },
+          selection: { anchor },
+          scrollIntoView: true,
+          userEvent: 'input',
+        });
+        view.focus();
+      }
+      setTemplatePickerLine(null);
+      showWhisperToast(`Inserted "${tpl.name}"`);
+    },
+    [docPath, templatePickerLine, showWhisperToast]
+  );
+
   const paneClasses = [
     'editor-pane',
     isSecondaryPane ? 'is-secondary-pane' : '',
@@ -1999,8 +2220,13 @@ export function EditorCanvas({
         ref={scrollRef}
         className="editor-scroll"
         style={{ ['--editor-font-size' as string]: `${effectivePrefs.fontSize}px` }}
-        onScroll={handleScrollerScroll}
+        onScroll={() => {
+          if (wikiHover) setWikiHover(null);
+          handleScrollerScroll();
+        }}
         onWheel={cancelTypewriterSpring}
+        onMouseOver={handleEditorMouseOver}
+        onMouseOut={handleEditorMouseOut}
         onMouseDown={(e) => {
           cancelTypewriterSpring();
           const target = e.target as HTMLElement | null;
@@ -2013,7 +2239,11 @@ export function EditorCanvas({
             !target.closest('.cm-smarttype-menu') &&
             !target.closest('.selection-pill') &&
             !target.closest('.diff-card') &&
-            !target.closest('.editor-status-bar')
+            !target.closest('.editor-status-bar') &&
+            !target.closest('.frontmatter-bar') &&
+            !target.closest('.daily-note-strip') &&
+            !target.closest('.wikilink-hover-card') &&
+            !target.closest('.template-picker-bar')
           ) {
             e.preventDefault();
             const v = viewRef.current;
@@ -2036,8 +2266,192 @@ export function EditorCanvas({
         }}
       >
         <div className={`editor-measure ${prefs.typewriterScroll ? 'is-typewriter' : ''}`}>
+          {/* Contextual Daily Note Strip (only rendered on Daily/YYYY-MM-DD.md files) */}
+          {dailyDate && onOpenDailyDate && !isSecondaryPane && (
+            <div className="daily-note-strip" role="navigation" aria-label="Daily Note Navigation">
+              <div className="daily-note-strip-left">
+                {prevDaily && (
+                  <button
+                    type="button"
+                    className="daily-nav-btn"
+                    onClick={() => onOpenDailyDate(prevDaily.iso)}
+                    title={`Open ${prevDaily.iso}`}
+                  >
+                    <ChevronLeft size={12} />
+                    <span>{prevDaily.label}</span>
+                  </button>
+                )}
+                <span className="daily-nav-current">
+                  <Calendar size={11} />
+                  <span>{formatLongDate(dailyDate)}</span>
+                </span>
+                {nextDaily && (
+                  <button
+                    type="button"
+                    className="daily-nav-btn"
+                    onClick={() => onOpenDailyDate(nextDaily.iso)}
+                    title={`Open ${nextDaily.iso}`}
+                  >
+                    <span>{nextDaily.label}</span>
+                    <ChevronRight size={12} />
+                  </button>
+                )}
+              </div>
+              {priorDailyOpenTaskCount > 0 && onCarryOverDailyTasks && (
+                <button
+                  type="button"
+                  className="daily-carryover-btn"
+                  onClick={onCarryOverDailyTasks}
+                  title="Append unfinished tasks from your previous daily note"
+                >
+                  Carry over {priorDailyOpenTaskCount} open{' '}
+                  {priorDailyOpenTaskCount === 1 ? 'task' : 'tasks'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Optional Clean YAML Frontmatter Properties Bar (only rendered when frontmatter exists) */}
+          {docKind === 'markdown' && effectivePrefs.showFrontmatterBar !== false && (
+            <FrontmatterBar
+              content={content}
+              onChangeContent={onChange}
+              onSelectTag={onSelectTag}
+            />
+          )}
+
           <div ref={hostRef} className={`cm-cadence-host ${typographyClass}`} />
         </div>
+
+        {/* Floating [[Wikilink]] Page Preview Card */}
+        {wikiHover && (
+          <div
+            className="wikilink-hover-card"
+            style={{ top: `${wikiHover.top}px`, left: `${wikiHover.left}px` }}
+            role="dialog"
+            aria-label={`Preview of ${wikiHover.target}`}
+            onMouseEnter={() => {
+              if (wikiLeaveTimerRef.current !== null) {
+                window.clearTimeout(wikiLeaveTimerRef.current);
+                wikiLeaveTimerRef.current = null;
+              }
+            }}
+            onMouseLeave={scheduleWikiHoverClose}
+          >
+            <div className="wikilink-hover-header">
+              <span className="wikilink-hover-title">
+                {wikiHover.doc
+                  ? wikiHover.doc.name.replace(/\.(av\.md|markdown|mdx|fountain|md|txt)$/i, '')
+                  : wikiHover.target}
+              </span>
+              {wikiHover.doc && (
+                <span className="wikilink-hover-meta">
+                  {wikiHover.words} {wikiHover.words === 1 ? 'word' : 'words'}
+                </span>
+              )}
+            </div>
+            {wikiHover.doc ? (
+              <>
+                <div className="wikilink-hover-path">{wikiHover.doc.path}</div>
+                <p className="wikilink-hover-excerpt">
+                  {wikiHover.excerpt || 'Empty document.'}
+                </p>
+                <div className="wikilink-hover-actions">
+                  <button
+                    type="button"
+                    className="wikilink-hover-btn is-primary"
+                    onClick={() => {
+                      const t = wikiHover.target;
+                      setWikiHover(null);
+                      onOpenWikiLink?.(t);
+                    }}
+                  >
+                    Open
+                  </button>
+                  {onOpenSplitDoc && (
+                    <button
+                      type="button"
+                      className="wikilink-hover-btn"
+                      onClick={() => {
+                        const p = wikiHover.doc!.path;
+                        setWikiHover(null);
+                        onOpenSplitDoc(p);
+                      }}
+                      title="Open side-by-side in Split View"
+                    >
+                      <Columns2 size={11} />
+                      <span>Split</span>
+                    </button>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="wikilink-hover-excerpt is-missing">
+                  This note does not exist yet.
+                </p>
+                <div className="wikilink-hover-actions">
+                  <button
+                    type="button"
+                    className="wikilink-hover-btn is-primary"
+                    onClick={() => {
+                      const t = wikiHover.target;
+                      setWikiHover(null);
+                      onOpenWikiLink?.(t);
+                    }}
+                  >
+                    <FilePlus2 size={11} />
+                    <span>Create &amp; Open</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Inline /template Picker */}
+        {templatePickerLine !== null && templates && templates.length > 0 && !pendingDiff && (
+          <div
+            className="template-picker-bar"
+            role="dialog"
+            aria-label="Insert Smart Template"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setTemplatePickerLine(null);
+                viewRef.current?.focus();
+              }
+            }}
+          >
+            <div className="template-picker-header">
+              <span>Insert Template</span>
+              <button
+                type="button"
+                className="mini-action"
+                onClick={() => {
+                  setTemplatePickerLine(null);
+                  viewRef.current?.focus();
+                }}
+                aria-label="Close template picker"
+              >
+                <X size={12} />
+              </button>
+            </div>
+            <div className="template-picker-list">
+              {templates.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  className="template-picker-item"
+                  onClick={() => handleInsertInlineTemplate(tpl)}
+                >
+                  <span className="template-picker-name">{tpl.name}</span>
+                  <span className="template-picker-desc">{tpl.description}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Calm 5-Control Floating Selection Pill */}
         {hasSelection && !pendingDiff && (
@@ -2651,7 +3065,7 @@ export function EditorCanvas({
                 +{sessionDeltaWords.toLocaleString()} today
               </span>
             )}
-            {authorshipSpans.length > 0 && (
+            {prefs.showAuthorship && authorshipSpans.length > 0 && (
               <span
                 className="authorship-swatch"
                 title={`${authorshipSpans.length} AI/paste-tracked span${authorshipSpans.length === 1 ? '' : 's'}`}

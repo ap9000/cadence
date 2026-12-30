@@ -59,6 +59,7 @@ import {
   type RevisionScope,
 } from '../services/aiClient';
 import { computeWordDiff } from '../services/diffEngine';
+import type { UnlinkedMentionItem } from '../services/pkmEngine';
 import {
   analyzeAvPacing,
   extractAvAssets,
@@ -128,6 +129,8 @@ export interface RightInspectorProps {
   onInsertShelfItem?: (item: ShelfItem) => void;
   onRemoveShelfItem?: (itemId: string) => void;
   backlinks?: BacklinkItem[];
+  unlinkedMentions?: UnlinkedMentionItem[];
+  onLinkUnlinkedMention?: (mention: UnlinkedMentionItem) => void;
   onSelectDoc?: (path: string) => void;
   spotlightCharacter?: string | null;
   onSpotlightCharacter?: (character: string | null) => void;
@@ -296,6 +299,8 @@ export function RightInspector({
   onInsertShelfItem,
   onRemoveShelfItem,
   backlinks,
+  unlinkedMentions,
+  onLinkUnlinkedMention,
   onSelectDoc,
   spotlightCharacter = null,
   onSpotlightCharacter,
@@ -1629,6 +1634,43 @@ export function RightInspector({
                       <span className="backlink-title">{bl.title}</span>
                       {bl.excerpt && <span className="backlink-excerpt">{bl.excerpt}</span>}
                     </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Unlinked Mentions */}
+            {unlinkedMentions && unlinkedMentions.length > 0 && (
+              <div className="panel-block backlinks-panel unlinked-mentions-panel">
+                <div className="panel-label-row">
+                  <span className="panel-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <Link2 size={11} strokeWidth={1.6} style={{ opacity: 0.6 }} />
+                    <span>Unlinked Mentions ({unlinkedMentions.length})</span>
+                  </span>
+                </div>
+                <div className="backlinks-list">
+                  {unlinkedMentions.map((m) => (
+                    <div key={`${m.docPath}:${m.lineNumber}`} className="unlinked-mention-row">
+                      <button
+                        type="button"
+                        className="unlinked-mention-main"
+                        onClick={() => onSelectDoc?.(m.docPath)}
+                        title={`Open ${m.docPath}:${m.lineNumber}`}
+                      >
+                        <span className="backlink-title">{m.docTitle}</span>
+                        <span className="backlink-excerpt">{m.excerpt}</span>
+                      </button>
+                      {onLinkUnlinkedMention && (
+                        <button
+                          type="button"
+                          className="unlinked-link-btn"
+                          onClick={() => onLinkUnlinkedMention(m)}
+                          title={`Turn "${m.matchedText}" in ${m.docTitle} into a [[wikilink]]`}
+                        >
+                          Link
+                        </button>
+                      )}
+                    </div>
                   ))}
                 </div>
               </div>

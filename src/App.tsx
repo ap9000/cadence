@@ -157,7 +157,28 @@ import { PublishModal } from './components/PublishModal';
 import { DraftHistoryDrawer } from './components/DraftHistoryDrawer';
 import { RemotePairGate } from './components/RemotePairGate';
 import { TeleprompterModal } from './components/TeleprompterModal';
-import { QuickCaptureModal } from './components/QuickCaptureModal';
+import { QuickCaptureModal, type QuickCapturePayload } from './components/QuickCaptureModal';
+import { VaultTasksModal } from './components/VaultTasksModal';
+import { ScratchpadDrawer } from './components/ScratchpadDrawer';
+import {
+  buildDailyNoteContent,
+  expandTemplate,
+  extractUnfinishedTasks,
+  findMostRecentPriorDailyDoc,
+  formatIsoDate,
+  getDailyNotePath,
+  linkUnlinkedMentionInContent,
+  listWorkspaceTemplates,
+  parseDailyNoteDate,
+  parseFrontmatter,
+  scanUnlinkedMentions,
+  setNativeGlobalQuickCaptureHotkey,
+  setNativeMenubarTray,
+  syncRecentDocumentsToNative,
+  toggleTaskAtLine,
+  updateFrontmatterEntries,
+  type UnlinkedMentionItem,
+} from './services/pkmEngine';
 
 const EMPTY_STYLE_ISSUES: StyleIssue[] = [];
 const EMPTY_AUTHORSHIP_SPANS: AuthorshipSpan[] = [];
@@ -364,6 +385,33 @@ export default function App() {
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
   const [showTeleprompter, setShowTeleprompter] = useState(false);
   const [showQuickCapture, setShowQuickCapture] = useState(false);
+  const [showVaultTasks, setShowVaultTasks] = useState(false);
+  const [showScratchpad, setShowScratchpad] = useState(false);
+  const [scratchpadText, setScratchpadText] = useState<string>(() => {
+    try {
+      return localStorage.getItem('cadence.v1.scratchpad') || '';
+    } catch {
+      return '';
+    }
+  });
+  const recentPathsRef = useRef<string[]>(
+    (() => {
+      try {
+        const raw = localStorage.getItem('cadence.v1.recentDocs');
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed.filter((p): p is string => typeof p === 'string') : [];
+      } catch {
+        return [];
+      }
+    })()
+  );
+  const [unlinkedMentionsState, setUnlinkedMentionsState] = useState<{
+    forPath: string;
+    items: UnlinkedMentionItem[];
+  }>({ forPath: '', items: [] });
+  const [externalTagFilter, setExternalTagFilter] = useState<{ tag: string; seq: number } | null>(
+    null
+  );
   const [showTrashModal, setShowTrashModal] = useState(false);
   const [trashEntries, setTrashEntries] = useState<TrashedEntry[]>([]);
   const [gitStatus, setGitStatus] = useState<GitRepoStatus | null>(null);
@@ -2033,7 +2081,88 @@ export default function App() {
     [handleDocContentChange, selection.end, showToast]
   );
 
-  // WikiLink navigation (opens existing doc or creates new note cleanly)
+  const workspaceTemplates = useMemo(() => listWorkspaceTemplates(documents), [documents]);
+
+  // Open or create Daily Note (Daily/YYYY-MM-DD.md) with template & optional open-task carryover
+  const handleOpenDailyNote = useCallback(
+    async (isoDate?: string) => {
+      let targetDate = new Date();
+      if (isoDate) {
+        const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (m) {
+          targetDate = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+        }
+      }
+      const dailyPath = getDailyNotePath(targetDate);
+      const existing = documentsRef.current.find(
+        (d) => d.path.toLowerCase() === dailyPath.toLowerCase()
+      );
+      if (existing) {
+        handleSelectDoc(existing.path);
+        return existing.path;
+      }
+      const built = buildDailyNoteContent(targetDate, documentsRef.current, {
+        carryOverTasks: prefsRef.current.dailyTaskCarryover !== false,
+      });
+      const { doc, folders: nextFolders } = await createDocumentOnDisk(
+        rootPathRef.current,
+        dailyPath,
+        built.content,
+        documentsRef.current,
+        folders
+      );
+      const nextDocs = [...documentsRef.current, doc];
+      documentsRef.current = nextDocs;
+      setFolders(nextFolders);
+      setDocuments(nextDocs);
+      handleSelectDoc(doc.path);
+      scheduleGitRefresh();
+      if (built.carriedCount > 0) {
+        showToast(
+          `Created ${formatIsoDate(targetDate)} · carried over ${built.carriedCount} open ${
+            built.carriedCount === 1 ? 'task' : 'tasks'
+          }`
+        );
+      } else {
+        showToast(`Created Daily Note ${formatIsoDate(targetDate)}`);
+      }
+      return doc.path;
+    },
+    [folders, handleSelectDoc, scheduleGitRefresh, showToast]
+  );
+
+  // Prior daily note open tasks (computed ONLY when viewing a Daily Note)
+  const priorDailyCarryover = useMemo(() => {
+    if (!activeDoc) return { tasks: [] as string[], priorTitle: '' };
+    const dailyDate = parseDailyNoteDate(activeDoc.path);
+    if (!dailyDate) return { tasks: [] as string[], priorTitle: '' };
+    const iso = formatIsoDate(dailyDate);
+    const prior = findMostRecentPriorDailyDoc(documents, iso);
+    if (!prior) return { tasks: [] as string[], priorTitle: '' };
+    const existingSet = new Set(
+      extractUnfinishedTasks(activeDoc.content).map((t) => t.toLowerCase())
+    );
+    const remaining = extractUnfinishedTasks(prior.content).filter(
+      (t) => !existingSet.has(t.toLowerCase())
+    );
+    return {
+      tasks: remaining,
+      priorTitle: stripDocExtension(prior.name),
+    };
+  }, [activeDoc, documents]);
+
+  const handleCarryOverDailyTasks = useCallback(() => {
+    if (!activeDoc || priorDailyCarryover.tasks.length === 0) return;
+    const block = `\n## Carried Over from [[${priorDailyCarryover.priorTitle}]]\n${priorDailyCarryover.tasks.join('\n')}\n`;
+    handleDocContentChange(activeDoc.path, `${activeDoc.content.trimEnd()}\n${block}`);
+    showToast(
+      `Carried over ${priorDailyCarryover.tasks.length} open ${
+        priorDailyCarryover.tasks.length === 1 ? 'task' : 'tasks'
+      }`
+    );
+  }, [activeDoc, priorDailyCarryover, handleDocContentChange, showToast]);
+
+  // WikiLink navigation (opens existing doc, routes YYYY-MM-DD to Daily Notes, or creates new note cleanly)
   const handleOpenWikiLink = useCallback(
     (rawTarget: string) => {
       const target = rawTarget.split('|')[0].split('#')[0].trim();
@@ -2048,12 +2177,16 @@ export default function App() {
         handleSelectDoc(match.path);
         return;
       }
+      if (/^\d{4}-\d{2}-\d{2}$/.test(target)) {
+        void handleOpenDailyNote(target);
+        return;
+      }
       const targetFolder = activeDoc?.folder || 'Notes';
       void handleCreateDoc('markdown', targetFolder, target).then(() => {
         showToast(`Created [[${target}]]`);
       });
     },
-    [activeDoc?.folder, handleCreateDoc, handleSelectDoc, showToast]
+    [activeDoc?.folder, handleCreateDoc, handleOpenDailyNote, handleSelectDoc, showToast]
   );
 
   // The Shelf handlers (note: EditorCanvas already removes selected text when Move to Shelf runs)
@@ -2699,19 +2832,73 @@ export default function App() {
     [handleDocContentChange, patchBackupConfig, persistMeta, showToast]
   );
 
-  // Quick Capture to Notes/Inbox.md (Remote API or Local/Browser)
+  // Upgraded Quick Capture (Inbox, Today's Daily Note, Active Doc, or New Note + Task mode + Templates)
   const handleQuickCapture = useCallback(
-    async (text: string, tag?: string) => {
-      const clean = text.trim();
-      if (!clean) return;
-      if (runtimeMode === 'remote') {
-        await remoteQuickCapture(clean, { tags: tag ? [tag] : undefined });
-        // Refresh Inbox in background
-        void hydrateWorkspace(rootPathRef.current);
-        return;
+    async (payload: QuickCapturePayload): Promise<string | void> => {
+      const clean = payload.text.trim();
+      const tagSuffix = payload.tag ? ` ${payload.tag}` : '';
+
+      const formatCaptureBody = (raw: string): string => {
+        if (!payload.asTask) return raw;
+        return raw
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .map((line) =>
+            /^[-*+]\s+\[[ xX]\]\s+/.test(line) ? line : `- [ ] ${line}${tagSuffix}`
+          )
+          .join('\n');
+      };
+
+      if (payload.destination === 'new') {
+        const chosenTpl = payload.templateId
+          ? workspaceTemplates.find((t) => t.id === payload.templateId)
+          : undefined;
+        const baseTitle =
+          payload.newTitle?.trim() ||
+          (clean ? clean.split(/\r?\n/)[0].replace(/^#+\s*/, '').slice(0, 48).trim() : '') ||
+          `Quick Note ${formatIsoDate()}`;
+        const safeSlug = baseTitle.replace(/[\\/:*?"<>|]+/g, '-').trim() || 'Quick Note';
+        const ext = chosenTpl?.kind === 'fountain' ? '.fountain' : chosenTpl?.kind === 'av' ? '.av.md' : '.md';
+        let targetPath = `Notes/${safeSlug}${ext}`;
+        let counter = 2;
+        while (documentsRef.current.some((d) => d.path.toLowerCase() === targetPath.toLowerCase())) {
+          targetPath = `Notes/${safeSlug} ${counter}${ext}`;
+          counter++;
+        }
+        let bodyContent = '';
+        if (chosenTpl) {
+          const expanded = expandTemplate(chosenTpl.body, { title: baseTitle }).content;
+          bodyContent = clean ? `${expanded.trimEnd()}\n\n${clean}${tagSuffix}\n` : expanded;
+        } else {
+          bodyContent = `# ${baseTitle}\n\n${clean}${tagSuffix}\n`;
+        }
+        const { doc, folders: nextFolders } = await createDocumentOnDisk(
+          rootPathRef.current,
+          targetPath,
+          bodyContent,
+          documentsRef.current,
+          folders
+        );
+        const nextDocs = [...documentsRef.current, doc];
+        documentsRef.current = nextDocs;
+        setFolders(nextFolders);
+        setDocuments(nextDocs);
+        handleSelectDoc(doc.path);
+        scheduleGitRefresh();
+        return `Created ${doc.path}`;
       }
 
-      const inboxPath = 'Notes/Inbox.md';
+      if (!clean) return;
+
+      if (payload.destination === 'inbox' && runtimeMode === 'remote') {
+        await remoteQuickCapture(formatCaptureBody(clean), {
+          tags: payload.tag ? [payload.tag] : undefined,
+        });
+        void hydrateWorkspace(rootPathRef.current);
+        return 'Captured to Notes/Inbox.md';
+      }
+
       const now = new Date();
       const stamp = now.toLocaleString(undefined, {
         month: 'short',
@@ -2719,9 +2906,52 @@ export default function App() {
         hour: '2-digit',
         minute: '2-digit',
       });
-      const tagSuffix = tag ? ` ${tag}` : '';
-      const entry = `\n### ${stamp}${tagSuffix}\n\n${clean}\n`;
+      const formattedBody = formatCaptureBody(clean);
+      const entry = payload.asTask
+        ? `\n${formattedBody}\n`
+        : `\n### ${stamp}${tagSuffix}\n\n${formattedBody}\n`;
 
+      if (payload.destination === 'daily') {
+        const dailyPath = getDailyNotePath(now);
+        const existingDaily = documentsRef.current.find(
+          (d) => d.path.toLowerCase() === dailyPath.toLowerCase()
+        );
+        if (existingDaily) {
+          handleDocContentChange(existingDaily.path, `${existingDaily.content.trimEnd()}\n${entry}`);
+          await flushPendingSave(existingDaily.path);
+          scheduleGitRefresh();
+          return `Added to ${existingDaily.path}`;
+        }
+        const built = buildDailyNoteContent(now, documentsRef.current, {
+          carryOverTasks: prefsRef.current.dailyTaskCarryover !== false,
+        });
+        const starter = `${built.content.trimEnd()}\n${entry}`;
+        const { doc, folders: nextFolders } = await createDocumentOnDisk(
+          rootPathRef.current,
+          dailyPath,
+          starter,
+          documentsRef.current,
+          folders
+        );
+        const nextDocs = [...documentsRef.current, doc];
+        documentsRef.current = nextDocs;
+        setFolders(nextFolders);
+        setDocuments(nextDocs);
+        scheduleGitRefresh();
+        return `Added to ${doc.path}`;
+      }
+
+      if (payload.destination === 'active' && activePathRef.current) {
+        const targetDoc = documentsRef.current.find((d) => d.path === activePathRef.current);
+        if (targetDoc) {
+          handleDocContentChange(targetDoc.path, `${targetDoc.content.trimEnd()}\n${entry}`);
+          await flushPendingSave(targetDoc.path);
+          scheduleGitRefresh();
+          return `Appended to ${stripDocExtension(targetDoc.name)}`;
+        }
+      }
+
+      const inboxPath = 'Notes/Inbox.md';
       const existingInbox = documentsRef.current.find((d) => d.path === inboxPath);
       if (existingInbox) {
         const nextContent = `${existingInbox.content.trimEnd()}\n${entry}`;
@@ -2742,16 +2972,217 @@ export default function App() {
         setDocuments(nextDocs);
       }
       scheduleGitRefresh();
+      return 'Captured to Notes/Inbox.md';
     },
     [
+      workspaceTemplates,
       runtimeMode,
       hydrateWorkspace,
       handleDocContentChange,
+      handleSelectDoc,
       flushPendingSave,
       folders,
       scheduleGitRefresh,
     ]
   );
+
+  // Vault-Wide Tasks Rollup handlers
+  const handleToggleVaultTask = useCallback(
+    (docPath: string, lineNumber: number) => {
+      const target = documentsRef.current.find((d) => d.path === docPath);
+      if (!target) return;
+      const nextContent = toggleTaskAtLine(target.content, lineNumber);
+      if (nextContent !== null) {
+        handleDocContentChange(docPath, nextContent);
+      }
+    },
+    [handleDocContentChange]
+  );
+
+  const handleJumpToVaultTask = useCallback(
+    (docPath: string, lineNumber: number) => {
+      if (activePathRef.current !== docPath) {
+        handleSelectDoc(docPath);
+      }
+      window.setTimeout(() => {
+        setJumpRequest({ line: lineNumber, seq: Date.now() });
+      }, 60);
+    },
+    [handleSelectDoc]
+  );
+
+  // Lazy Unlinked Mentions scan (runs ONLY when Inspector is visible — zero typing overhead)
+  const unlinkedMentions =
+    showInspector && activeDocPath && unlinkedMentionsState.forPath === activeDocPath
+      ? unlinkedMentionsState.items
+      : [];
+
+  useEffect(() => {
+    if (!showInspector || !activeDocPath) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      const targetDoc = documentsRef.current.find((d) => d.path === activeDocPath);
+      if (!targetDoc) return;
+      void scanUnlinkedMentions(rootPathRef.current, targetDoc, documentsRef.current).then(
+        (items) => {
+          if (!cancelled) {
+            setUnlinkedMentionsState({ forPath: activeDocPath, items });
+          }
+        }
+      );
+    }, 280);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [showInspector, activeDocPath, documents.length]);
+
+  const handleLinkUnlinkedMention = useCallback(
+    (mention: UnlinkedMentionItem) => {
+      if (!activeDoc) return;
+      const sourceDoc = documentsRef.current.find((d) => d.path === mention.docPath);
+      if (!sourceDoc) return;
+      const targetTitle = stripDocExtension(activeDoc.name);
+      const nextContent = linkUnlinkedMentionInContent(
+        sourceDoc.content,
+        mention.lineNumber,
+        mention.matchedText,
+        targetTitle
+      );
+      if (!nextContent) return;
+      handleDocContentChange(sourceDoc.path, nextContent);
+      setUnlinkedMentionsState((prev) => ({
+        ...prev,
+        items: prev.items.filter(
+          (m) => !(m.docPath === mention.docPath && m.lineNumber === mention.lineNumber)
+        ),
+      }));
+      showToast(`Linked [[${targetTitle}]] in ${mention.docTitle}`);
+    },
+    [activeDoc, handleDocContentChange, showToast]
+  );
+
+  // Persistent Scratchpad persistence & actions
+  useEffect(() => {
+    try {
+      localStorage.setItem('cadence.v1.scratchpad', scratchpadText);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [scratchpadText]);
+
+  const handleInsertScratchpad = useCallback(
+    (text: string) => {
+      if (!activeDoc || !text.trim()) return;
+      handleDocContentChange(activeDoc.path, `${activeDoc.content.trimEnd()}\n\n${text.trim()}\n`);
+      showToast(`Inserted into ${stripDocExtension(activeDoc.name)}`);
+    },
+    [activeDoc, handleDocContentChange, showToast]
+  );
+
+  const handlePromoteScratchpad = useCallback(
+    async (text: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+      await handleQuickCapture({ text: clean, destination: 'new' });
+      setScratchpadText('');
+      setShowScratchpad(false);
+    },
+    [handleQuickCapture]
+  );
+
+  // Track recently opened documents & sync to native macOS Dock right-click menu + Menu Bar Tray
+  useEffect(() => {
+    if (activePath) {
+      const next = [activePath, ...recentPathsRef.current.filter((p) => p !== activePath)].slice(
+        0,
+        10
+      );
+      recentPathsRef.current = next;
+      try {
+        localStorage.setItem('cadence.v1.recentDocs', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+    }
+    if (!isTauriRuntime() || documents.length === 0) return;
+    const byPath = new Map(documents.map((d) => [d.path, d]));
+    const ordered: WorkspaceDocument[] = [];
+    for (const p of recentPathsRef.current) {
+      const doc = byPath.get(p);
+      if (doc) ordered.push(doc);
+    }
+    if (ordered.length < 8) {
+      const seen = new Set(ordered.map((d) => d.path));
+      const fallback = [...documents]
+        .filter((d) => !seen.has(d.path))
+        .sort((a, b) => (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0));
+      for (const d of fallback) {
+        ordered.push(d);
+        if (ordered.length >= 8) break;
+      }
+    }
+    const items = ordered.slice(0, 8).map((d) => ({
+      title: stripDocExtension(d.name),
+      path: d.path,
+    }));
+    void syncRecentDocumentsToNative(items, rootPath);
+  }, [activePath, documents, rootPath]);
+
+  // Sync optional Menu Bar Tray & macOS Global Quick Capture Hotkey preferences to Rust
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void setNativeMenubarTray(Boolean(prefs.showMenubarTray));
+  }, [prefs.showMenubarTray]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void setNativeGlobalQuickCaptureHotkey(Boolean(prefs.globalQuickCaptureHotkey));
+  }, [prefs.globalQuickCaptureHotkey]);
+
+  // Listen to native Dock right-click menu, Menu Bar tray, Global Hotkey, and Finder Open With events
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | undefined;
+    let active = true;
+    void import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen<{ kind: string; path?: string | null }>('cadence-native-action', (event) => {
+          const { kind, path } = event.payload || {};
+          if (kind === 'quick-capture') {
+            setShowQuickCapture(true);
+          } else if (kind === 'daily-note') {
+            void handleOpenDailyNote();
+          } else if (kind === 'new-note') {
+            void handleCreateDoc('markdown');
+          } else if (kind === 'open' && path) {
+            if (documentsRef.current.some((d) => d.path === path)) {
+              handleSelectDoc(path);
+            }
+          } else if (kind === 'open-external' && path) {
+            const root = rootPathRef.current.replace(/\/+$/, '');
+            const normalized = path.replace(/\\/g, '/');
+            if (root && normalized.startsWith(`${root}/`)) {
+              const rel = normalized.slice(root.length + 1);
+              if (documentsRef.current.some((d) => d.path === rel)) {
+                handleSelectDoc(rel);
+              } else {
+                void hydrateWorkspace(rootPathRef.current).then(() => handleSelectDoc(rel));
+              }
+            }
+          }
+        })
+      )
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [handleCreateDoc, handleOpenDailyNote, handleSelectDoc, hydrateWorkspace]);
 
   // Remote Sign-Out
   const handleRemoteSignOut = useCallback(async () => {
@@ -3013,6 +3444,80 @@ export default function App() {
           ]
         : []),
       {
+        id: 'open-daily-note',
+        label: "Open Today's Daily Note",
+        category: 'Quick Notes',
+        shortcut: `${shiftModSymbol}Y`,
+        keywords: 'daily note today journal log calendar',
+        run: () => void handleOpenDailyNote(),
+      },
+      {
+        id: 'open-quick-capture',
+        label: 'Quick Capture…',
+        category: 'Quick Notes',
+        shortcut: `${shiftModSymbol}N`,
+        keywords: 'quick capture inbox task daily note',
+        run: () => setShowQuickCapture(true),
+      },
+      {
+        id: 'open-vault-tasks',
+        label: 'Tasks Across Notes',
+        category: 'Quick Notes',
+        shortcut: `${shiftModSymbol}L`,
+        keywords: 'tasks todo checklist checkboxes vault rollup',
+        run: () => setShowVaultTasks(true),
+      },
+      {
+        id: 'toggle-scratchpad',
+        label: showScratchpad ? 'Hide Persistent Scratchpad' : 'Open Persistent Scratchpad',
+        category: 'Quick Notes',
+        shortcut: `${shiftModSymbol}S`,
+        keywords: 'scratchpad notes pad floating drawer',
+        run: () => setShowScratchpad((v) => !v),
+      },
+      ...(activeDoc && activeKind === 'markdown' && !parseFrontmatter(activeDoc.content)
+        ? [
+            {
+              id: 'add-yaml-properties',
+              label: 'Add YAML Properties to Note',
+              category: 'Quick Notes',
+              keywords: 'yaml frontmatter properties tags metadata',
+              run: () => {
+                const next = updateFrontmatterEntries(activeDoc.content, [
+                  { key: 'date', value: formatIsoDate() },
+                  { key: 'status', value: 'draft' },
+                  { key: 'tags', value: [] },
+                ]);
+                handleDocContentChange(activeDoc.path, next);
+                showToast('Added YAML properties');
+              },
+            },
+          ]
+        : []),
+      ...workspaceTemplates.slice(0, 6).map((tpl) => ({
+        id: `new-from-tpl-${tpl.id}`,
+        label: `New from Template: ${tpl.name}`,
+        category: 'Templates',
+        keywords: `template new ${tpl.name.toLowerCase()}`,
+        run: () => {
+          void handleQuickCapture({
+            text: '',
+            destination: 'new',
+            newTitle: tpl.name === 'Daily Note' ? formatIsoDate() : tpl.name,
+            templateId: tpl.id,
+          });
+        },
+      })),
+      {
+        id: 'toggle-authorship-marks',
+        label: prefs.showAuthorship
+          ? 'Hide AI & Paste Authorship Marks'
+          : 'Show AI & Paste Authorship Marks',
+        category: 'View',
+        keywords: 'authorship ai paste gutter marks provenance toggle',
+        run: () => updatePrefs({ showAuthorship: !prefs.showAuthorship }),
+      },
+      {
         id: 'ai-match-voice',
         label: 'Co-Editor: Match Voice',
         category: 'AI Co-Editor',
@@ -3166,7 +3671,10 @@ export default function App() {
     activeKind,
     activeRevisionBaselineId,
     handleCreateDoc,
+    handleDocContentChange,
     handleExportFormat,
+    handleOpenDailyNote,
+    handleQuickCapture,
     handleRemoteSignOut,
     handleRunEditorial,
     handleSwapSplitPanes,
@@ -3180,13 +3688,17 @@ export default function App() {
     openSettingsAt,
     openTrashModal,
     prefs.liveFountainLayout,
+    prefs.showAuthorship,
     runtimeMode,
     shiftModSymbol,
     showPreview,
+    showScratchpad,
     showSidebar,
+    showToast,
     splitDocPath,
     trashEntries.length,
     updatePrefs,
+    workspaceTemplates,
   ]);
 
   // Global OS-Standard Keyboard Shortcuts with strict Modal & defaultPrevented Guards
@@ -3198,6 +3710,7 @@ export default function App() {
     showQuickSwitcher ||
     showTeleprompter ||
     showQuickCapture ||
+    showVaultTasks ||
     showTrashModal;
 
   useEffect(() => {
@@ -3280,6 +3793,15 @@ export default function App() {
       } else if (key === 'n' && e.shiftKey) {
         e.preventDefault();
         setShowQuickCapture((v) => !v);
+      } else if (key === 'y' && e.shiftKey) {
+        e.preventDefault();
+        void handleOpenDailyNote();
+      } else if (key === 'l' && e.shiftKey) {
+        e.preventDefault();
+        setShowVaultTasks((v) => !v);
+      } else if (key === 's' && e.shiftKey) {
+        e.preventDefault();
+        setShowScratchpad((v) => !v);
       } else if (key === 'h' && e.shiftKey) {
         e.preventDefault();
         if (activePathRef.current) setShowHistoryDrawer((v) => !v);
@@ -3300,6 +3822,7 @@ export default function App() {
     anyModalOpen,
     showQuickSwitcher,
     showTrashModal,
+    handleOpenDailyNote,
     handleTogglePreview,
     handleToggleRawSource,
     handleToggleSidebar,
@@ -3420,6 +3943,11 @@ export default function App() {
           }
           onOpenFolderDialog={() => void handleOpenFolderDialog()}
           onOpenQuickSwitcher={() => setShowQuickSwitcher(true)}
+          onOpenDailyNote={() => void handleOpenDailyNote()}
+          onOpenVaultTasks={() => setShowVaultTasks(true)}
+          onToggleScratchpad={() => setShowScratchpad((v) => !v)}
+          scratchpadOpen={showScratchpad}
+          externalTagFilter={externalTagFilter}
         />
       )}
 
@@ -3670,6 +4198,16 @@ export default function App() {
                     }
                   }}
                   onInlineAiPrompt={(prompt) => void handleRunEditorial('custom', prompt)}
+                  documents={documents}
+                  templates={workspaceTemplates}
+                  onOpenSplitDoc={handleOpenSplitDoc}
+                  onSelectTag={(tag) => {
+                    setShowSidebar(true);
+                    setExternalTagFilter({ tag, seq: Date.now() });
+                  }}
+                  onOpenDailyDate={(iso) => void handleOpenDailyNote(iso)}
+                  priorDailyOpenTaskCount={priorDailyCarryover.tasks.length}
+                  onCarryOverDailyTasks={handleCarryOverDailyTasks}
                 />
 
                 {/* Calm 2-Pane Split Editor */}
@@ -3856,6 +4394,8 @@ export default function App() {
               activeLine={activeLine}
               shelfItems={activeDocMeta.shelf || EMPTY_SHELF_ITEMS}
               backlinks={backlinks}
+              unlinkedMentions={unlinkedMentions}
+              onLinkUnlinkedMention={handleLinkUnlinkedMention}
               spotlightCharacter={spotlightCharacter}
               onTabChange={setInspectorTab}
               onUpdatePrefs={updatePrefs}
@@ -4035,8 +4575,30 @@ export default function App() {
           open={showQuickCapture}
           onCapture={handleQuickCapture}
           onClose={() => setShowQuickCapture(false)}
+          activeDocTitle={activeDoc ? stripDocExtension(activeDoc.name) : undefined}
+          templates={workspaceTemplates}
         />
       )}
+
+      {showVaultTasks && (
+        <VaultTasksModal
+          open={showVaultTasks}
+          onClose={() => setShowVaultTasks(false)}
+          rootPath={rootPath}
+          documents={documents}
+          onToggleTask={handleToggleVaultTask}
+          onJumpToTask={handleJumpToVaultTask}
+        />
+      )}
+
+      <ScratchpadDrawer
+        open={showScratchpad}
+        value={scratchpadText}
+        onChange={setScratchpadText}
+        onClose={() => setShowScratchpad(false)}
+        onInsertIntoActiveDoc={activeDoc ? handleInsertScratchpad : undefined}
+        onPromoteToNote={(txt) => void handlePromoteScratchpad(txt)}
+      />
 
       {showVoiceModal && activeDoc && (
         <VoiceProfilesModal

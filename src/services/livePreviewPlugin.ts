@@ -65,7 +65,7 @@ export const cadenceConfigField = StateField.define<CadenceEditorConfig>({
         typewriterScroll: false,
         syntaxHighlight: false,
         styleCheck: false,
-        showAuthorship: true,
+        showAuthorship: false,
         showMarkdownSyntax: false,
         speakingWpm: 145,
         autoFadeChrome: true,
@@ -1137,6 +1137,9 @@ function buildDecorations(view: EditorView): DecorationSet {
           // 1. YAML Frontmatter
           if (fenceKind === FENCE_FRONTMATTER) {
             lineClasses.push('cm-md-frontmatter-line');
+            if (prefs.showFrontmatterBar !== false && !showRawAlways && !lineActive) {
+              lineClasses.push('cm-md-frontmatter-hidden');
+            }
             skipInlineAndPos = true;
           }
           // 2. Fenced Code Blocks (``` / ~~~) — NEVER style headings, bullets, italics, or POS inside!

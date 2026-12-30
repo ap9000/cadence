@@ -113,7 +113,7 @@ export async function checkLatestRelease(): Promise<LatestReleaseInfo> {
     body?: string;
     published_at?: string;
   };
-  const current = '2.2.0';
+  const current = '2.3.0';
   const latest = (data.tag_name || current).replace(/^v/i, '');
   const toTuple = (v: string) =>
     v

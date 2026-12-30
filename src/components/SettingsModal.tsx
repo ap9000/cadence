@@ -567,7 +567,7 @@ export function SettingsModal({
             ) : (
               <div className="settings-rail-version-box">
                 <span className="settings-version-tag">
-                  Cadence v{releaseInfo?.currentVersion || '2.2.0'}
+                  Cadence v{releaseInfo?.currentVersion || '2.3.0'}
                 </span>
                 <button
                   id="btn-check-updates"
@@ -732,7 +732,7 @@ export function SettingsModal({
                       <div>
                         <div className="settings-toggle-title">AI &amp; Paste Authorship Marks</div>
                         <div className="settings-toggle-sub">
-                          Subtle gutter indicator distinguishing AI or pasted passages
+                          Highlight AI edits and external pastes in the left margin (ignores internal cut/copy)
                         </div>
                       </div>
                     </label>
@@ -753,6 +753,91 @@ export function SettingsModal({
                         </div>
                       </div>
                     </label>
+                  </div>
+                </div>
+
+                <div className="settings-card">
+                  <div className="settings-card-title" style={{ marginBottom: 8 }}>
+                    Quick Notes &amp; Desktop
+                  </div>
+                  <div className="settings-toggle-list">
+                    <label className="settings-toggle-row">
+                      <input
+                        type="checkbox"
+                        checked={prefs.showFrontmatterBar !== false}
+                        onChange={(e) => onUpdatePrefs({ showFrontmatterBar: e.target.checked })}
+                      />
+                      <div>
+                        <div className="settings-toggle-title">Clean YAML Properties Bar</div>
+                        <div className="settings-toggle-sub">
+                          Render frontmatter tags, status, and dates as compact pills above the note
+                        </div>
+                      </div>
+                    </label>
+
+                    <label className="settings-toggle-row">
+                      <input
+                        type="checkbox"
+                        checked={prefs.wikilinkHoverPreview !== false}
+                        onChange={(e) => onUpdatePrefs({ wikilinkHoverPreview: e.target.checked })}
+                      />
+                      <div>
+                        <div className="settings-toggle-title">Hover [[Wikilink]] Preview</div>
+                        <div className="settings-toggle-sub">
+                          Peek at linked notes on hover without leaving your current draft
+                        </div>
+                      </div>
+                    </label>
+
+                    <label className="settings-toggle-row">
+                      <input
+                        type="checkbox"
+                        checked={prefs.dailyTaskCarryover !== false}
+                        onChange={(e) => onUpdatePrefs({ dailyTaskCarryover: e.target.checked })}
+                      />
+                      <div>
+                        <div className="settings-toggle-title">Carry Over Daily Tasks</div>
+                        <div className="settings-toggle-sub">
+                          Offer yesterday&apos;s unchecked - [ ] items when creating today&apos;s Daily Note
+                        </div>
+                      </div>
+                    </label>
+
+                    {inTauri && (
+                      <>
+                        <label className="settings-toggle-row">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(prefs.showMenubarTray)}
+                            onChange={(e) => onUpdatePrefs({ showMenubarTray: e.target.checked })}
+                          />
+                          <div>
+                            <div className="settings-toggle-title">Menu Bar Quick Capture Icon</div>
+                            <div className="settings-toggle-sub">
+                              Show a quiet Cadence menu bar icon for Quick Capture, Daily Note, and Recent Files
+                            </div>
+                          </div>
+                        </label>
+
+                        <label className="settings-toggle-row">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(prefs.globalQuickCaptureHotkey)}
+                            onChange={(e) =>
+                              onUpdatePrefs({ globalQuickCaptureHotkey: e.target.checked })
+                            }
+                          />
+                          <div>
+                            <div className="settings-toggle-title">
+                              Global Quick Capture Hotkey (⌥⇧Space)
+                            </div>
+                            <div className="settings-toggle-sub">
+                              Summon Quick Capture from any app on macOS without Accessibility permissions
+                            </div>
+                          </div>
+                        </label>
+                      </>
+                    )}
                   </div>
                 </div>
 

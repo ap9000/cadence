@@ -1,10 +1,35 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Hash, Inbox, Send, X } from 'lucide-react';
+import {
+  Calendar,
+  Check,
+  CheckSquare,
+  FilePlus2,
+  FileText,
+  Hash,
+  Inbox,
+  Send,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import type { NoteTemplate } from '../services/pkmEngine';
+
+export type QuickCaptureDestination = 'inbox' | 'daily' | 'active' | 'new';
+
+export interface QuickCapturePayload {
+  text: string;
+  destination: QuickCaptureDestination;
+  tag?: string;
+  asTask?: boolean;
+  newTitle?: string;
+  templateId?: string;
+}
 
 export interface QuickCaptureModalProps {
   open: boolean;
   onClose: () => void;
-  onCapture: (text: string, tag?: string) => Promise<void>;
+  onCapture: (payload: QuickCapturePayload) => Promise<string | void>;
+  activeDocTitle?: string;
+  templates?: NoteTemplate[];
 }
 
 const QUICK_TAGS = ['#idea', '#dialogue', '#hook', '#b-roll', '#research'] as const;
@@ -14,17 +39,36 @@ function isMacPlatform(): boolean {
   return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 }
 
-export function QuickCaptureModal({ open, onClose, onCapture }: QuickCaptureModalProps) {
+export function QuickCaptureModal({
+  open,
+  onClose,
+  onCapture,
+  activeDocTitle,
+  templates,
+}: QuickCaptureModalProps) {
   if (!open) return null;
-  return <QuickCaptureModalInner onClose={onClose} onCapture={onCapture} />;
+  return (
+    <QuickCaptureModalInner
+      onClose={onClose}
+      onCapture={onCapture}
+      activeDocTitle={activeDocTitle}
+      templates={templates}
+    />
+  );
 }
 
 function QuickCaptureModalInner({
   onClose,
   onCapture,
+  activeDocTitle,
+  templates = [],
 }: Omit<QuickCaptureModalProps, 'open'>) {
   const [text, setText] = useState('');
+  const [destination, setDestination] = useState<QuickCaptureDestination>('inbox');
   const [selectedTag, setSelectedTag] = useState<string>('');
+  const [asTask, setAsTask] = useState(false);
+  const [newTitle, setNewTitle] = useState('');
+  const [templateId, setTemplateId] = useState('');
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -46,17 +90,38 @@ function QuickCaptureModalInner({
     };
   }, []);
 
+  const destLabel =
+    destination === 'inbox'
+      ? 'Notes/Inbox.md'
+      : destination === 'daily'
+        ? "Today's Daily Note"
+        : destination === 'active'
+          ? activeDocTitle || 'Active Document'
+          : newTitle.trim()
+            ? `${newTitle.trim()}.md`
+            : 'New Note';
+
+  const canSubmit =
+    !saving && (Boolean(text.trim()) || (destination === 'new' && Boolean(templateId || newTitle.trim())));
+
   const handleSubmit = async () => {
-    const trimmed = text.trim();
-    if (!trimmed || saving) return;
+    if (!canSubmit) return;
 
     setSaving(true);
     setErrorMsg(null);
     try {
-      await onCapture(trimmed, selectedTag || undefined);
+      const resultLabel = await onCapture({
+        text: text.trim(),
+        destination,
+        tag: selectedTag || undefined,
+        asTask: destination === 'new' ? false : asTask,
+        newTitle: destination === 'new' ? newTitle.trim() || undefined : undefined,
+        templateId: destination === 'new' && templateId ? templateId : undefined,
+      });
       setText('');
       setSelectedTag('');
-      setSavedToast('Captured to Notes/Inbox.md');
+      setNewTitle('');
+      setSavedToast(resultLabel || `Saved to ${destLabel}`);
       if (autoCloseTimerRef.current !== null) {
         window.clearTimeout(autoCloseTimerRef.current);
       }
@@ -64,7 +129,7 @@ function QuickCaptureModalInner({
         autoCloseTimerRef.current = null;
         setSavedToast(null);
         onClose();
-      }, 850);
+      }, 650);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not save capture.');
     } finally {
@@ -97,13 +162,13 @@ function QuickCaptureModalInner({
         onKeyDown={handleKeyDown}
         role="dialog"
         aria-modal="true"
-        aria-label="Quick Capture to Inbox"
+        aria-label="Quick Capture"
       >
         <div className="capture-header">
           <div className="capture-title-row">
             <Inbox size={14} className="capture-icon" />
             <h2 className="capture-title">Quick Capture</h2>
-            <span className="capture-dest">Notes/Inbox.md</span>
+            <span className="capture-dest">{destLabel}</span>
           </div>
           <button
             type="button"
@@ -118,12 +183,95 @@ function QuickCaptureModalInner({
         </div>
 
         <div className="capture-body">
+          {/* Destination selector pills */}
+          <div className="capture-dest-row" role="tablist" aria-label="Capture destination">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={destination === 'inbox'}
+              className={`capture-dest-pill ${destination === 'inbox' ? 'is-active' : ''}`}
+              onClick={() => setDestination('inbox')}
+            >
+              <Inbox size={11} />
+              <span>Inbox</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={destination === 'daily'}
+              className={`capture-dest-pill ${destination === 'daily' ? 'is-active' : ''}`}
+              onClick={() => setDestination('daily')}
+            >
+              <Calendar size={11} />
+              <span>Today</span>
+            </button>
+            {activeDocTitle && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={destination === 'active'}
+                className={`capture-dest-pill ${destination === 'active' ? 'is-active' : ''}`}
+                onClick={() => setDestination('active')}
+              >
+                <FileText size={11} />
+                <span>Active Doc</span>
+              </button>
+            )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={destination === 'new'}
+              className={`capture-dest-pill ${destination === 'new' ? 'is-active' : ''}`}
+              onClick={() => setDestination('new')}
+            >
+              <FilePlus2 size={11} />
+              <span>New Note</span>
+            </button>
+          </div>
+
+          {destination === 'new' && (
+            <div className="capture-new-meta">
+              <input
+                type="text"
+                className="studio-input capture-title-input"
+                placeholder="Note title (optional)…"
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                disabled={saving}
+              />
+              {templates.length > 0 && (
+                <label className="capture-template-select-wrap">
+                  <Sparkles size={11} />
+                  <select
+                    className="capture-template-select"
+                    value={templateId}
+                    onChange={(e) => setTemplateId(e.target.value)}
+                    disabled={saving}
+                    aria-label="Optional template"
+                  >
+                    <option value="">Blank note</option>
+                    {templates.map((tpl) => (
+                      <option key={tpl.id} value={tpl.id}>
+                        {tpl.name}
+                        {tpl.source === 'workspace' ? ' (Templates/)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+          )}
+
           <textarea
             ref={textareaRef}
             id="input-quick-capture"
             className="capture-textarea"
             rows={5}
-            placeholder="Capture a line, scene fragment, hook, or B-roll idea…"
+            placeholder={
+              asTask && destination !== 'new'
+                ? 'Capture a task (each line becomes a - [ ] checkbox)…'
+                : 'Capture a thought, quote, scene fragment, or link…'
+            }
             value={text}
             disabled={saving}
             onChange={(e) => {
@@ -139,7 +287,19 @@ function QuickCaptureModalInner({
             }}
           />
 
-          <div className="capture-tags" role="group" aria-label="Optional quick tag">
+          <div className="capture-tags" role="group" aria-label="Capture options and tags">
+            {destination !== 'new' && (
+              <button
+                type="button"
+                className={`capture-tag-pill capture-task-toggle ${asTask ? 'is-active' : ''}`}
+                aria-pressed={asTask}
+                onClick={() => setAsTask((v) => !v)}
+                title="Save as actionable Markdown checkbox (- [ ])"
+              >
+                <CheckSquare size={11} />
+                <span>Task</span>
+              </button>
+            )}
             <span className="capture-tags-label">
               <Hash size={11} />
               Tag
@@ -176,7 +336,7 @@ function QuickCaptureModalInner({
 
         <div className="capture-footer">
           <span className="capture-meta">
-            {wordCount > 0 ? `${wordCount} ${wordCount === 1 ? 'word' : 'words'}` : 'Timestamped on save'}
+            {wordCount > 0 ? `${wordCount} ${wordCount === 1 ? 'word' : 'words'}` : 'Ready'}
             {' · '}
             {isMac ? '⌘↵' : 'Ctrl+Enter'} to save · Esc
           </span>
@@ -193,10 +353,20 @@ function QuickCaptureModalInner({
               type="button"
               className="icon-btn is-active capture-submit-btn"
               onClick={() => void handleSubmit()}
-              disabled={saving || !text.trim()}
+              disabled={!canSubmit}
             >
               <Send size={12} />
-              <span>{saving ? 'Saving…' : 'Save to Inbox'}</span>
+              <span>
+                {saving
+                  ? 'Saving…'
+                  : destination === 'new'
+                    ? 'Create Note'
+                    : destination === 'daily'
+                      ? 'Add to Today'
+                      : destination === 'active'
+                        ? 'Append to Doc'
+                        : 'Save to Inbox'}
+              </span>
             </button>
           </div>
         </div>

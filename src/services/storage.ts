@@ -1174,6 +1174,7 @@ export function loadPreferences(): AppPreferences {
       theme?: string;
       whisperDefaultApplied?: boolean;
       bearDefaultApplied?: boolean;
+      authorshipDefaultApplied?: boolean;
     };
     const themeMap: Record<string, AppPreferences['theme']> = {
       paper: 'paper',
@@ -1191,17 +1192,22 @@ export function loadPreferences(): AppPreferences {
     const showMarkdownSyntax = parsed.bearDefaultApplied
       ? Boolean(parsed.showMarkdownSyntax)
       : false;
+    // One-time upgrade so authorship gutter marks are opt-in (off by default).
+    const showAuthorship = parsed.authorshipDefaultApplied
+      ? Boolean(parsed.showAuthorship)
+      : false;
     const next: AppPreferences = {
       ...DEFAULT_PREFERENCES,
       ...parsed,
       theme: migratedTheme,
       showMarkdownSyntax,
+      showAuthorship,
       posToggles: {
         ...DEFAULT_PREFERENCES.posToggles!,
         ...(parsed.posToggles || {}),
       },
     };
-    if (!parsed.bearDefaultApplied) {
+    if (!parsed.bearDefaultApplied || !parsed.authorshipDefaultApplied) {
       savePreferences(next);
     }
     return next;
@@ -1213,7 +1219,12 @@ export function loadPreferences(): AppPreferences {
 export function savePreferences(prefs: AppPreferences): void {
   safeLocalStorageSet(
     LS_PREFS,
-    JSON.stringify({ ...prefs, whisperDefaultApplied: true, bearDefaultApplied: true })
+    JSON.stringify({
+      ...prefs,
+      whisperDefaultApplied: true,
+      bearDefaultApplied: true,
+      authorshipDefaultApplied: true,
+    })
   );
 }
 

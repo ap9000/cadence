@@ -1,15 +1,18 @@
 mod ai;
 mod backup;
+mod dock_menu;
 mod export;
 mod git_ops;
 mod local_tools;
 mod mcp;
 mod oauth;
+mod pkm;
 mod publish;
 mod remote_server;
 mod secrets;
 mod workspace;
 
+use dock_menu::NativeShellState;
 use mcp::McpServerManager;
 use remote_server::RemoteServerManager;
 
@@ -19,11 +22,16 @@ pub fn run_mcp_stdio(args: &[String]) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(RemoteServerManager::new())
         .manage(McpServerManager::new())
+        .manage(NativeShellState::new())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            dock_menu::init_native_shell(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             workspace::list_workspace_files,
             workspace::read_document,
@@ -93,7 +101,30 @@ pub fn run() {
             mcp::mcp_regenerate_token,
             mcp::mcp_sync_active_context,
             mcp::check_latest_release,
+            dock_menu::sync_recent_documents,
+            dock_menu::set_menubar_tray_enabled,
+            dock_menu::set_global_quick_capture_hotkey,
+            pkm::scan_vault_tasks,
+            pkm::scan_unlinked_mentions,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Cadence");
+        .build(tauri::generate_context!())
+        .expect("error while building Cadence");
+
+    app.run(|_app_handle, _event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = _event {
+            for url in urls {
+                if let Ok(path_buf) = url.to_file_path() {
+                    if let Some(path_str) = path_buf.to_str() {
+                        dock_menu::emit_native_action(
+                            _app_handle,
+                            "open-external",
+                            Some(path_str.to_string()),
+                        );
+                        break;
+                    }
+                }
+            }
+        }
+    });
 }
