@@ -266,6 +266,8 @@ pub fn is_supported_doc(path: &Path) -> bool {
         .unwrap_or("")
         .to_lowercase();
     name.ends_with(".md")
+        || name.ends_with(".mdx")
+        || name.ends_with(".markdown")
         || name.ends_with(".fountain")
         || name.ends_with(".av.md")
         || name.ends_with(".txt")

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Download, Plus, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import type { AIProviderSettings, VoiceProfile, WorkspaceDocument } from '../types';
 import { extractVoiceFromSample, isAIProviderReady } from '../services/aiClient';
 
@@ -23,6 +23,7 @@ export function VoiceProfilesModal({
   const [extracting, setExtracting] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const selected = drafts.find((v) => v.id === selectedId) || drafts[0];
 
@@ -80,6 +81,86 @@ export function VoiceProfilesModal({
     setSelectedId(id);
   };
 
+  const handleExportVoicePack = () => {
+    if (!selected) return;
+    const slug =
+      selected.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'voice-profile';
+    const payload = {
+      schema: 'cadence-voice-pack/v1',
+      exportedAt: new Date().toISOString(),
+      voice: {
+        name: selected.name,
+        tagline: selected.tagline,
+        tone: selected.tone,
+        rhythm: selected.rhythm,
+        povAndDiction: selected.povAndDiction,
+        bannedPatterns: selected.bannedPatterns,
+        sampleExcerpt: selected.sampleExcerpt,
+        isCharacterVoice: selected.isCharacterVoice,
+      },
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${slug}.cadence-voice.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setStatusNote(`Exported "${selected.name}" as ${slug}.cadence-voice.json.`);
+  };
+
+  const handleImportVoicePack = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const raw = JSON.parse(await file.text()) as {
+        voice?: Partial<VoiceProfile>;
+        voices?: Array<Partial<VoiceProfile>>;
+        name?: string;
+      };
+      const items = raw.voices
+        ? raw.voices
+        : raw.voice
+          ? [raw.voice]
+          : raw.name
+            ? [raw as Partial<VoiceProfile>]
+            : [];
+      if (items.length === 0) {
+        setStatusNote('Invalid Voice Pack JSON: expected a "voice" or "voices" object.');
+        return;
+      }
+      const imported: VoiceProfile[] = items.map((v, idx) => ({
+        id: `voice-${Date.now()}-${idx}`,
+        name: String(v.name || 'Imported Voice').trim(),
+        tagline: String(v.tagline || 'Imported Cadence Voice Pack').trim(),
+        tone: String(v.tone || 'Clear and distinctive.').trim(),
+        rhythm: String(v.rhythm || 'Varied sentence lengths.').trim(),
+        povAndDiction: String(v.povAndDiction || 'Direct, concrete phrasing.').trim(),
+        bannedPatterns: Array.isArray(v.bannedPatterns)
+          ? v.bannedPatterns.map(String).filter(Boolean)
+          : [],
+        sampleExcerpt: String(v.sampleExcerpt || ''),
+        isCharacterVoice: Boolean(v.isCharacterVoice),
+      }));
+      setConfirmDiscard(false);
+      setDrafts((prev) => [...prev, ...imported]);
+      setSelectedId(imported[0].id);
+      setStatusNote(
+        `Imported ${imported.length} Voice ${imported.length === 1 ? 'Profile' : 'Profiles'} from ${file.name}.`
+      );
+    } catch {
+      setStatusNote('Could not parse Voice Pack JSON file.');
+    }
+  };
+
   const handleExtractFromDoc = async () => {
     setExtracting(true);
     setStatusNote(null);
@@ -130,6 +211,13 @@ export function VoiceProfilesModal({
         role="dialog"
         aria-label="Voice Profiles Studio"
       >
+        <input
+          ref={importInputRef}
+          type="file"
+          accept=".json,.cadence-voice.json,application/json"
+          style={{ display: 'none' }}
+          onChange={(e) => void handleImportVoicePack(e)}
+        />
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <h2 className="modal-title">Voice Profiles Studio</h2>
@@ -256,6 +344,31 @@ export function VoiceProfilesModal({
               <Plus size={13} />
               <span>New Voice</span>
             </button>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                id="btn-import-voice-pack"
+                type="button"
+                className="secondary-btn"
+                style={{ flex: 1, fontSize: 11.5 }}
+                onClick={() => importInputRef.current?.click()}
+                title="Import a .cadence-voice.json Voice Pack"
+              >
+                <Upload size={12} />
+                <span>Import</span>
+              </button>
+              <button
+                id="btn-export-voice-pack"
+                type="button"
+                className="secondary-btn"
+                style={{ flex: 1, fontSize: 11.5 }}
+                disabled={!selected}
+                onClick={handleExportVoicePack}
+                title="Export active profile as shareable .cadence-voice.json"
+              >
+                <Download size={12} />
+                <span>Export</span>
+              </button>
+            </div>
           </div>
 
           {/* Voice editor column */}

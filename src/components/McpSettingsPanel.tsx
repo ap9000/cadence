@@ -25,7 +25,7 @@ export interface McpSettingsPanelProps {
   rootPath: string;
 }
 
-type ClientSnippetTab = 'claude-code' | 'cursor' | 'claude-desktop';
+type ClientSnippetTab = 'claude-code' | 'cursor' | 'claude-desktop' | 'codex-cli' | 'windsurf';
 
 const FALLBACK_STATUS: McpServerStatus = {
   running: false,
@@ -247,6 +247,8 @@ export function McpSettingsPanel({ rootPath }: McpSettingsPanelProps) {
               { id: 'claude-code', label: 'Claude Code' },
               { id: 'cursor', label: 'Cursor' },
               { id: 'claude-desktop', label: 'Claude Desktop' },
+              { id: 'codex-cli', label: 'Codex CLI' },
+              { id: 'windsurf', label: 'Windsurf' },
             ] as const
           ).map((t) => (
             <button

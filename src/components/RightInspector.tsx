@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -15,18 +15,22 @@ import {
   Film,
   GripVertical,
   Link2,
+  ListChecks,
   ListTree,
   MessageSquareText,
   Pin,
   Plus,
+  RotateCcw,
   Scissors,
   Send,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Target,
   Trash2,
   Users,
   Volume2,
+  Wand2,
   X,
 } from 'lucide-react';
 import type {
@@ -48,7 +52,13 @@ import type {
   VoiceProfile,
   WorkspaceDocument,
 } from '../types';
-import { isAIProviderReady, PROVIDER_CATALOG } from '../services/aiClient';
+import {
+  isAIProviderReady,
+  PROVIDER_CATALOG,
+  type FeedbackRevisionResult,
+  type RevisionScope,
+} from '../services/aiClient';
+import { computeWordDiff } from '../services/diffEngine';
 import {
   analyzeAvPacing,
   extractAvAssets,
@@ -127,7 +137,42 @@ export interface RightInspectorProps {
     includeActionMentions: boolean
   ) => void;
   onToggleAssetCheck?: (assetId: string) => void;
+  onDismissMarginNote?: (noteId: string) => void;
+  onReviseFromFeedback?: (params: {
+    quote: string;
+    noteBody: string;
+    scope: RevisionScope;
+    steer?: string;
+    lineHint?: number;
+  }) => Promise<FeedbackRevisionResult>;
+  onApplyFeedbackRevision?: (
+    revision: FeedbackRevisionResult,
+    dismissTarget?: { kind: 'note' | 'comment'; id: string }
+  ) => void;
 }
+
+const INSPECTOR_WIDTH_KEY = 'cadence.v1.inspectorWidth';
+const DEFAULT_INSPECTOR_WIDTH = 340;
+const MIN_INSPECTOR_WIDTH = 280;
+const MAX_INSPECTOR_WIDTH = 560;
+
+function loadInspectorWidth(): number {
+  try {
+    const raw = Number(window.localStorage.getItem(INSPECTOR_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= MIN_INSPECTOR_WIDTH && raw <= MAX_INSPECTOR_WIDTH) {
+      return raw;
+    }
+  } catch {
+    // ignore storage failures
+  }
+  return DEFAULT_INSPECTOR_WIDTH;
+}
+
+const REVISION_SCOPES: { id: RevisionScope; label: string }[] = [
+  { id: 'phrase', label: 'Phrase' },
+  { id: 'sentence', label: 'Sentence' },
+  { id: 'paragraph', label: 'Paragraph' },
+];
 
 const DEFAULT_CUSTOM_CHECKS: CustomCheck[] = [
   {
@@ -149,13 +194,6 @@ const DEFAULT_CUSTOM_CHECKS: CustomCheck[] = [
     name: 'Logical Gaps',
     instruction:
       'Check for unsupported leaps, missing transitions, contradictions, or unclear motivation across the draft.',
-    builtIn: true,
-  },
-  {
-    id: 'builtin-spoken',
-    name: 'Spoken Flow',
-    instruction:
-      'Read aloud test: flag tongue-twisters, breathless sentences, awkward rhythm, and moments that sound stiff when spoken.',
     builtIn: true,
   },
 ];
@@ -263,6 +301,9 @@ export function RightInspector({
   onSpotlightCharacter,
   onGlobalRenameCharacter,
   onToggleAssetCheck,
+  onDismissMarginNote,
+  onReviseFromFeedback,
+  onApplyFeedbackRevision,
 }: RightInspectorProps) {
   const [localTab, setLocalTab] = useState<InspectorTab>('ai');
   const tab = activeTab ?? localTab;
@@ -271,9 +312,53 @@ export function RightInspector({
     onTabChange?.(next);
   };
 
+  // Resizable inspector rail (280px–560px, persisted)
+  const [panelWidth, setPanelWidth] = useState<number>(() => loadInspectorWidth());
+  const [isResizing, setIsResizing] = useState(false);
+  const resizeStartRef = useRef<{ x: number; width: number } | null>(null);
+
+  useEffect(() => {
+    if (!isResizing) return;
+    const onMove = (e: MouseEvent) => {
+      const start = resizeStartRef.current;
+      if (!start) return;
+      const delta = start.x - e.clientX;
+      const next = Math.max(
+        MIN_INSPECTOR_WIDTH,
+        Math.min(MAX_INSPECTOR_WIDTH, Math.round(start.width + delta))
+      );
+      setPanelWidth(next);
+    };
+    const onUp = () => {
+      setIsResizing(false);
+      resizeStartRef.current = null;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+  }, [isResizing]);
+
+  useEffect(() => {
+    if (isResizing) return;
+    try {
+      window.localStorage.setItem(INSPECTOR_WIDTH_KEY, String(panelWidth));
+    } catch {
+      // ignore storage failures
+    }
+  }, [panelWidth, isResizing]);
+
   // Co-Editor state
   const [customInstruction, setCustomInstruction] = useState('');
-  const [showVoiceDetails, setShowVoiceDetails] = useState(false);
+  const [showChecksMenu, setShowChecksMenu] = useState(false);
   const [localChecks, setLocalChecks] = useState<CustomCheck[]>([]);
   const [creatingCheck, setCreatingCheck] = useState(false);
   const [newCheckName, setNewCheckName] = useState('');
@@ -281,6 +366,15 @@ export function RightInspector({
   const [replyingId, setReplyingId] = useState<string | null>(null);
   const [replyDraft, setReplyDraft] = useState('');
   const [showResolvedComments, setShowResolvedComments] = useState(false);
+
+  // Per-feedback-card targeted revision state (Phrase | Sentence | Paragraph + optional steer)
+  const [cardScopes, setCardScopes] = useState<Record<string, RevisionScope>>({});
+  const [cardSteerOpen, setCardSteerOpen] = useState<Record<string, boolean>>({});
+  const [cardSteerDrafts, setCardSteerDrafts] = useState<Record<string, string>>({});
+  const [cardRevisingId, setCardRevisingId] = useState<string | null>(null);
+  const [cardRevisions, setCardRevisions] = useState<Record<string, FeedbackRevisionResult>>({});
+  const [cardRevisionErrors, setCardRevisionErrors] = useState<Record<string, string>>({});
+  const [dismissedLocalNotes, setDismissedLocalNotes] = useState<Record<string, boolean>>({});
 
   // Outline & Shelf state
   const [dragFromLine, setDragFromLine] = useState<number | null>(null);
@@ -604,8 +698,234 @@ export function RightInspector({
     }
   };
 
+  const visibleMarginNotes = useMemo(
+    () => marginNotes.filter((n) => !dismissedLocalNotes[n.id]),
+    [marginNotes, dismissedLocalNotes]
+  );
+
+  const handleRequestCardRevision = async (
+    cardId: string,
+    quote: string,
+    noteBody: string,
+    lineHint?: number,
+    overrideScope?: RevisionScope
+  ) => {
+    if (!onReviseFromFeedback || cardRevisingId) return;
+    const scope = overrideScope ?? cardScopes[cardId] ?? 'sentence';
+    if (overrideScope) {
+      setCardScopes((prev) => ({ ...prev, [cardId]: overrideScope }));
+    }
+    setCardRevisingId(cardId);
+    setCardRevisionErrors((prev) => {
+      const next = { ...prev };
+      delete next[cardId];
+      return next;
+    });
+    try {
+      const result = await onReviseFromFeedback({
+        quote,
+        noteBody,
+        scope,
+        steer: cardSteerDrafts[cardId]?.trim() || undefined,
+        lineHint,
+      });
+      setCardRevisions((prev) => ({ ...prev, [cardId]: result }));
+    } catch (err) {
+      setCardRevisionErrors((prev) => ({
+        ...prev,
+        [cardId]: err instanceof Error ? err.message : 'Could not generate revision.',
+      }));
+    } finally {
+      setCardRevisingId((cur) => (cur === cardId ? null : cur));
+    }
+  };
+
+  const handleApplyCardRevision = (
+    cardId: string,
+    kind: 'note' | 'comment'
+  ) => {
+    const rev = cardRevisions[cardId];
+    if (!rev || !onApplyFeedbackRevision) return;
+    onApplyFeedbackRevision(rev, { kind, id: cardId });
+    setCardRevisions((prev) => {
+      const next = { ...prev };
+      delete next[cardId];
+      return next;
+    });
+    setCardSteerOpen((prev) => {
+      const next = { ...prev };
+      delete next[cardId];
+      return next;
+    });
+    if (kind === 'note' && !onDismissMarginNote) {
+      setDismissedLocalNotes((prev) => ({ ...prev, [cardId]: true }));
+    }
+  };
+
+  const handleDismissCardNote = (noteId: string) => {
+    if (onDismissMarginNote) {
+      onDismissMarginNote(noteId);
+    } else {
+      setDismissedLocalNotes((prev) => ({ ...prev, [noteId]: true }));
+    }
+  };
+
+  const renderCardRevisionBox = (
+    cardId: string,
+    kind: 'note' | 'comment',
+    quote: string,
+    noteBody: string,
+    lineHint?: number
+  ) => {
+    if (!onReviseFromFeedback || !quote.trim()) return null;
+    const activeScope = cardScopes[cardId] ?? 'sentence';
+    const revision = cardRevisions[cardId];
+    const isRevisingThis = cardRevisingId === cardId;
+    const revError = cardRevisionErrors[cardId];
+    const steerVisible = Boolean(cardSteerOpen[cardId]);
+    const steerText = cardSteerDrafts[cardId] || '';
+
+    return (
+      <div className="note-revise-zone">
+        <div className="note-revise-bar">
+          <div className="note-scope-group" role="group" aria-label="Revision scope">
+            {REVISION_SCOPES.map((sc) => (
+              <button
+                key={sc.id}
+                type="button"
+                className={`note-scope-pill ${activeScope === sc.id ? 'is-active' : ''}`}
+                disabled={isRevisingThis}
+                onClick={() => {
+                  setCardScopes((prev) => ({ ...prev, [cardId]: sc.id }));
+                  if (revision && revision.scope !== sc.id) {
+                    void handleRequestCardRevision(cardId, quote, noteBody, lineHint, sc.id);
+                  }
+                }}
+                title={`Revise the ${sc.label.toLowerCase()}`}
+              >
+                {sc.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="note-revise-btns">
+            <button
+              type="button"
+              className={`note-icon-pill ${steerVisible ? 'is-active' : ''}`}
+              onClick={() =>
+                setCardSteerOpen((prev) => ({ ...prev, [cardId]: !prev[cardId] }))
+              }
+              title="Add direction before revising"
+              aria-label="Steer revision"
+            >
+              <SlidersHorizontal size={11} strokeWidth={1.6} />
+            </button>
+            <button
+              type="button"
+              className="note-revise-btn"
+              disabled={isRevisingThis || (aiBusy && !isRevisingThis)}
+              onClick={() => void handleRequestCardRevision(cardId, quote, noteBody, lineHint)}
+            >
+              <Wand2 size={11} strokeWidth={1.7} />
+              <span>
+                {isRevisingThis ? 'Drafting…' : revision ? 'Retry' : 'Revise'}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {steerVisible && (
+          <form
+            className="note-steer-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleRequestCardRevision(cardId, quote, noteBody, lineHint);
+            }}
+          >
+            <input
+              type="text"
+              className="studio-input note-steer-input"
+              placeholder="Steer… (e.g. keep 'operator', make punchier)"
+              value={steerText}
+              onChange={(e) =>
+                setCardSteerDrafts((prev) => ({ ...prev, [cardId]: e.target.value }))
+              }
+              disabled={isRevisingThis}
+            />
+          </form>
+        )}
+
+        {revError && <div className="note-revise-error">{revError}</div>}
+
+        {revision && (
+          <div className="note-revision-preview">
+            <div className="note-revision-header">
+              <span className="note-revision-label">
+                Suggested {revision.scope}
+              </span>
+            </div>
+            <div className="note-revision-diff">
+              {computeWordDiff(revision.originalSlice, revision.proposedSlice).map(
+                (seg, idx) => (
+                  <span
+                    key={idx}
+                    className={
+                      seg.type === 'add'
+                        ? 'diff-ins'
+                        : seg.type === 'del'
+                          ? 'diff-del'
+                          : undefined
+                    }
+                  >
+                    {seg.text}
+                  </span>
+                )
+              )}
+            </div>
+            <div className="note-revision-actions">
+              <button
+                type="button"
+                className="primary-btn note-apply-btn"
+                onClick={() => handleApplyCardRevision(cardId, kind)}
+              >
+                <Check size={12} strokeWidth={2} />
+                <span>Apply</span>
+              </button>
+              <button
+                type="button"
+                className="secondary-btn note-secondary-btn"
+                disabled={isRevisingThis}
+                onClick={() => void handleRequestCardRevision(cardId, quote, noteBody, lineHint)}
+                title="Generate another option"
+              >
+                <RotateCcw size={11} />
+                <span>Retry</span>
+              </button>
+              <button
+                type="button"
+                className="text-link-btn"
+                onClick={() =>
+                  setCardRevisions((prev) => {
+                    const next = { ...prev };
+                    delete next[cardId];
+                    return next;
+                  })
+                }
+              >
+                Discard
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const craftTabBadge =
     styleCheckEnabled && styleIssues.length > 0 ? ` · ${styleIssues.length}` : '';
+
+  const totalActiveFeedback = unresolvedComments.length + visibleMarginNotes.length;
+  const aiTabBadge = totalActiveFeedback > 0 ? ` · ${totalActiveFeedback}` : '';
 
   const hasGenderTags = Boolean(
     fountainAnalytics &&
@@ -615,7 +935,25 @@ export function RightInspector({
   );
 
   return (
-    <aside className="inspector" aria-label="Studio Inspector">
+    <aside
+      className={`inspector ${isResizing ? 'is-resizing' : ''}`}
+      style={{ width: panelWidth }}
+      aria-label="Studio Inspector"
+    >
+      <div
+        className="inspector-resize-handle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize Studio Inspector"
+        title="Drag to resize · Double-click to reset"
+        onMouseDown={(e) => {
+          e.preventDefault();
+          resizeStartRef.current = { x: e.clientX, width: panelWidth };
+          setIsResizing(true);
+        }}
+        onDoubleClick={() => setPanelWidth(DEFAULT_INSPECTOR_WIDTH)}
+      />
+
       <div className="inspector-tabs">
         <button
           id="tab-inspector-ai"
@@ -623,7 +961,7 @@ export function RightInspector({
           onClick={() => selectTab('ai')}
         >
           <Sparkles size={12} strokeWidth={1.6} />
-          <span>Co-Editor</span>
+          <span>Co-Editor{aiTabBadge}</span>
         </button>
         <button
           id="tab-inspector-outline"
@@ -654,63 +992,37 @@ export function RightInspector({
               </button>
             )}
 
-            <div className="panel-block">
-              <div className="panel-label-row">
-                <span className="panel-label">Voice</span>
+            {/* Calm, compact Co-Editor command deck */}
+            <div className="coeditor-deck">
+              <div className="coeditor-voice-bar">
+                <select
+                  id="select-voice-profile"
+                  className="studio-select coeditor-voice-select"
+                  value={activeVoice?.id || ''}
+                  onChange={(e) => onSelectVoice(e.target.value)}
+                  aria-label="Voice profile"
+                  title={activeVoice ? `${activeVoice.name} — ${activeVoice.tagline}` : 'Select Voice Profile'}
+                >
+                  {voices.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}
+                    </option>
+                  ))}
+                </select>
                 <button
                   id="btn-manage-voices"
                   className="text-link-btn"
                   onClick={onOpenVoiceStudio}
+                  title="Edit or extract Voice Profile"
                 >
-                  Edit / Extract
+                  Voices
                 </button>
+                <span className="ai-provider-pill" title={aiSettings.models[provider] || provider}>
+                  {PROVIDER_CATALOG[provider]?.shortLabel || provider}
+                </span>
               </div>
 
-              <select
-                id="select-voice-profile"
-                className="studio-select"
-                value={activeVoice?.id || ''}
-                onChange={(e) => onSelectVoice(e.target.value)}
-              >
-                {voices.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.name}
-                  </option>
-                ))}
-              </select>
-
-              {activeVoice && (
-                <div className="voice-compact-block">
-                  <button
-                    className="voice-compact-toggle"
-                    onClick={() => setShowVoiceDetails((v) => !v)}
-                  >
-                    {showVoiceDetails ? (
-                      <ChevronDown size={11} strokeWidth={1.6} />
-                    ) : (
-                      <ChevronRight size={11} strokeWidth={1.6} />
-                    )}
-                    <span>{activeVoice.tagline}</span>
-                  </button>
-                  {showVoiceDetails && (
-                    <div className="voice-compact-details">
-                      <div>{activeVoice.rhythm}</div>
-                      {activeVoice.bannedPatterns.length > 0 && (
-                        <div style={{ marginTop: 4, color: 'var(--ink-muted)' }}>
-                          Avoids: {activeVoice.bannedPatterns.slice(0, 4).join(' · ')}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {pinnedContextDocs.length > 0 && (
-              <div className="panel-block">
-                <div className="panel-label-row">
-                  <span className="panel-label">Context ({pinnedContextDocs.length})</span>
-                </div>
+              {pinnedContextDocs.length > 0 && (
                 <div className="context-chips">
                   {pinnedContextDocs.map((doc) => (
                     <span key={doc.path} className="context-chip">
@@ -726,84 +1038,17 @@ export function RightInspector({
                     </span>
                   ))}
                 </div>
-              </div>
-            )}
+              )}
 
-            <div className="panel-block">
-              <div className="panel-label-row">
-                <span className="panel-label">
-                  Passes · {hasSelection ? 'Selection' : 'Whole Draft'}
-                </span>
-                <span className="ai-provider-pill">
-                  {PROVIDER_CATALOG[provider]?.shortLabel || provider}
-                </span>
-              </div>
-
-              <div className="editorial-list">
-                <button
-                  id="btn-ai-match-voice"
-                  className="editorial-row-btn"
-                  disabled={aiBusy}
-                  onClick={() => onRunEditorial('match-voice')}
-                >
-                  <Sparkles size={13} strokeWidth={1.5} />
-                  <div className="editorial-row-text">
-                    <span className="editorial-btn-title">Match Voice</span>
-                    <span className="editorial-btn-desc">Align cadence &amp; diction</span>
-                  </div>
-                </button>
-
-                <button
-                  id="btn-ai-tighten"
-                  className="editorial-row-btn"
-                  disabled={aiBusy}
-                  onClick={() => onRunEditorial('tighten')}
-                >
-                  <Scissors size={13} strokeWidth={1.5} />
-                  <div className="editorial-row-text">
-                    <span className="editorial-btn-title">Tighten</span>
-                    <span className="editorial-btn-desc">Cut 20% clutter cleanly</span>
-                  </div>
-                </button>
-
-                <button
-                  id="btn-ai-dialogue"
-                  className="editorial-row-btn"
-                  disabled={aiBusy}
-                  onClick={() =>
-                    onRunEditorial(docKind === 'av' ? 'spoken-flow' : 'punch-dialogue')
-                  }
-                >
-                  <Volume2 size={13} strokeWidth={1.5} />
-                  <div className="editorial-row-text">
-                    <span className="editorial-btn-title">
-                      {docKind === 'av' ? 'Spoken Flow' : 'Punch Dialogue'}
-                    </span>
-                    <span className="editorial-btn-desc">
-                      {docKind === 'av' ? 'Natural breath & ear test' : 'Subtext & crisp beats'}
-                    </span>
-                  </div>
-                </button>
-
-                <button
-                  id="btn-ai-critique"
-                  className="editorial-row-btn"
-                  disabled={aiBusy}
-                  onClick={() => onRunEditorial('critique')}
-                >
-                  <MessageSquareText size={13} strokeWidth={1.5} />
-                  <div className="editorial-row-text">
-                    <span className="editorial-btn-title">Margin Notes</span>
-                    <span className="editorial-btn-desc">Critique without rewriting</span>
-                  </div>
-                </button>
-              </div>
-
-              <form onSubmit={handleCustomSubmit} style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+              <form onSubmit={handleCustomSubmit} className="coeditor-ask-form">
                 <input
                   id="input-custom-editorial"
                   className="studio-input"
-                  placeholder="Custom note… (e.g. 'make Mara colder')"
+                  placeholder={
+                    hasSelection
+                      ? 'Ask Co-Editor about selection…'
+                      : 'Ask Co-Editor… (e.g. tighten opening)'
+                  }
                   value={customInstruction}
                   onChange={(e) => setCustomInstruction(e.target.value)}
                   disabled={aiBusy}
@@ -812,12 +1057,156 @@ export function RightInspector({
                   className="primary-btn"
                   type="submit"
                   disabled={aiBusy || !customInstruction.trim()}
-                  title="Run custom editorial pass"
-                  style={{ padding: '0 10px' }}
+                  title={`Run on ${hasSelection ? 'selection' : 'whole draft'}`}
+                  style={{ padding: '0 10px', flexShrink: 0 }}
                 >
-                  <Send size={13} />
+                  <Send size={12.5} />
                 </button>
               </form>
+
+              {/* Single calm action pill row */}
+              <div className="coeditor-pill-row">
+                <button
+                  id="btn-ai-critique"
+                  className="coeditor-pill is-primary"
+                  disabled={aiBusy}
+                  onClick={() => onRunEditorial('critique')}
+                  title="Leave actionable margin notes without rewriting"
+                >
+                  <MessageSquareText size={12} strokeWidth={1.6} />
+                  <span>Critique</span>
+                </button>
+                <button
+                  id="btn-ai-match-voice"
+                  className="coeditor-pill"
+                  disabled={aiBusy}
+                  onClick={() => onRunEditorial('match-voice')}
+                  title="Align cadence & diction to active Voice"
+                >
+                  <Sparkles size={12} strokeWidth={1.6} />
+                  <span>Voice</span>
+                </button>
+                <button
+                  id="btn-ai-tighten"
+                  className="coeditor-pill"
+                  disabled={aiBusy}
+                  onClick={() => onRunEditorial('tighten')}
+                  title="Cut 20% clutter cleanly"
+                >
+                  <Scissors size={12} strokeWidth={1.6} />
+                  <span>Tighten</span>
+                </button>
+                <button
+                  id="btn-ai-dialogue"
+                  className="coeditor-pill"
+                  disabled={aiBusy}
+                  onClick={() =>
+                    onRunEditorial(docKind === 'av' ? 'spoken-flow' : 'punch-dialogue')
+                  }
+                  title={
+                    docKind === 'av'
+                      ? 'Read-aloud rhythm & natural breath'
+                      : 'Sharpen subtext & beats'
+                  }
+                >
+                  <Volume2 size={12} strokeWidth={1.6} />
+                  <span>{docKind === 'av' ? 'Spoken' : 'Punch Up'}</span>
+                </button>
+                <button
+                  id="btn-toggle-checks"
+                  className={`coeditor-pill ${showChecksMenu ? 'is-active' : ''}`}
+                  onClick={() => setShowChecksMenu((v) => !v)}
+                  aria-expanded={showChecksMenu}
+                  title="Focused editorial checks"
+                >
+                  <ListChecks size={12} strokeWidth={1.6} />
+                  <span>Checks</span>
+                </button>
+              </div>
+
+              {/* Collapsible Checks drawer (only shown when requested) */}
+              {showChecksMenu && (
+                <div className="coeditor-checks-drawer">
+                  <div className="panel-label-row">
+                    <span className="panel-label">Focused Checks</span>
+                    <button
+                      className="text-link-btn"
+                      onClick={() => setCreatingCheck((v) => !v)}
+                    >
+                      {creatingCheck ? 'Cancel' : '+ Custom'}
+                    </button>
+                  </div>
+                  <div className="custom-checks-grid">
+                    {effectiveChecks.map((check) => (
+                      <div key={check.id} className="custom-check-chip-wrap">
+                        <button
+                          className="custom-check-chip"
+                          disabled={aiBusy}
+                          onClick={() => {
+                            setShowChecksMenu(false);
+                            handleRunCheck(check);
+                          }}
+                          title={check.instruction}
+                        >
+                          <span>{check.name}</span>
+                        </button>
+                        {!check.builtIn &&
+                          (onDeleteCustomCheck || localChecks.some((c) => c.id === check.id)) && (
+                            <button
+                              className="custom-check-del"
+                              onClick={() => {
+                                if (onDeleteCustomCheck) onDeleteCustomCheck(check.id);
+                                else
+                                  setLocalChecks((prev) => prev.filter((c) => c.id !== check.id));
+                              }}
+                              title={`Delete ${check.name}`}
+                              aria-label={`Delete ${check.name}`}
+                            >
+                              <X size={10} />
+                            </button>
+                          )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {creatingCheck && (
+                    <form className="custom-check-form" onSubmit={handleCreateCheck}>
+                      <input
+                        className="studio-input"
+                        placeholder="Check name (e.g. Subtext)"
+                        value={newCheckName}
+                        onChange={(e) => setNewCheckName(e.target.value)}
+                        autoFocus
+                      />
+                      <textarea
+                        className="studio-textarea"
+                        rows={2}
+                        placeholder="What should the Co-Editor flag without rewriting?"
+                        value={newCheckInstruction}
+                        onChange={(e) => setNewCheckInstruction(e.target.value)}
+                      />
+                      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="secondary-btn"
+                          style={{ height: 26, fontSize: 11.5 }}
+                          onClick={() => setCreatingCheck(false)}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          className="primary-btn"
+                          style={{ height: 26, fontSize: 11.5 }}
+                          disabled={!newCheckName.trim() || !newCheckInstruction.trim()}
+                        >
+                          Save Check
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              )}
 
               {/* Streaming preview + Cancel button */}
               {aiBusy && (
@@ -850,13 +1239,12 @@ export function RightInspector({
                 </div>
               )}
 
-              {/* Whisper token usage badge from last pass */}
               {!aiBusy &&
                 lastAiUsage &&
                 (Boolean(lastAiUsage.inputTokens) || Boolean(lastAiUsage.outputTokens)) && (
                   <div className="ai-usage-whisper">
                     <span>
-                      Last pass · {formatTokens(lastAiUsage.inputTokens)} in ·{' '}
+                      {hasSelection ? 'Selection' : 'Draft'} · {formatTokens(lastAiUsage.inputTokens)} in ·{' '}
                       {formatTokens(lastAiUsage.outputTokens)} out
                     </span>
                   </div>
@@ -865,90 +1253,50 @@ export function RightInspector({
               {aiError && <div className="ai-error">{aiError}</div>}
             </div>
 
-            {/* Reusable Custom Checks (Lex-style 1-click checks) */}
-            <div className="panel-block">
-              <div className="panel-label-row">
-                <span className="panel-label">Editorial Checks</span>
-                <button
-                  className="text-link-btn"
-                  onClick={() => setCreatingCheck((v) => !v)}
-                >
-                  {creatingCheck ? 'Cancel' : '+ New Check'}
-                </button>
-              </div>
-
-              <div className="custom-checks-grid">
-                {effectiveChecks.map((check) => (
-                  <div key={check.id} className="custom-check-chip-wrap">
-                    <button
-                      className="custom-check-chip"
-                      disabled={aiBusy}
-                      onClick={() => handleRunCheck(check)}
-                      title={check.instruction}
-                    >
-                      <span>{check.name}</span>
-                    </button>
-                    {!check.builtIn && (onDeleteCustomCheck || localChecks.some((c) => c.id === check.id)) && (
+            {/* Actionable Margin Notes (Critique results with Phrase/Sentence/Paragraph Revise + Apply) */}
+            {visibleMarginNotes.length > 0 && (
+              <div className="panel-block coeditor-feedback-section">
+                <div className="panel-label-row">
+                  <span className="panel-label">
+                    Feedback ({visibleMarginNotes.length})
+                  </span>
+                </div>
+                {visibleMarginNotes.map((note) => (
+                  <div key={note.id} className="margin-note-card">
+                    <div className="panel-label-row">
+                      <span className={`diff-badge is-sev-${note.severity}`}>{note.severity}</span>
                       <button
-                        className="custom-check-del"
-                        onClick={() => {
-                          if (onDeleteCustomCheck) onDeleteCustomCheck(check.id);
-                          else setLocalChecks((prev) => prev.filter((c) => c.id !== check.id));
-                        }}
-                        title={`Delete ${check.name}`}
-                        aria-label={`Delete ${check.name}`}
+                        type="button"
+                        className="note-dismiss-btn"
+                        onClick={() => handleDismissCardNote(note.id)}
+                        title="Dismiss note"
+                        aria-label="Dismiss note"
                       >
-                        <X size={10} />
+                        <X size={12} />
+                      </button>
+                    </div>
+                    {note.quote && (
+                      <button
+                        className="margin-comment-quote"
+                        onClick={() => handleJumpComment(note.quote)}
+                        title="Click to jump to passage"
+                      >
+                        “{note.quote}”
                       </button>
                     )}
+                    <div className="margin-note-body">{note.note}</div>
+                    {renderCardRevisionBox(note.id, 'note', note.quote, note.note)}
                   </div>
                 ))}
               </div>
+            )}
 
-              {creatingCheck && (
-                <form className="custom-check-form" onSubmit={handleCreateCheck}>
-                  <input
-                    className="studio-input"
-                    placeholder="Check name (e.g. Subtext)"
-                    value={newCheckName}
-                    onChange={(e) => setNewCheckName(e.target.value)}
-                    autoFocus
-                  />
-                  <textarea
-                    className="studio-textarea"
-                    rows={2}
-                    placeholder="What should the Co-Editor flag without rewriting?"
-                    value={newCheckInstruction}
-                    onChange={(e) => setNewCheckInstruction(e.target.value)}
-                  />
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-                    <button
-                      type="button"
-                      className="secondary-btn"
-                      style={{ height: 26, fontSize: 11.5 }}
-                      onClick={() => setCreatingCheck(false)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      className="primary-btn"
-                      style={{ height: 26, fontSize: 11.5 }}
-                      disabled={!newCheckName.trim() || !newCheckInstruction.trim()}
-                    >
-                      Save Check
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
-
-            {/* Anchored Margin Comment Threads */}
+            {/* Anchored Margin Comment Threads (from Checks, also with Phrase/Sentence/Paragraph Revise + Apply) */}
             {(unresolvedComments.length > 0 || resolvedComments.length > 0) && (
-              <div className="panel-block">
+              <div className="panel-block coeditor-feedback-section">
                 <div className="panel-label-row">
                   <span className="panel-label">
-                    Margin Threads ({unresolvedComments.length})
+                    Threads ({unresolvedComments.length})
                   </span>
                   {resolvedComments.length > 0 && (
                     <button
@@ -974,15 +1322,28 @@ export function RightInspector({
                       <span className="diff-badge">
                         {comment.checkName || (comment.author === 'ai' ? 'Co-Editor' : 'Note')}
                       </span>
-                      {comment.lineHint && (
-                        <button
-                          className="outline-detail"
-                          onClick={() => handleJumpComment(comment.quote, comment.lineHint)}
-                          title="Jump to passage"
-                        >
-                          L{comment.lineHint}
-                        </button>
-                      )}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        {comment.lineHint && (
+                          <button
+                            className="outline-detail"
+                            onClick={() => handleJumpComment(comment.quote, comment.lineHint)}
+                            title="Jump to passage"
+                          >
+                            L{comment.lineHint}
+                          </button>
+                        )}
+                        {!comment.resolved && onResolveMarginComment && (
+                          <button
+                            type="button"
+                            className="note-dismiss-btn"
+                            onClick={() => onResolveMarginComment(comment.id)}
+                            title="Resolve thread"
+                            aria-label="Resolve thread"
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {comment.quote && (
@@ -997,6 +1358,15 @@ export function RightInspector({
 
                     <div className="margin-note-body">{comment.body}</div>
 
+                    {!comment.resolved &&
+                      renderCardRevisionBox(
+                        comment.id,
+                        'comment',
+                        comment.quote,
+                        comment.body,
+                        comment.lineHint
+                      )}
+
                     {comment.replies && comment.replies.length > 0 && (
                       <div className="margin-comment-replies">
                         {comment.replies.map((rep, rIdx) => (
@@ -1010,26 +1380,16 @@ export function RightInspector({
                       </div>
                     )}
 
-                    {!comment.resolved && (
+                    {!comment.resolved && onReplyMarginComment && (
                       <div className="margin-comment-actions">
-                        {onReplyMarginComment && (
-                          <button
-                            className="text-link-btn"
-                            onClick={() =>
-                              setReplyingId((cur) => (cur === comment.id ? null : comment.id))
-                            }
-                          >
-                            Reply
-                          </button>
-                        )}
-                        {onResolveMarginComment && (
-                          <button
-                            className="text-link-btn margin-resolve-btn"
-                            onClick={() => onResolveMarginComment(comment.id)}
-                          >
-                            Resolve
-                          </button>
-                        )}
+                        <button
+                          className="text-link-btn"
+                          onClick={() =>
+                            setReplyingId((cur) => (cur === comment.id ? null : comment.id))
+                          }
+                        >
+                          {replyingId === comment.id ? 'Close reply' : 'Reply'}
+                        </button>
                       </div>
                     )}
 
@@ -1061,29 +1421,15 @@ export function RightInspector({
               </div>
             )}
 
-            {/* Backwards-compatible legacy Margin Notes */}
-            {marginNotes.length > 0 && (
-              <div className="panel-block">
-                <div className="panel-label">Margin Notes</div>
-                {marginNotes.map((note) => (
-                  <div key={note.id} className="margin-note-card">
-                    <div className="panel-label-row">
-                      <span className="diff-badge">{note.severity}</span>
-                    </div>
-                    {note.quote && (
-                      <button
-                        className="margin-comment-quote"
-                        onClick={() => handleJumpComment(note.quote)}
-                        title="Jump to quoted passage"
-                      >
-                        “{note.quote}”
-                      </button>
-                    )}
-                    <div className="margin-note-body">{note.note}</div>
-                  </div>
-                ))}
-              </div>
-            )}
+            {/* Quiet empty state when no feedback is loaded yet */}
+            {visibleMarginNotes.length === 0 &&
+              unresolvedComments.length === 0 &&
+              !aiBusy && (
+                <div className="coeditor-empty-hint">
+                  Click <strong>Critique</strong> for margin feedback with 1-click Phrase, Sentence,
+                  or Paragraph revisions — or ask anything above.
+                </div>
+              )}
           </>
         )}
 
@@ -1193,26 +1539,22 @@ export function RightInspector({
               )}
             </div>
 
-            {/* The Shelf (Lossless Cut-Line Scratchpad) */}
-            <div className="panel-block shelf-panel">
-              <button
-                className="panel-label-row shelf-toggle-btn"
-                onClick={() => setShelfOpen((v) => !v)}
-                aria-expanded={shelfOpen}
-              >
-                <span className="panel-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  {shelfOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-                  <Bookmark size={11} strokeWidth={1.6} />
-                  <span>The Shelf ({effectiveShelf.length})</span>
-                </span>
-              </button>
+            {/* The Shelf (Lossless Cut-Line Scratchpad — hidden when empty) */}
+            {effectiveShelf.length > 0 && (
+              <div className="panel-block shelf-panel">
+                <button
+                  className="panel-label-row shelf-toggle-btn"
+                  onClick={() => setShelfOpen((v) => !v)}
+                  aria-expanded={shelfOpen}
+                >
+                  <span className="panel-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    {shelfOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                    <Bookmark size={11} strokeWidth={1.6} />
+                    <span>The Shelf ({effectiveShelf.length})</span>
+                  </span>
+                </button>
 
-              {shelfOpen && (
-                effectiveShelf.length === 0 ? (
-                  <div className="shelf-empty-hint">
-                    Select lines you might cut and send them to the Shelf so nothing good is ever lost.
-                  </div>
-                ) : (
+                {shelfOpen && (
                   <div className="shelf-list">
                     {effectiveShelf.map((item) => (
                       <div key={item.id} className="shelf-card">
@@ -1263,9 +1605,9 @@ export function RightInspector({
                       </div>
                     ))}
                   </div>
-                )
-              )}
-            </div>
+                )}
+              </div>
+            )}
 
             {/* Backlinks Footer */}
             {backlinks && backlinks.length > 0 && (

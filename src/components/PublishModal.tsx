@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
@@ -10,10 +10,11 @@ import {
   Download,
   ExternalLink,
   FileText,
-  FileUp,
+  Film,
   GitBranch,
   Globe,
   ListVideo,
+  MessageSquare,
   Send,
   Settings,
   Sparkles,
@@ -30,7 +31,7 @@ import type {
   PublishProviderId,
   WorkspaceDocument,
 } from '../types';
-import { exportDocument, importFdxFile } from '../services/exporter';
+import { exportDocument } from '../services/exporter';
 import {
   buildGithubFilePath,
   buildGithubMarkdown,
@@ -41,6 +42,14 @@ import {
   extractDocTitle,
   publishDocument,
 } from '../services/publishing';
+import {
+  buildFcpxml,
+  buildPremiereMarkersCsv,
+  buildResolveEdl,
+  formatSocialThread,
+  triggerTextDownload,
+  type SocialThreadPlatform,
+} from '../services/nleExport';
 import { isRemoteMode } from '../services/remoteClient';
 
 export interface PublishModalProps {
@@ -229,13 +238,15 @@ export function PublishModal({
   onCreatePrePublishSnapshot,
   onOpenConnections,
   onUpdateTags,
-  onImportFdx,
   onClose,
 }: PublishModalProps) {
   const remoteMode = isRemoteMode();
   const providerOptions = useMemo(() => getOrderedProviders(doc.kind), [doc.kind]);
   const nativeExports = useMemo(() => getNativeExportsForKind(doc.kind), [doc.kind]);
 
+  const [modalTab, setModalTab] = useState<'export' | 'publish'>(() =>
+    providerOptions.some((p) => connections[p.id]?.connected) ? 'publish' : 'export'
+  );
   const [selectedProvider, setSelectedProvider] = useState<PublishProviderId>(() => {
     const firstConnected = providerOptions.find((p) => connections[p.id]?.connected);
     return firstConnected ? firstConnected.id : providerOptions[0].id;
@@ -253,13 +264,11 @@ export function PublishModal({
 
   const [publishing, setPublishing] = useState(false);
   const [exportingFormat, setExportingFormat] = useState<ExportFormat | null>(null);
-  const [importingFdx, setImportingFdx] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<PublicationRecord | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
   const [exportNotice, setExportNotice] = useState<{ kind: string; message: string } | null>(null);
-  const fdxFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -381,35 +390,61 @@ export function PublishModal({
     }
   };
 
-  const handleFdxFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const handleNleExport = (kind: 'edl' | 'fcpxml' | 'premiere-csv') => {
     setError(null);
-    setImportingFdx(true);
+    const stem =
+      (title || doc.name.replace(/\.(av\.md|fountain|md|txt)$/i, ''))
+        .replace(/[^a-zA-Z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'cadence-timeline';
     try {
-      const xmlText = await file.text();
-      const fountain = importFdxFile(xmlText);
-      const titleMatch = fountain.match(/^Title:\s*(.+)$/im);
-      const importedTitle =
-        titleMatch?.[1]?.trim() || file.name.replace(/\.fdx$/i, '').trim() || 'Imported Screenplay';
-      if (onImportFdx) {
-        onImportFdx(importedTitle, fountain);
+      if (kind === 'edl') {
+        triggerTextDownload(`${stem}.edl`, buildResolveEdl(doc.content, title, speakingWpm));
         setExportNotice({
-          kind: 'import-fdx',
-          message: `Imported "${importedTitle}" from Final Draft (.fdx) as Fountain.`,
+          kind: 'nle:edl',
+          message: `Downloaded ${stem}.edl for DaVinci Resolve Timeline Markers.`,
+        });
+      } else if (kind === 'fcpxml') {
+        triggerTextDownload(
+          `${stem}.fcpxml`,
+          buildFcpxml(doc.content, title, speakingWpm),
+          'application/xml;charset=utf-8'
+        );
+        setExportNotice({
+          kind: 'nle:fcpxml',
+          message: `Downloaded ${stem}.fcpxml for Final Cut Pro / DaVinci Resolve.`,
         });
       } else {
-        await navigator.clipboard.writeText(fountain).catch(() => {});
+        triggerTextDownload(
+          `${stem}-markers.csv`,
+          buildPremiereMarkersCsv(doc.content, speakingWpm),
+          'text/csv;charset=utf-8'
+        );
         setExportNotice({
-          kind: 'import-fdx',
-          message: `Converted "${importedTitle}" to Fountain and copied to clipboard.`,
+          kind: 'nle:premiere-csv',
+          message: `Downloaded ${stem}-markers.csv for Premiere Pro.`,
         });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to parse Final Draft (.fdx) file.');
-    } finally {
-      setImportingFdx(false);
+      setError(err instanceof Error ? err.message : 'Unable to generate timeline markers.');
+    }
+  };
+
+  const handleSocialCopy = async (platform: SocialThreadPlatform) => {
+    setError(null);
+    try {
+      const formatted = formatSocialThread(doc.content, platform);
+      await navigator.clipboard.writeText(formatted);
+      const label =
+        platform === 'x' ? 'X thread' : platform === 'bluesky' ? 'Bluesky thread' : 'LinkedIn post';
+      setExportNotice({
+        kind: `social:${platform}`,
+        message: `Copied formatted ${label} to clipboard.`,
+      });
+      window.setTimeout(() => {
+        setExportNotice((curr) => (curr?.kind === `social:${platform}` ? null : curr));
+      }, 3600);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to copy formatted thread.');
     }
   };
 
@@ -479,7 +514,7 @@ export function PublishModal({
     <div className="modal-backdrop" onClick={onClose}>
       <div
         className="modal-panel"
-        style={{ maxWidth: 860 }}
+        style={{ maxWidth: modalTab === 'export' ? 720 : 860 }}
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-label="Publish and Export Document"
@@ -511,290 +546,48 @@ export function PublishModal({
           </button>
         </div>
 
-        {/* Hidden FDX file picker */}
-        <input
-          ref={fdxFileInputRef}
-          type="file"
-          accept=".fdx,application/xml,text/xml"
-          style={{ display: 'none' }}
-          onChange={(e) => void handleFdxFilePicked(e)}
-        />
-
-        {/* 2-Column Body */}
+        {/* Clean 2-Tab Switch */}
         <div
-          className="modal-split-grid"
-          style={{
-            minHeight: 460,
-            maxHeight: 'calc(86vh - 120px)',
-            overflow: 'hidden',
-          }}
+          className="inspector-tabs"
+          style={{ padding: '4px 20px 0', background: 'var(--bg-surface)' }}
         >
-          {/* Left Column: Destinations + Smart Exports */}
-          <aside
-            style={{
-              borderRight: '1px solid var(--border-hairline)',
-              background: 'var(--bg-surface)',
-              padding: '14px 12px',
-              display: 'flex',
-              flexDirection: 'column',
-              justifyContent: 'space-between',
-              gap: 16,
-              overflowY: 'auto',
-            }}
+          <button
+            id="tab-publish-export"
+            type="button"
+            className={`inspector-tab ${modalTab === 'export' ? 'is-active' : ''}`}
+            onClick={() => setModalTab('export')}
           >
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div
-                className="panel-label"
-                style={{ padding: '0 6px 4px', display: 'flex', justifyContent: 'space-between' }}
-              >
-                <span>Destinations</span>
-                <button
-                  type="button"
-                  className="text-link-btn"
-                  style={{ fontSize: 11, textTransform: 'none', letterSpacing: 0 }}
-                  onClick={onOpenConnections}
-                >
-                  Manage
-                </button>
-              </div>
+            <Download size={13} />
+            <span>Export &amp; Copy</span>
+          </button>
+          <button
+            id="tab-publish-online"
+            type="button"
+            className={`inspector-tab ${modalTab === 'publish' ? 'is-active' : ''}`}
+            onClick={() => setModalTab('publish')}
+          >
+            <Send size={13} />
+            <span>Publish Online</span>
+          </button>
+        </div>
 
-              {providerOptions.map((opt) => {
-                const isSelected = selectedProvider === opt.id;
-                const conn = connections[opt.id];
-                const pub = docMeta.publications?.[opt.id];
-                const isReady = conn?.connected || remoteMode;
-                return (
-                  <button
-                    key={opt.id}
-                    id={`btn-publish-dest-${opt.id}`}
-                    type="button"
-                    onClick={() => handleSelectProvider(opt.id)}
-                    style={{
-                      width: '100%',
-                      textAlign: 'left',
-                      padding: '9px 10px',
-                      borderRadius: 'var(--radius-sm)',
-                      border: `1px solid ${
-                        isSelected ? 'var(--accent)' : 'var(--border-hairline)'
-                      }`,
-                      background: isSelected ? 'var(--accent-soft)' : 'var(--bg-elevated)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 5,
-                      transition: 'border-color 140ms ease, background 140ms ease',
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 6,
-                      }}
-                    >
-                      <span
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 7,
-                          fontSize: 12.5,
-                          fontWeight: 600,
-                          color: isSelected ? 'var(--accent)' : 'var(--ink-primary)',
-                        }}
-                      >
-                        {renderProviderIcon(opt.id, 14)}
-                        <span>{opt.label}</span>
-                      </span>
-                      <span
-                        title={
-                          conn?.connected
-                            ? 'Connected'
-                            : remoteMode
-                              ? 'Proxied via paired desktop'
-                              : 'Not connected'
-                        }
-                        style={{
-                          width: 7,
-                          height: 7,
-                          borderRadius: 99,
-                          background: isReady ? 'var(--diff-add-ink)' : 'var(--ink-faint)',
-                          flexShrink: 0,
-                        }}
-                      />
-                    </div>
-
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 6,
-                      }}
-                    >
-                      <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                        {opt.subtitle}
-                      </span>
-                      {pub && (
-                        <span className="diff-badge" style={{ fontSize: 9.5, padding: '1px 5px' }}>
-                          {pub.status === 'published' ? 'Live' : 'Draft'}
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Smart Exports Section */}
-            <div
-              style={{
-                borderTop: '1px solid var(--border-hairline)',
-                paddingTop: 12,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 6,
-              }}
-            >
-              <div className="panel-label" style={{ padding: '0 6px 2px' }}>
-                Smart Copy &amp; Import
-              </div>
-
-              <button
-                id="btn-export-rich-copy"
-                type="button"
-                className="secondary-btn"
-                style={{
-                  width: '100%',
-                  justifyContent: 'flex-start',
-                  height: 'auto',
-                  padding: '8px 10px',
-                  fontSize: 12,
-                }}
-                onClick={() => void handleSmartExport('rich')}
-              >
-                {exportNotice?.kind === 'rich' ? (
-                  <Check size={14} style={{ color: 'var(--diff-add-ink)', flexShrink: 0 }} />
-                ) : (
-                  <Sparkles size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
-                )}
-                <div style={{ textAlign: 'left', lineHeight: 1.3 }}>
-                  <div style={{ fontWeight: 500 }}>Substack / Medium Rich Copy</div>
-                  <div style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontWeight: 400 }}>
-                    Preserves headings, quotes &amp; lists
-                  </div>
-                </div>
-              </button>
-
-              {doc.kind === 'av' && (
-                <>
-                  <button
-                    id="btn-export-teleprompter"
-                    type="button"
-                    className="secondary-btn"
-                    style={{
-                      width: '100%',
-                      justifyContent: 'flex-start',
-                      height: 'auto',
-                      padding: '8px 10px',
-                      fontSize: 12,
-                    }}
-                    onClick={() => void handleSmartExport('teleprompter')}
-                  >
-                    {exportNotice?.kind === 'teleprompter' ? (
-                      <Check size={14} style={{ color: 'var(--diff-add-ink)', flexShrink: 0 }} />
-                    ) : (
-                      <Video size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
-                    )}
-                    <div style={{ textAlign: 'left', lineHeight: 1.3 }}>
-                      <div style={{ fontWeight: 500 }}>Teleprompter Copy</div>
-                      <div style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontWeight: 400 }}>
-                        Spoken lines only, cues stripped
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    id="btn-export-youtube-chapters"
-                    type="button"
-                    className="secondary-btn"
-                    style={{
-                      width: '100%',
-                      justifyContent: 'flex-start',
-                      height: 'auto',
-                      padding: '8px 10px',
-                      fontSize: 12,
-                    }}
-                    onClick={() => void handleSmartExport('chapters')}
-                  >
-                    {exportNotice?.kind === 'chapters' ? (
-                      <Check size={14} style={{ color: 'var(--diff-add-ink)', flexShrink: 0 }} />
-                    ) : (
-                      <ListVideo size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
-                    )}
-                    <div style={{ textAlign: 'left', lineHeight: 1.3 }}>
-                      <div style={{ fontWeight: 500 }}>YouTube Chapters</div>
-                      <div style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontWeight: 400 }}>
-                        Timestamped beats @ {speakingWpm} WPM
-                      </div>
-                    </div>
-                  </button>
-                </>
-              )}
-
-              <button
-                id="btn-import-fdx"
-                type="button"
-                className="secondary-btn"
-                disabled={importingFdx}
-                style={{
-                  width: '100%',
-                  justifyContent: 'flex-start',
-                  height: 'auto',
-                  padding: '8px 10px',
-                  fontSize: 12,
-                }}
-                onClick={() => fdxFileInputRef.current?.click()}
-              >
-                <FileUp size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
-                <div style={{ textAlign: 'left', lineHeight: 1.3 }}>
-                  <div style={{ fontWeight: 500 }}>
-                    {importingFdx ? 'Importing .fdx…' : 'Import .fdx Screenplay'}
-                  </div>
-                  <div style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontWeight: 400 }}>
-                    Convert Final Draft to Fountain
-                  </div>
-                </div>
-              </button>
-            </div>
-          </aside>
-
-          {/* Right Column: Native Exports + Cloud Destination Configuration & Preview */}
+        {/* TAB 1: EXPORT & COPY */}
+        {modalTab === 'export' && (
           <div
             style={{
               padding: '18px 20px',
               overflowY: 'auto',
+              maxHeight: 'calc(84vh - 160px)',
               display: 'flex',
               flexDirection: 'column',
-              gap: 14,
-              minWidth: 0,
+              gap: 18,
             }}
           >
-            {/* Native File Exports Grid */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                }}
-              >
-                <span
-                  className="panel-label"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
-                >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span className="panel-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                   <Download size={12} />
-                  <span>Native File Exports</span>
+                  <span>Files</span>
                 </span>
                 <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
                   Offline-ready · zero external services
@@ -842,6 +635,197 @@ export function PublishModal({
               </div>
             </div>
 
+            {doc.kind === 'av' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span className="panel-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <Film size={12} />
+                    <span>NLE Timeline Markers</span>
+                  </span>
+                  <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                    24fps timecode @ {speakingWpm} WPM
+                  </span>
+                </div>
+                <div className="export-grid">
+                  <button
+                    id="btn-export-resolve-edl"
+                    type="button"
+                    className="export-format-btn"
+                    onClick={() => handleNleExport('edl')}
+                  >
+                    <span className="format-badge" style={{ fontSize: 10 }}>.EDL</span>
+                    <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-primary)' }}>
+                      DaVinci Resolve
+                    </span>
+                    <span style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                      Color-coded CMX 3600 markers
+                    </span>
+                  </button>
+                  <button
+                    id="btn-export-fcpxml"
+                    type="button"
+                    className="export-format-btn"
+                    onClick={() => handleNleExport('fcpxml')}
+                  >
+                    <span className="format-badge" style={{ fontSize: 10 }}>.FCPXML</span>
+                    <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-primary)' }}>
+                      Final Cut Pro
+                    </span>
+                    <span style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                      FCPXML 1.10 timeline guide
+                    </span>
+                  </button>
+                  <button
+                    id="btn-export-premiere-csv"
+                    type="button"
+                    className="export-format-btn"
+                    onClick={() => handleNleExport('premiere-csv')}
+                  >
+                    <span className="format-badge" style={{ fontSize: 10 }}>.CSV</span>
+                    <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-primary)' }}>
+                      Premiere Pro
+                    </span>
+                    <span style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                      Timed marker spreadsheet
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <span className="panel-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <Copy size={12} />
+                <span>Smart Copy</span>
+              </span>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(195px, 1fr))', gap: 8 }}>
+                <button
+                  id="btn-export-rich-copy"
+                  type="button"
+                  className="secondary-btn"
+                  style={{ justifyContent: 'flex-start', height: 'auto', padding: '8px 10px', fontSize: 12 }}
+                  onClick={() => void handleSmartExport('rich')}
+                >
+                  {exportNotice?.kind === 'rich' ? (
+                    <Check size={14} style={{ color: 'var(--diff-add-ink)', flexShrink: 0 }} />
+                  ) : (
+                    <Sparkles size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                  )}
+                  <div style={{ textAlign: 'left', lineHeight: 1.3 }}>
+                    <div style={{ fontWeight: 500 }}>Substack / Medium</div>
+                    <div style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontWeight: 400 }}>
+                      Rich HTML clipboard
+                    </div>
+                  </div>
+                </button>
+
+                {doc.kind === 'av' && (
+                  <>
+                    <button
+                      id="btn-export-teleprompter"
+                      type="button"
+                      className="secondary-btn"
+                      style={{ justifyContent: 'flex-start', height: 'auto', padding: '8px 10px', fontSize: 12 }}
+                      onClick={() => void handleSmartExport('teleprompter')}
+                    >
+                      {exportNotice?.kind === 'teleprompter' ? (
+                        <Check size={14} style={{ color: 'var(--diff-add-ink)', flexShrink: 0 }} />
+                      ) : (
+                        <Video size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                      )}
+                      <div style={{ textAlign: 'left', lineHeight: 1.3 }}>
+                        <div style={{ fontWeight: 500 }}>Teleprompter Text</div>
+                        <div style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontWeight: 400 }}>
+                          Spoken lines, cues stripped
+                        </div>
+                      </div>
+                    </button>
+
+                    <button
+                      id="btn-export-youtube-chapters"
+                      type="button"
+                      className="secondary-btn"
+                      style={{ justifyContent: 'flex-start', height: 'auto', padding: '8px 10px', fontSize: 12 }}
+                      onClick={() => void handleSmartExport('chapters')}
+                    >
+                      {exportNotice?.kind === 'chapters' ? (
+                        <Check size={14} style={{ color: 'var(--diff-add-ink)', flexShrink: 0 }} />
+                      ) : (
+                        <ListVideo size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                      )}
+                      <div style={{ textAlign: 'left', lineHeight: 1.3 }}>
+                        <div style={{ fontWeight: 500 }}>YouTube Chapters</div>
+                        <div style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontWeight: 400 }}>
+                          Timestamps @ {speakingWpm} WPM
+                        </div>
+                      </div>
+                    </button>
+                  </>
+                )}
+
+                <button
+                  id="btn-copy-social-x"
+                  type="button"
+                  className="secondary-btn"
+                  style={{ justifyContent: 'flex-start', height: 'auto', padding: '8px 10px', fontSize: 12 }}
+                  onClick={() => void handleSocialCopy('x')}
+                >
+                  {exportNotice?.kind === 'social:x' ? (
+                    <Check size={14} style={{ color: 'var(--diff-add-ink)', flexShrink: 0 }} />
+                  ) : (
+                    <MessageSquare size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                  )}
+                  <div style={{ textAlign: 'left', lineHeight: 1.3 }}>
+                    <div style={{ fontWeight: 500 }}>X Thread</div>
+                    <div style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontWeight: 400 }}>
+                      Numbered 280-char posts
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  id="btn-copy-social-bluesky"
+                  type="button"
+                  className="secondary-btn"
+                  style={{ justifyContent: 'flex-start', height: 'auto', padding: '8px 10px', fontSize: 12 }}
+                  onClick={() => void handleSocialCopy('bluesky')}
+                >
+                  {exportNotice?.kind === 'social:bluesky' ? (
+                    <Check size={14} style={{ color: 'var(--diff-add-ink)', flexShrink: 0 }} />
+                  ) : (
+                    <MessageSquare size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                  )}
+                  <div style={{ textAlign: 'left', lineHeight: 1.3 }}>
+                    <div style={{ fontWeight: 500 }}>Bluesky Thread</div>
+                    <div style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontWeight: 400 }}>
+                      Numbered 300-char posts
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  id="btn-copy-social-linkedin"
+                  type="button"
+                  className="secondary-btn"
+                  style={{ justifyContent: 'flex-start', height: 'auto', padding: '8px 10px', fontSize: 12 }}
+                  onClick={() => void handleSocialCopy('linkedin')}
+                >
+                  {exportNotice?.kind === 'social:linkedin' ? (
+                    <Check size={14} style={{ color: 'var(--diff-add-ink)', flexShrink: 0 }} />
+                  ) : (
+                    <MessageSquare size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                  )}
+                  <div style={{ textAlign: 'left', lineHeight: 1.3 }}>
+                    <div style={{ fontWeight: 500 }}>LinkedIn Post</div>
+                    <div style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontWeight: 400 }}>
+                      Clean plain-text spacing
+                    </div>
+                  </div>
+                </button>
+              </div>
+            </div>
+
             {exportNotice && (
               <div
                 className="ai-notice"
@@ -852,14 +836,150 @@ export function PublishModal({
               </div>
             )}
 
-            <hr
-              style={{
-                border: 'none',
-                borderTop: '1px solid var(--border-hairline)',
-                margin: 0,
-              }}
-            />
+            {error && (
+              <div className="ai-error" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <AlertCircle size={15} style={{ flexShrink: 0 }} />
+                <span>{error}</span>
+              </div>
+            )}
+          </div>
+        )}
 
+        {/* TAB 2: PUBLISH ONLINE */}
+        {modalTab === 'publish' && (
+        <div
+          className="modal-split-grid"
+          style={{
+            minHeight: 460,
+            maxHeight: 'calc(86vh - 160px)',
+            overflow: 'hidden',
+          }}
+        >
+          {/* Left Column: Cloud Destinations */}
+          <aside
+            style={{
+              borderRight: '1px solid var(--border-hairline)',
+              background: 'var(--bg-surface)',
+              padding: '14px 12px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+              overflowY: 'auto',
+            }}
+          >
+            <div
+              className="panel-label"
+              style={{ padding: '0 6px 4px', display: 'flex', justifyContent: 'space-between' }}
+            >
+              <span>Destinations</span>
+              <button
+                type="button"
+                className="text-link-btn"
+                style={{ fontSize: 11, textTransform: 'none', letterSpacing: 0 }}
+                onClick={onOpenConnections}
+              >
+                Manage
+              </button>
+            </div>
+
+            {providerOptions.map((opt) => {
+              const isSelected = selectedProvider === opt.id;
+              const conn = connections[opt.id];
+              const pub = docMeta.publications?.[opt.id];
+              const isReady = conn?.connected || remoteMode;
+              return (
+                <button
+                  key={opt.id}
+                  id={`btn-publish-dest-${opt.id}`}
+                  type="button"
+                  onClick={() => handleSelectProvider(opt.id)}
+                  style={{
+                    width: '100%',
+                    textAlign: 'left',
+                    padding: '9px 10px',
+                    borderRadius: 'var(--radius-sm)',
+                    border: `1px solid ${
+                      isSelected ? 'var(--accent)' : 'var(--border-hairline)'
+                    }`,
+                    background: isSelected ? 'var(--accent-soft)' : 'var(--bg-elevated)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 5,
+                    transition: 'border-color 140ms ease, background 140ms ease',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 6,
+                    }}
+                  >
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 7,
+                        fontSize: 12.5,
+                        fontWeight: 600,
+                        color: isSelected ? 'var(--accent)' : 'var(--ink-primary)',
+                      }}
+                    >
+                      {renderProviderIcon(opt.id, 14)}
+                      <span>{opt.label}</span>
+                    </span>
+                    <span
+                      title={
+                        conn?.connected
+                          ? 'Connected'
+                          : remoteMode
+                            ? 'Proxied via paired desktop'
+                            : 'Not connected'
+                      }
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: 99,
+                        background: isReady ? 'var(--diff-add-ink)' : 'var(--ink-faint)',
+                        flexShrink: 0,
+                      }}
+                    />
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 6,
+                    }}
+                  >
+                    <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                      {opt.subtitle}
+                    </span>
+                    {pub && (
+                      <span className="diff-badge" style={{ fontSize: 9.5, padding: '1px 5px' }}>
+                        {pub.status === 'published' ? 'Live' : 'Draft'}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </aside>
+
+          {/* Right Column: Cloud Destination Configuration & Preview */}
+          <div
+            style={{
+              padding: '18px 20px',
+              overflowY: 'auto',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+              minWidth: 0,
+            }}
+          >
             {/* Destination Summary Header */}
             <div
               style={{
@@ -1432,6 +1552,7 @@ export function PublishModal({
             )}
           </div>
         </div>
+        )}
 
         {/* Footer */}
         <div
@@ -1439,29 +1560,33 @@ export function PublishModal({
           style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
         >
           <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-            {activeAccount.connected
-              ? `Destination: ${activeProviderMeta.label}${
-                  activeAccount.accountLabel ? ` (${activeAccount.accountLabel})` : ''
-                }`
-              : remoteMode
-                ? `Destination: ${activeProviderMeta.label} (via paired desktop)`
-                : 'Connect a provider or export files directly above.'}
+            {modalTab === 'export'
+              ? 'Files export locally with zero external dependencies.'
+              : activeAccount.connected
+                ? `Destination: ${activeProviderMeta.label}${
+                    activeAccount.accountLabel ? ` (${activeAccount.accountLabel})` : ''
+                  }`
+                : remoteMode
+                  ? `Destination: ${activeProviderMeta.label} (via paired desktop)`
+                  : 'Connect a provider in Settings → Sync & Publish to publish online.'}
           </span>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <button type="button" className="secondary-btn" onClick={onClose}>
               Close
             </button>
-            <button
-              id="btn-confirm-publish"
-              type="button"
-              className="primary-btn"
-              disabled={publishing || !canPublishActive}
-              onClick={() => void handlePublish()}
-            >
-              <Send size={13} />
-              <span>{primaryActionLabel}</span>
-            </button>
+            {modalTab === 'publish' && (
+              <button
+                id="btn-confirm-publish"
+                type="button"
+                className="primary-btn"
+                disabled={publishing || !canPublishActive}
+                onClick={() => void handlePublish()}
+              >
+                <Send size={13} />
+                <span>{primaryActionLabel}</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

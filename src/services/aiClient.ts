@@ -1441,6 +1441,240 @@ export async function replyToMarginComment(params: {
   };
 }
 
+export type RevisionScope = 'phrase' | 'sentence' | 'paragraph';
+
+export interface FeedbackRevisionResult {
+  scope: RevisionScope;
+  originalSlice: string;
+  proposedSlice: string;
+  startOffset: number;
+  endOffset: number;
+  provider: AIProviderId;
+  usage?: AiUsage;
+}
+
+/**
+ * Locate a margin note's quote inside document content and expand cleanly to
+ * the requested phrase, sentence, or paragraph range.
+ */
+export function extractFeedbackScopeSlice(
+  content: string,
+  quote: string,
+  scope: RevisionScope,
+  lineHint?: number
+): { originalSlice: string; startOffset: number; endOffset: number } | null {
+  if (!content) return null;
+  const trimmed = quote.trim().replace(/^[“”"']+|[“”"']+$/g, '');
+
+  let anchorStart = -1;
+  let anchorEnd = -1;
+
+  if (trimmed) {
+    // 1. Exact verbatim match
+    const exactIdx = content.indexOf(trimmed);
+    if (exactIdx !== -1) {
+      anchorStart = exactIdx;
+      anchorEnd = exactIdx + trimmed.length;
+    }
+
+    // 2. Case-insensitive verbatim match
+    if (anchorStart === -1) {
+      const lowerIdx = content.toLowerCase().indexOf(trimmed.toLowerCase());
+      if (lowerIdx !== -1) {
+        anchorStart = lowerIdx;
+        anchorEnd = lowerIdx + trimmed.length;
+      }
+    }
+
+    // 3. First 4 significant words fallback
+    if (anchorStart === -1) {
+      const words = trimmed
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((w) => w.length > 2)
+        .slice(0, 4);
+      if (words.length >= 2) {
+        const phrase = words.join(' ');
+        const idx = content.toLowerCase().indexOf(phrase);
+        if (idx !== -1) {
+          anchorStart = idx;
+          anchorEnd = Math.min(content.length, idx + Math.max(phrase.length, trimmed.length));
+        }
+      }
+    }
+  }
+
+  // 4. Fallback to lineHint if provided
+  if (anchorStart === -1 && lineHint && lineHint >= 1) {
+    const lines = content.split('\n');
+    const targetIdx = Math.min(lines.length - 1, Math.max(0, lineHint - 1));
+    let offset = 0;
+    for (let i = 0; i < targetIdx; i++) {
+      offset += lines[i].length + 1;
+    }
+    const lineText = lines[targetIdx] || '';
+    if (lineText.trim().length > 0) {
+      anchorStart = offset;
+      anchorEnd = offset + lineText.length;
+    }
+  }
+
+  if (anchorStart === -1 || anchorEnd <= anchorStart) return null;
+
+  let start = anchorStart;
+  let end = anchorEnd;
+
+  if (scope === 'sentence') {
+    // Expand left to previous sentence boundary or newline (preserving leading list/quote prefixes)
+    let i = start;
+    while (i > 0 && content[i - 1] !== '\n') {
+      const prev = content[i - 1];
+      if (
+        (prev === '.' || prev === '!' || prev === '?') &&
+        i < start &&
+        /\s/.test(content[i])
+      ) {
+        break;
+      }
+      i--;
+    }
+    // Skip leading whitespace or markdown list/blockquote/heading prefix on that line
+    while (i < start && /[ \t]/.test(content[i])) i++;
+    const lineLead = content.slice(i, start);
+    const prefixMatch = lineLead.match(/^(?:#{1,6}\s+|>\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+)/);
+    if (prefixMatch) {
+      i += prefixMatch[0].length;
+    }
+    start = i;
+
+    // Expand right to end of sentence or newline
+    let j = end;
+    while (j < content.length && content[j] !== '\n') {
+      const ch = content[j];
+      if (ch === '.' || ch === '!' || ch === '?') {
+        j++;
+        // Include trailing closing quote or parenthesis if attached
+        while (j < content.length && /["”’')\]*]/.test(content[j])) j++;
+        break;
+      }
+      j++;
+    }
+    end = j;
+  } else if (scope === 'paragraph') {
+    // Expand left to blank line or start of document
+    let i = start;
+    while (i > 0) {
+      if (content[i - 1] === '\n' && (i - 2 < 0 || content[i - 2] === '\n')) {
+        break;
+      }
+      i--;
+    }
+    while (i < start && content[i] === '\n') i++;
+    start = i;
+
+    // Expand right to blank line or end of document
+    let j = end;
+    while (j < content.length) {
+      if (content[j] === '\n' && (j + 1 >= content.length || content[j + 1] === '\n')) {
+        break;
+      }
+      j++;
+    }
+    end = j;
+  }
+
+  const originalSlice = content.slice(start, end);
+  if (!originalSlice.trim()) return null;
+  return { originalSlice, startOffset: start, endOffset: end };
+}
+
+export async function reviseFromFeedback(params: {
+  doc: WorkspaceDocument;
+  quote: string;
+  noteBody: string;
+  scope: RevisionScope;
+  steer?: string;
+  lineHint?: number;
+  settings: AIProviderSettings;
+  voice?: VoiceProfile;
+  contextDocs?: WorkspaceDocument[];
+}): Promise<FeedbackRevisionResult> {
+  const {
+    doc,
+    quote,
+    noteBody,
+    scope,
+    steer,
+    lineHint,
+    settings,
+    voice,
+    contextDocs = [],
+  } = params;
+
+  const target = extractFeedbackScopeSlice(doc.content, quote, scope, lineHint);
+  if (!target) {
+    throw new Error(
+      'Could not locate that quoted passage in the current draft (it may already have been edited).'
+    );
+  }
+
+  const { originalSlice, startOffset, endOffset } = target;
+  const ctxBefore = doc.content.slice(Math.max(0, startOffset - 450), startOffset);
+  const ctxAfter = doc.content.slice(endOffset, Math.min(doc.content.length, endOffset + 450));
+
+  const scopeInstruction =
+    scope === 'phrase'
+      ? 'Revise ONLY the exact target phrase so it drops seamlessly back into the surrounding sentence.'
+      : scope === 'sentence'
+        ? 'Revise ONLY the target sentence to address the editorial note cleanly, matching the rhythm of adjacent sentences.'
+        : 'Revise ONLY the target paragraph to address the editorial note cleanly while preserving its core intent and structure.';
+
+  const systemPrompt = [
+    'You are Cadence, a precision line editor implementing ONE specific editorial margin note.',
+    scopeInstruction,
+    'Return ONLY the revised replacement text for the target span — no quotes wrapping it, no commentary, no preamble, no markdown code fences. Preserve any inline Markdown/Fountain formatting appropriate to the target span.',
+    formatGuidance(doc.kind),
+    buildVoiceBlock(voice),
+    buildContextBlock(contextDocs),
+  ].join('\n\n');
+
+  const userPrompt = [
+    `EDITORIAL FEEDBACK TO ADDRESS:\n${noteBody.trim()}`,
+    steer?.trim() ? `WRITER DIRECTION:\n${steer.trim()}` : '',
+    `SURROUNDING CONTEXT:\n"""\n${ctxBefore}<<<TARGET>>>${originalSlice}<<<END TARGET>>>${ctxAfter}\n"""`,
+    `TARGET ${scope.toUpperCase()} TO REVISE:\n${originalSlice}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const res = await runAICompletion(settings, systemPrompt, userPrompt, 1200);
+  let proposed = stripThinkBlocks(res.text).trim();
+
+  // Strip accidental code fences or matching outer quotes if the original didn't have them
+  proposed = proposed.replace(/^```(?:markdown|md|fountain|text)?\s*\n?/i, '').replace(/\n?```$/, '').trim();
+  if (
+    proposed.length >= 2 &&
+    ((proposed.startsWith('"') && proposed.endsWith('"') && !originalSlice.startsWith('"')) ||
+      (proposed.startsWith('“') && proposed.endsWith('”') && !originalSlice.startsWith('“')))
+  ) {
+    proposed = proposed.slice(1, -1).trim();
+  }
+
+  if (!proposed) {
+    throw new Error('The AI returned an empty revision. Try adjusting your direction or scope.');
+  }
+
+  return {
+    scope,
+    originalSlice,
+    proposedSlice: proposed,
+    startOffset,
+    endOffset,
+    provider: settings.activeProvider,
+    usage: res.usage,
+  };
+}
+
 export async function extractVoiceFromSample(
   settings: AIProviderSettings,
   sampleTitle: string,

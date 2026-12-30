@@ -583,277 +583,112 @@ export function DraftHistoryDrawer({
           </button>
         </div>
 
-        {/* Source Tabs: Local / GitHub Vault / Google Drive / Git */}
-        <div
-          className="inspector-tabs"
-          style={{ padding: '4px 20px 0', background: 'var(--bg-surface)' }}
-        >
-          <button
-            id="tab-history-local"
-            type="button"
-            className={`inspector-tab ${sourceTab === 'local' ? 'is-active' : ''}`}
-            onClick={() => handleSelectSourceTab('local')}
+        {/* Source Tabs: show only Local + connected vaults / active Git repo */}
+        {(connections.github.connected || connections.google.connected || effectiveGitStatus?.isRepo) && (
+          <div
+            className="inspector-tabs"
+            style={{ padding: '4px 20px 0', background: 'var(--bg-surface)' }}
           >
-            <HardDrive size={13} />
-            <span>Local ({snapshots.length})</span>
-          </button>
-          <button
-            id="tab-history-github"
-            type="button"
-            className={`inspector-tab ${sourceTab === 'github' ? 'is-active' : ''}`}
-            onClick={() => handleSelectSourceTab('github')}
-          >
-            <GitBranch size={13} />
-            <span>GitHub Vault</span>
-          </button>
-          <button
-            id="tab-history-drive"
-            type="button"
-            className={`inspector-tab ${sourceTab === 'drive' ? 'is-active' : ''}`}
-            onClick={() => handleSelectSourceTab('drive')}
-          >
-            <Cloud size={13} />
-            <span>Google Drive</span>
-          </button>
-          {effectiveGitStatus?.isRepo && (
             <button
-              id="tab-history-git"
+              id="tab-history-local"
               type="button"
-              className={`inspector-tab ${sourceTab === 'git' ? 'is-active' : ''}`}
-              onClick={() => handleSelectSourceTab('git')}
+              className={`inspector-tab ${sourceTab === 'local' ? 'is-active' : ''}`}
+              onClick={() => handleSelectSourceTab('local')}
             >
-              <GitCommitHorizontal size={13} />
-              <span>Git ({effectiveGitStatus.branch || 'HEAD'})</span>
+              <HardDrive size={13} />
+              <span>Local ({snapshots.length})</span>
             </button>
-          )}
-        </div>
+            {connections.github.connected && (
+              <button
+                id="tab-history-github"
+                type="button"
+                className={`inspector-tab ${sourceTab === 'github' ? 'is-active' : ''}`}
+                onClick={() => handleSelectSourceTab('github')}
+              >
+                <GitBranch size={13} />
+                <span>GitHub Vault</span>
+              </button>
+            )}
+            {connections.google.connected && (
+              <button
+                id="tab-history-drive"
+                type="button"
+                className={`inspector-tab ${sourceTab === 'drive' ? 'is-active' : ''}`}
+                onClick={() => handleSelectSourceTab('drive')}
+              >
+                <Cloud size={13} />
+                <span>Google Drive</span>
+              </button>
+            )}
+            {effectiveGitStatus?.isRepo && (
+              <button
+                id="tab-history-git"
+                type="button"
+                className={`inspector-tab ${sourceTab === 'git' ? 'is-active' : ''}`}
+                onClick={() => handleSelectSourceTab('git')}
+              >
+                <GitCommitHorizontal size={13} />
+                <span>Git ({effectiveGitStatus.branch || 'HEAD'})</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Body */}
         <div className="modal-body" style={{ gap: 14 }}>
-          {/* Top Summary Strip */}
-          <div className="history-summary-grid">
-            {/* Local Snapshots Tile */}
-            <div
-              style={{
-                padding: '10px 12px',
-                borderRadius: 'var(--radius-md)',
-                border: '1px solid var(--border-hairline)',
-                background: 'var(--bg-surface)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 5,
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 6,
-                }}
-              >
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 5,
-                    fontSize: 11.5,
-                    fontWeight: 600,
-                    color: 'var(--ink-primary)',
-                  }}
-                >
-                  <HardDrive size={13} style={{ color: 'var(--accent)' }} />
-                  Local Snapshots
-                </span>
-                <span className="diff-badge">
-                  {backupConfig.localAutoSnapshot ? 'Auto ON' : 'Manual'}
-                </span>
-              </div>
-              <div
-                style={{
-                  fontSize: 13,
-                  fontWeight: 600,
-                  fontFamily: 'var(--font-mono)',
-                  color: 'var(--ink-primary)',
-                }}
-              >
-                {snapshots.length} {snapshots.length === 1 ? 'snapshot' : 'snapshots'}
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                Last saved:{' '}
-                {formatRelativeTimestamp(
-                  snapshots[0]?.createdAt || backupConfig.lastLocalSnapshotAt
+          {/* Compact 1-line backup status & quick sync actions */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+              fontSize: 11.5,
+              color: 'var(--ink-muted)',
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <CheckCircle2 size={12} style={{ color: 'var(--accent)' }} />
+              <span>
+                {snapshots.length} local {snapshots.length === 1 ? 'snapshot' : 'snapshots'}
+                {' · '}
+                {backupConfig.localAutoSnapshot ? 'Auto-save on' : 'Manual'}
+                {snapshots[0]?.createdAt
+                  ? ` · Last ${formatRelativeTimestamp(snapshots[0].createdAt)}`
+                  : ''}
+              </span>
+            </span>
+            {(connections.github.connected || connections.google.connected) && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {connections.github.connected && (
+                  <button
+                    id="btn-history-github-backup"
+                    type="button"
+                    className="secondary-btn"
+                    style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                    disabled={runningGithub}
+                    onClick={() => void handleGithubBackupNow()}
+                  >
+                    <GitBranch size={11} />
+                    <span>{runningGithub ? 'Backing up…' : 'Sync GitHub'}</span>
+                  </button>
+                )}
+                {connections.google.connected && (
+                  <button
+                    id="btn-history-drive-backup"
+                    type="button"
+                    className="secondary-btn"
+                    style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                    disabled={runningDrive}
+                    onClick={() => void handleDriveBackupNow()}
+                  >
+                    <Cloud size={11} />
+                    <span>{runningDrive ? 'Syncing…' : 'Mirror Drive'}</span>
+                  </button>
                 )}
               </div>
-            </div>
-
-            {/* GitHub Private Backup Tile */}
-            <div
-              style={{
-                padding: '10px 12px',
-                borderRadius: 'var(--radius-md)',
-                border: '1px solid var(--border-hairline)',
-                background: 'var(--bg-surface)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 5,
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 6,
-                }}
-              >
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 5,
-                    fontSize: 11.5,
-                    fontWeight: 600,
-                    color: 'var(--ink-primary)',
-                  }}
-                >
-                  <GitBranch size={13} style={{ color: 'var(--ink-secondary)' }} />
-                  GitHub Vault
-                </span>
-                <button
-                  id="btn-history-github-backup"
-                  type="button"
-                  className="secondary-btn"
-                  style={{ height: 22, padding: '0 8px', fontSize: 11 }}
-                  disabled={runningGithub}
-                  onClick={() => void handleGithubBackupNow()}
-                >
-                  {runningGithub ? 'Backing up…' : 'Backup Now'}
-                </button>
-              </div>
-              <div
-                style={{
-                  fontSize: 12,
-                  fontFamily: 'var(--font-mono)',
-                  color: 'var(--ink-secondary)',
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                }}
-                title={backupConfig.githubBackupRepo}
-              >
-                {connections.github.connected
-                  ? `${connections.github.accountLabel ? `${connections.github.accountLabel}/` : ''}${backupConfig.githubBackupRepo}`
-                  : backupConfig.githubBackupRepo}
-              </div>
-              <div
-                style={{
-                  fontSize: 11,
-                  color: 'var(--ink-muted)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 5,
-                }}
-              >
-                {connections.github.connected ? (
-                  <>
-                    <CheckCircle2 size={11} style={{ color: 'var(--diff-add-ink)' }} />
-                    <span>
-                      {backupConfig.lastGithubBackupAt
-                        ? `Synced ${formatRelativeTimestamp(backupConfig.lastGithubBackupAt)}`
-                        : backupConfig.githubAutoBackup
-                          ? `Auto every ${backupConfig.intervalMinutes}m`
-                          : 'Connected · Manual'}
-                    </span>
-                  </>
-                ) : (
-                  <span>Not connected in Settings</span>
-                )}
-              </div>
-            </div>
-
-            {/* Google Drive Mirror Tile */}
-            <div
-              style={{
-                padding: '10px 12px',
-                borderRadius: 'var(--radius-md)',
-                border: '1px solid var(--border-hairline)',
-                background: 'var(--bg-surface)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 5,
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 6,
-                }}
-              >
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 5,
-                    fontSize: 11.5,
-                    fontWeight: 600,
-                    color: 'var(--ink-primary)',
-                  }}
-                >
-                  <Cloud size={13} style={{ color: 'var(--ink-secondary)' }} />
-                  Drive Mirror
-                </span>
-                <button
-                  id="btn-history-drive-backup"
-                  type="button"
-                  className="secondary-btn"
-                  style={{ height: 22, padding: '0 8px', fontSize: 11 }}
-                  disabled={runningDrive}
-                  onClick={() => void handleDriveBackupNow()}
-                >
-                  {runningDrive ? 'Syncing…' : 'Mirror Now'}
-                </button>
-              </div>
-              <div
-                style={{
-                  fontSize: 12,
-                  fontFamily: 'var(--font-mono)',
-                  color: 'var(--ink-secondary)',
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                }}
-                title={`/${backupConfig.driveBackupFolder}`}
-              >
-                /{backupConfig.driveBackupFolder}
-              </div>
-              <div
-                style={{
-                  fontSize: 11,
-                  color: 'var(--ink-muted)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 5,
-                }}
-              >
-                {connections.google.connected ? (
-                  <>
-                    <CheckCircle2 size={11} style={{ color: 'var(--diff-add-ink)' }} />
-                    <span>
-                      {backupConfig.lastDriveBackupAt
-                        ? `Uploaded ${formatRelativeTimestamp(backupConfig.lastDriveBackupAt)}`
-                        : backupConfig.driveAutoBackup
-                          ? 'Mirror active'
-                          : 'Connected · Manual'}
-                    </span>
-                  </>
-                ) : (
-                  <span>Not connected in Settings</span>
-                )}
-              </div>
-            </div>
+            )}
           </div>
 
           {/* Feedback banner */}

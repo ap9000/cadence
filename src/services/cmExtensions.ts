@@ -149,12 +149,24 @@ const cadenceFoldService = foldService.of((state, lineStart) => {
 export const cadenceFoldingExtension: Extension = [
   cadenceFoldService,
   codeFolding({
-    placeholderDOM() {
+    placeholderDOM(view, onclick, range) {
       const pill = document.createElement('span');
       pill.className = 'cm-fold-pill';
-      pill.textContent = '•••';
+      let label = '···';
+      if (range && range.to > range.from) {
+        const hidden = view.state.doc.sliceString(range.from, range.to).trim();
+        const lines = hidden ? hidden.split('\n').filter((l) => l.trim().length > 0).length : 0;
+        const words = hidden ? hidden.split(/\s+/).filter(Boolean).length : 0;
+        if (words > 0) {
+          label = `··· ${lines} ${lines === 1 ? 'line' : 'lines'} · ${words}w`;
+        } else if (lines > 0) {
+          label = `··· ${lines} ${lines === 1 ? 'line' : 'lines'}`;
+        }
+      }
+      pill.textContent = label;
       pill.title = 'Click to expand folded section';
       pill.setAttribute('aria-label', 'Expand folded section');
+      pill.addEventListener('click', onclick);
       return pill;
     },
   }),
@@ -162,8 +174,9 @@ export const cadenceFoldingExtension: Extension = [
     markerDOM(open) {
       const el = document.createElement('span');
       el.className = `cm-fold-marker ${open ? 'is-open' : 'is-folded'}`;
-      el.textContent = open ? '▾' : '▸';
-      el.title = open ? 'Fold section' : 'Unfold section';
+      el.innerHTML =
+        '<svg viewBox="0 0 10 10" width="9" height="9" fill="none" aria-hidden="true"><path d="M2.2 3.5L5 6.5L7.8 3.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      el.title = open ? 'Fold section (⌘⌥[)' : 'Unfold section (⌘⌥])';
       el.setAttribute('aria-label', open ? 'Fold section' : 'Unfold section');
       return el;
     },

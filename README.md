@@ -1,42 +1,30 @@
-# Cadence — Local-First Writing & Script Studio (v2.0.1)
+# Cadence — Local-First Writing & Script Studio (v2.2.0)
 
-A calm, distraction-free desktop studio for prose, screenplays, and spoken AV scripts—inspired by **iA Writer** and plain-text screenwriting tools (**Highland / Fountain**), built with **Tauri 2 + React 19 + TypeScript + CodeMirror 6 + Rust**.
+A calm, distraction-free open-source studio for **Markdown prose**, **Fountain screenplays**, and **Spoken AV video scripts**—inspired by **Bear**, **iA Writer**, and **Highland**, built with **Tauri 2 + React 19 + TypeScript + CodeMirror 6 + Rust**.
 
 ---
 
-## Features
+## What Sets Cadence Apart
 
-- **Distraction-Free CodeMirror 6 Writing Surface:**
-  - Auto-fading chrome while typing, **Focus Mode** (Sentence / Paragraph), **Typewriter Scroll**, four monochrome themes (**Paper / Light / Graphite / Midnight**), four bundled typefaces (**Mono / Serif / Sans / iA Writer Quattro**), and a compact **`Aa` Appearance & Craft popover** (`13–22px`, opt-in **Smart Typography** for `—`/`…`, and **Raw Source** toggle).
-  - **2-Pane Side-by-Side Split Editor** (`Alt/⌥ + Click` any document in the Library), per-document undo/scroll state caching, bidirectional **Preview Sync-Scroll**, in-editor **Find & Replace**, and section/scene **Folding**.
-  - **Live Preview & Writing Craft:** Renders GFM pipe tables, interactive task checkboxes, GitHub-style callouts (`[!NOTE]`/`[!TIP]`/`[!WARNING]`), footnotes, inline image previews (with drag-and-drop asset saving under `assets/`), and clickable `[[WikiLinks]]`. Includes 6-part contextual **Syntax Highlighting** (Nouns, Verbs, Adjectives, Adverbs, Conjunctions, Prepositions), **Style Check** (filler, clichés, AI-tells, passive voice, overlong sentences), and a quiet writing-goal progress ring with daily word delta.
+- **Calm Bear-Style Live Preview & True Full-Screen Focus:**
+  - Clean Bear-style live preview by default (`⌘/` toggles Raw Source), true circular list bullets, tactile SVG checkboxes (`⌘L`), out-of-flow SVG fold gutters with hidden line/word counts, symmetric centered canvas measure, zero dead traffic-light void in native macOS full-screen, and true disappearing chrome while typing.
+  - **Tactile Editing Microinteractions:** Jump-clamped liquid gliding caret, Smart Backspace (atomic pair delete, typography revert, prefix unwrap), `⌘0` body reset, Fountain `Tab` element cycling, Universal Smart Paste (clipboard screenshots → local `assets/`, spreadsheet TSV → GFM pipe tables, rich HTML → Markdown, URLs → links), and keyboard-navigable pipe tables (`Tab` / `Enter` / `Shift+Enter`).
 - **Prose, Fountain Screenplays & Spoken AV Scripts in One Plain-Text Library:**
-  - **Markdown (`.md`)** with GFM editorial typeset preview, drag-to-reorder heading outline, proportional timeline ribbon, **The Shelf** snippet scratchpad, and workspace `[[WikiLink]]` backlinks.
-  - **Fountain Screenplays (`.fountain`)** with toggleable **Live Courier Screenplay Margins**, **SmartType** autocomplete (scene headings, times of day, characters, extensions, transitions), paginated `.ft-page` preview with watermarks and color-tagged notes, **Character Spotlight**, dialogue/action & cast analytics, global character rename, and **Final Draft (`.fdx`) import & export**.
-  - **Spoken AV Video Scripts (`.av.md`)** with color-coded cue chips (`[VISUAL:]`, `[B-ROLL:]`, `[SFX:]`, `[GFX:]`, `[MUSIC:]`, `[PAUSE:]`, and more) plus `/` cue autocomplete, timed silent cues, two-column AV preview, spoken-only WPM runtime calculator, **Hook Clock**, target runtime budget, visual drought alerts, interactive shot/asset checklist (Copy Markdown / CSV), automatic **YouTube Chapters**, and **`.srt` subtitle export**.
-  - **Live Interactive Teleprompter:** Works across AV, Fountain, and Markdown with calibrated WPM smooth auto-scroll, camera eye-line reticle, **Mirror X / Mirror Y** beam-splitter flips, non-spoken cue shielding, beat/section jump bar, 3-2-1 countdown, quick retake rewind, screen-share-hidden floating mode on desktop, and bidirectional **Phone-as-Prompter / Desktop-as-Remote** WebSocket sync.
-- **Voice Profiles & BYOK / Local AI Co-Editor:**
-  - Connect **BYOK API keys** (**Google Gemini**, **Anthropic Claude**, **OpenAI**, or any **OpenAI-Compatible** custom base URL & model), **OpenRouter** (1-click OAuth PKCE), **local model servers** (**Ollama**, **LM Studio**), or **local CLI tools** (`agy`, `claude`, `codex`, `gemini`) — routed directly from the native Rust backend with API keys stored in your **OS Keychain**.
-  - **Voice Profiles** with one-click *"Extract from Current Doc"* (with local heuristic fallback when offline).
-  - **Streaming Diff-First Editing & Custom Checks:** Every editorial pass (*Match Voice*, *Tighten*, *Punch Dialogue*, *Spoken Flow*, *Custom*) streams live with instant cancel and opens a viewport-docked **per-hunk inline diff** (`Keep`/`Skip` per hunk with token usage) — never silently overwriting your draft. Run **Margin Critique** or reusable **Custom Checks** (*Clichés & Filler*, *Brevity & Rhythm*, *Logical Gaps*, *Spoken Flow*, or your own) for line-anchored margin comment threads with inline replies.
-  - **Drift-Proof Authorship Gutter & Revision Stars:** Tracks AI-assisted and externally pasted lines in sidecar metadata across edits, and optionally marks lines changed since any chosen Draft History baseline with `*` margin revision stars.
-- **OAuth Publishing & Native Multi-Format Exports:**
-  - **Native Exports** to **PDF** (via local `typst`/`pandoc` or crisp Print-to-PDF), **Word (`.docx`)**, **EPUB (`.epub`)**, **Final Draft (`.fdx`)**, **Subtitles (`.srt`)**, **Standalone HTML**, **Fountain**, and **Markdown**.
-  - **Google Docs / Drive** via native OAuth 2.0 Desktop PKCE (imports formatted Markdown, Courier Fountain, or 2-column AV tables directly into Google Docs).
-  - **GitHub** via OAuth Device Flow (or Personal Access Token) with frontmatter preservation, direct commit, or Pull Request creation/update.
-  - **Ghost** via Admin API (HS256 JWT signed natively in Rust) and **WordPress** via REST API + Application Passwords (with tag resolution).
-  - **Substack / Medium Rich Copy** (`text/html` clipboard payload preserving headings, quotes, lists, italics, and bold).
-  - Credentials, OAuth tokens, and BYOK AI keys are stored securely in your **OS Keychain** (macOS Keychain, Windows Credential Manager, or Linux Secret Service).
-- **Plain-Text Library, Snapshots, Trash, Local Git & Cloud Backup:**
-  - Real plain-text folders on disk—tags, Voice Profiles, Shelf items, custom checks, and metadata live in `.cadence/meta.json` without cluttering your files. Includes nested folders, full-text search, collapsible Smart Views, nested `#tags`, **Material** (research) exclusion from word counts, **Quick Capture** to `Notes/Inbox.md`, and recoverable **Trash** (`.cadence/trash/` with undo toast).
-  - **Zero-Data-Loss Architecture:** Atomic file writes, per-document save queues flushed on document switch and window close, symlink-safe path guards, and a live **Disk Watcher** for external edits from iCloud Drive, Dropbox, or Google Drive.
-  - **Draft History, Rewind Scrubber & Local Git:** Deduplicated rolling **Local Snapshots** (`.cadence/snapshots/`) plus protected named **Milestones**, timeline Rewind scrubber, side-by-side word diffs, *Open as Copy*, one-click restore, and built-in **Local Git** status, quick commit, and file-history browsing when your folder is a Git repository.
-  - **Cloud Backup & Restore:** Incremental **GitHub Private Auto-Backup** (`cadence-vault`) and **Google Drive Cloud Mirror** (`Cadence Backups`) with in-app browsing and single-document or workspace restore.
-- **Remote Companion Server (Phone & Laptop Web Access):**
-  - Opt-in embedded Rust `axum` HTTP/WebSocket server (`Settings → Remote Access`) serving Cadence as a responsive **mobile PWA** (`Add to Home Screen` on iOS/Android), with companion QR launch modes for **Studio**, **Phone Teleprompter** (`?mode=teleprompter`), and **Quick Capture** (`?mode=capture`).
-  - **QR Code & 6-Digit One-Time Pairing** (rate-limited with expiring codes) exchanging for revocable `HttpOnly` device sessions—AI & OAuth secrets never leave your desktop OS Keychain.
-  - **Conflict-Safe Saves (`baseRev` + HTTP 409)** with inline Conflict Recovery (Review Diff / Use Desktop / Keep Local), **offline edit queue**, remote publishing, and live WebSocket sync.
-  - Auto-detects **Wi-Fi LAN** and verified **Tailscale Serve HTTPS** (`tailscale serve --bg 4789`) for zero-port-forwarding access from anywhere.
+  - **Markdown (`.md`, `.mdx`, `.markdown`)** with Obsidian/Astro/Hugo YAML frontmatter `tags:` & `aliases:` interop, `/file.md` Content Blocks transclusion, `[[WikiLinks]]` backlinks, drag-to-reorder outline, and **The Shelf** scratchpad.
+  - **Fountain Screenplays (`.fountain`)** with live Courier margins, SmartType autocomplete, Character Spotlight, cast analytics, and lossless **Final Draft (`.fdx`) import & export**.
+  - **Spoken AV Video Scripts (`.av.md`)** with color-coded cue chips (`[VISUAL:]`, `[B-ROLL:]`, `[SFX:]`, `[GFX:]`, `[MUSIC:]`, `[PAUSE:]`), two-column AV preview, spoken WPM runtime & Hook Clock, **Voice-Tracked Teleprompter**, YouTube Chapters, `.srt` subtitles, and 1-click **NLE Timeline Marker Exports** (**DaVinci Resolve `.edl`**, **Final Cut Pro `.fcpxml`**, **Premiere Pro `.csv`**).
+- **Voice-Matched AI Co-Editor & Actionable Per-Note Revisions:**
+  - Connect **OpenRouter** (1-click OAuth PKCE with live model search), **BYOK keys** (Gemini, Claude, OpenAI, OpenAI-compatible), **Ollama / LM Studio**, or local CLIs (`agy`, `claude`, `codex`, `gemini`) — secrets stored exclusively in your **OS Keychain**.
+  - **Resizable Co-Editor Rail** with **Actionable Margin Notes**: click any critique note to jump to that line, choose **`Phrase` / `Sentence` / `Paragraph`** scope, optionally steer the tone, preview a word-level inline diff, and **Apply** with 1 click (auto-snapshotted + authorship tracked).
+  - **Shareable Voice Packs (`.cadence-voice.json`)**: extract, edit, export, and import open Voice Profiles.
+- **Native Dual-Transport MCP Server for External AI Agents:**
+  - Built-in Rust **Model Context Protocol** server (`Settings → AI & Agents → MCP Agents`) supporting both live Streamable HTTP (`127.0.0.1:18422/mcp`) and headless stdio (`cadence --mcp --workspace <dir>`) for **Claude Code**, **Cursor**, **Claude Desktop**, **Codex CLI**, and **Windsurf**.
+  - Safe-by-default **Propose-Only** mode sends live per-hunk Accept/Reject diffs directly into the Cadence canvas, alongside `get_voice_profiles`, `run_style_check`, `add_margin_comment`, and `stash_to_shelf`.
+- **Publishing, Native Exports, Local Snapshots, Git & Mobile Companion:**
+  - Native offline exports to **PDF** (headless Chrome/Typst/Pandoc), **`.docx`**, **`.epub`**, **`.fdx`**, **`.srt`**, **`.edl`**, **`.fcpxml`**, **`.csv`**, and **`.html`**, plus 1-click copy for **Substack/Medium**, **X Thread**, **Bluesky Thread**, and **LinkedIn**.
+  - Direct OAuth publishing to **Google Docs**, **GitHub**, **Ghost**, and **WordPress**; local snapshots & Rewind Scrubber; local Git status/commit/pull/push; and an opt-in LAN / Tailscale **Mobile Companion PWA & Phone-as-Prompter**.
+
+See [`docs/CADENCE_FORMAT.md`](docs/CADENCE_FORMAT.md) for the open plain-text workspace specification and [`CONTRIBUTING.md`](CONTRIBUTING.md) to get involved.
 
 ---
 

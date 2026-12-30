@@ -247,7 +247,8 @@ export type TableActionKind =
   | 'align-center'
   | 'align-right'
   | 'tab-next'
-  | 'tab-prev';
+  | 'tab-prev'
+  | 'enter-next-row';
 
 export interface TableEditResult {
   /** 1-indexed start/end lines in original doc to replace */
@@ -310,6 +311,16 @@ export function applyPipeTableAction(
       rows.push(new Array<string>(alignments.length).fill(''));
       targetRow = rows.length - 1;
       targetCol = 0;
+    }
+  } else if (action === 'enter-next-row') {
+    if (table.cursorRowKind === 'header' || table.cursorRowKind === 'separator') {
+      if (rows.length < 2) rows.push(new Array<string>(alignments.length).fill(''));
+      targetRow = 1;
+    } else if (targetRow + 1 < rows.length) {
+      targetRow++;
+    } else {
+      rows.push(new Array<string>(alignments.length).fill(''));
+      targetRow = rows.length - 1;
     }
   } else if (action === 'tab-prev') {
     if (table.cursorRowKind === 'separator') {

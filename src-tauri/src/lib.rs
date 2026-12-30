@@ -72,6 +72,8 @@ pub fn run() {
             export::export_document_file,
             git_ops::git_workspace_status,
             git_ops::git_commit_workspace,
+            git_ops::git_pull_workspace,
+            git_ops::git_push_workspace,
             git_ops::git_file_history,
             git_ops::git_show_file,
             remote_server::remote_start_server,

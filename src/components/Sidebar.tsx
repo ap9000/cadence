@@ -39,6 +39,7 @@ export interface SidebarProps {
   rootPath: string;
   runtimeMode: 'tauri' | 'remote' | 'browser';
   isMacDesktop: boolean;
+  isFullscreen?: boolean;
   folders: string[];
   documents: WorkspaceDocument[];
   activePath: string;
@@ -154,6 +155,7 @@ export function Sidebar({
   rootPath,
   runtimeMode,
   isMacDesktop,
+  isFullscreen = false,
   folders,
   documents,
   activePath,
@@ -679,7 +681,7 @@ export function Sidebar({
         ? buildContentSnippet(doc.content, searchQuery)
         : null;
 
-    const paddingLeft = isRoot ? 8 : 16 + depth * 12;
+    const paddingLeft = isRoot ? 8 : 26 + depth * 14;
 
     return (
       <div
@@ -973,7 +975,7 @@ export function Sidebar({
       <div key={node.path} className="folder-tree-branch" style={{ marginTop: node.depth === 0 ? 6 : 2 }}>
         <div
           className={`folder-header-row ${isDropTarget ? 'is-drop-target' : ''} ${isCreateOpen || isFolderMenuOpen ? 'has-open-menu' : ''}`}
-          style={{ paddingLeft: node.depth * 12 }}
+          style={{ paddingLeft: node.depth * 14 }}
           onContextMenu={(e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -1218,7 +1220,7 @@ export function Sidebar({
             {isCreatingSubfolder && (
               <form
                 className="subfolder-create-row"
-                style={{ paddingLeft: 18 + node.depth * 12 }}
+                style={{ paddingLeft: 26 + node.depth * 14 }}
                 onSubmit={(e) => handleSubfolderSubmit(e, node.path)}
               >
                 <input
@@ -1246,7 +1248,7 @@ export function Sidebar({
             {node.docs.length === 0 && node.children.length === 0 && !isCreatingSubfolder && (
               <div
                 className="folder-empty-hint"
-                style={{ paddingLeft: 20 + node.depth * 12 }}
+                style={{ paddingLeft: 26 + node.depth * 14 }}
               >
                 Empty folder
               </div>
@@ -1265,10 +1267,10 @@ export function Sidebar({
     <aside className="sidebar chrome-fade-soft" aria-label="Document Library">
       {/* Native full-height macOS titlebar zone: traffic lights sit cleanly on the left */}
       <div
-        className={`sidebar-titlebar ${isMacDesktop ? 'mac-inset' : ''}`}
+        className={`sidebar-titlebar ${isMacDesktop && !isFullscreen ? 'mac-inset' : ''}`}
         data-tauri-drag-region
       >
-        {!isMacDesktop && (
+        {(!isMacDesktop || isFullscreen) && (
           <div className="brand-mark" data-tauri-drag-region>
             <span className="brand-dot" />
             <span>Cadence</span>

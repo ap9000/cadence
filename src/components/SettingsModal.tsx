@@ -1,15 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bot,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Cloud,
   Cpu,
   Download,
   ExternalLink,
-  Info,
   KeyRound,
   Link2,
   Lock,
@@ -29,7 +26,6 @@ import type {
   AppPreferences,
   BackupConfig,
   ConnectionsState,
-  EditorFont,
   GitRepoStatus,
   LatestReleaseInfo,
   LocalToolStatus,
@@ -66,6 +62,15 @@ export type SettingsTabId =
   | 'remote'
   | 'mcp'
   | 'about';
+
+type PrimaryRailId = 'editor' | 'ai-agents' | 'sync-publish' | 'companion';
+
+function mapTabToRail(tab: SettingsTabId): PrimaryRailId {
+  if (tab === 'ai' || tab === 'mcp') return 'ai-agents';
+  if (tab === 'connections' || tab === 'backup') return 'sync-publish';
+  if (tab === 'remote') return 'companion';
+  return 'editor';
+}
 
 export interface SettingsModalProps {
   rootPath: string;
@@ -105,20 +110,6 @@ const LIVE_CATALOG_PROVIDERS: AIProviderId[] = [
   'openai-compat',
 ];
 
-const FONT_OPTIONS: Array<{ id: EditorFont; label: string; sample: string }> = [
-  { id: 'mono', label: 'Mono', sample: 'IBM Plex Mono' },
-  { id: 'quattro', label: 'Quattro', sample: 'iA Writer Quattro' },
-  { id: 'serif', label: 'Serif', sample: 'Newsreader' },
-  { id: 'sans', label: 'Sans', sample: 'Inter' },
-];
-
-const THEME_OPTIONS = [
-  { id: 'paper', label: 'Paper', bg: '#faf9f6', ink: '#1a1a18' },
-  { id: 'light', label: 'Light', bg: '#ffffff', ink: '#141414' },
-  { id: 'graphite', label: 'Graphite', bg: '#1a1a1a', ink: '#e8e8e5' },
-  { id: 'midnight', label: 'Midnight', bg: '#0d0d0d', ink: '#e0e0dc' },
-] as const;
-
 export function SettingsModal({
   rootPath,
   initialTab = 'general',
@@ -137,7 +128,13 @@ export function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const inTauri = isTauriRuntime();
-  const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
+  const [activeRail, setActiveRail] = useState<PrimaryRailId>(() => mapTabToRail(initialTab));
+  const [aiSubTab, setAiSubTab] = useState<'provider' | 'mcp'>(() =>
+    initialTab === 'mcp' ? 'mcp' : 'provider'
+  );
+  const [syncSubTab, setSyncSubTab] = useState<'publish' | 'backups'>(() =>
+    initialTab === 'backup' ? 'backups' : 'publish'
+  );
   const [draft, setDraft] = useState<AIProviderSettings>(aiSettings);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
@@ -351,7 +348,7 @@ export function SettingsModal({
   );
 
   useEffect(() => {
-    if (activeTab !== 'ai' || !supportsLiveCatalog || !activeHasCredential) return;
+    if (activeRail !== 'ai-agents' || aiSubTab !== 'provider' || !supportsLiveCatalog || !activeHasCredential) return;
     if (liveModelsByProvider[active]?.length) return;
     let cancelled = false;
     void fetchProviderModels(draftRef.current, active)
@@ -368,7 +365,7 @@ export function SettingsModal({
     return () => {
       cancelled = true;
     };
-  }, [active, activeHasCredential, activeTab, liveModelsByProvider, supportsLiveCatalog]);
+  }, [active, activeHasCredential, activeRail, aiSubTab, liveModelsByProvider, supportsLiveCatalog]);
 
   const currentModelValue = resolveModelForProvider(draft, active);
 
@@ -513,18 +510,15 @@ export function SettingsModal({
   };
 
   const navItems: Array<{
-    id: SettingsTabId;
+    id: PrimaryRailId;
     label: string;
     icon: React.ReactNode;
     dot?: boolean;
   }> = [
-    { id: 'general', label: 'Writing', icon: <PenLine size={14} strokeWidth={1.6} /> },
-    { id: 'ai', label: 'AI Co-Editor', icon: <Sparkles size={14} strokeWidth={1.6} />, dot: isProviderReady },
-    { id: 'connections', label: 'Publishing', icon: <Link2 size={14} strokeWidth={1.6} /> },
-    { id: 'backup', label: 'Backups', icon: <Cloud size={14} strokeWidth={1.6} /> },
-    { id: 'remote', label: 'Companion', icon: <Wifi size={14} strokeWidth={1.6} />, dot: remoteConfig.enabled },
-    { id: 'mcp', label: 'Agents (MCP)', icon: <Bot size={14} strokeWidth={1.6} /> },
-    { id: 'about', label: 'Updates', icon: <Info size={14} strokeWidth={1.6} />, dot: Boolean(releaseInfo?.hasUpdate) },
+    { id: 'editor', label: 'Editor', icon: <PenLine size={14} strokeWidth={1.6} /> },
+    { id: 'ai-agents', label: 'AI & Agents', icon: <Sparkles size={14} strokeWidth={1.6} />, dot: isProviderReady },
+    { id: 'sync-publish', label: 'Sync & Publish', icon: <Link2 size={14} strokeWidth={1.6} /> },
+    { id: 'companion', label: 'Companion', icon: <Wifi size={14} strokeWidth={1.6} />, dot: remoteConfig.enabled },
   ];
 
   const integrationTools = useMemo(
@@ -547,7 +541,7 @@ export function SettingsModal({
         className="modal-card settings-shell"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Left Navigation Rail */}
+        {/* Left Navigation Rail (4 calm sections) */}
         <aside className="settings-rail" aria-label="Settings sections">
           <div className="settings-rail-brand">Settings</div>
           <nav className="settings-rail-nav">
@@ -555,8 +549,8 @@ export function SettingsModal({
               <button
                 key={item.id}
                 type="button"
-                className={`settings-rail-btn ${activeTab === item.id ? 'is-active' : ''}`}
-                onClick={() => setActiveTab(item.id)}
+                className={`settings-rail-btn ${activeRail === item.id ? 'is-active' : ''}`}
+                onClick={() => setActiveRail(item.id)}
               >
                 {item.icon}
                 <span>{item.label}</span>
@@ -571,7 +565,39 @@ export function SettingsModal({
                 {saveNotice}
               </span>
             ) : (
-              <span className="settings-version-tag">Cadence v2.1.0</span>
+              <div className="settings-rail-version-box">
+                <span className="settings-version-tag">
+                  Cadence v{releaseInfo?.currentVersion || '2.2.0'}
+                </span>
+                <button
+                  id="btn-check-updates"
+                  type="button"
+                  className="text-link-btn"
+                  style={{ fontSize: 11 }}
+                  disabled={checkingUpdate}
+                  onClick={() => void handleCheckUpdates()}
+                >
+                  {checkingUpdate ? 'Checking…' : 'Check updates'}
+                </button>
+                {updateError && (
+                  <span className="settings-rail-update-msg is-err">{updateError}</span>
+                )}
+                {releaseInfo && (
+                  releaseInfo.hasUpdate ? (
+                    <a
+                      href={releaseInfo.releaseUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="settings-rail-update-link"
+                    >
+                      <Download size={10} />
+                      <span>v{releaseInfo.latestVersion} ready</span>
+                    </a>
+                  ) : (
+                    <span className="settings-rail-update-msg">Up to date</span>
+                  )
+                )}
+              </div>
             )}
           </div>
         </aside>
@@ -590,115 +616,24 @@ export function SettingsModal({
           </div>
 
           <div className="settings-main-body">
-            {/* 1. WRITING & THEME */}
-            {activeTab === 'general' && (
+            {/* 1. EDITOR CRAFT */}
+            {activeRail === 'editor' && (
               <div className="settings-section-stack">
                 <div className="settings-pane-header">
                   <div>
-                    <h3 className="settings-pane-title">Writing &amp; Appearance</h3>
+                    <h3 className="settings-pane-title">Editor</h3>
                     <p className="settings-pane-desc">
-                      Typography, paper tone, and distraction-free canvas defaults. Changes apply
-                      immediately.
+                      Drafting behavior, syntax tools, and spoken-script pacing. Theme, typeface,
+                      and size live in the <strong>Aa</strong> menu for live preview.
                     </p>
                   </div>
                 </div>
 
                 <div className="settings-card">
-                  <div className="field-group">
-                    <label className="field-label">Theme</label>
-                    <div className="theme-swatch-grid">
-                      {THEME_OPTIONS.map((t) => (
-                        <button
-                          key={t.id}
-                          type="button"
-                          className={`theme-swatch-btn ${prefs.theme === t.id ? 'is-selected' : ''}`}
-                          onClick={() => onUpdatePrefs({ theme: t.id })}
-                        >
-                          <span
-                            className="theme-swatch-chip"
-                            style={{ background: t.bg, color: t.ink }}
-                          >
-                            Aa
-                          </span>
-                          <span className="theme-swatch-name">{t.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="field-group" style={{ marginTop: 14 }}>
-                    <label className="field-label">Editor Typeface</label>
-                    <div className="provider-pills">
-                      {FONT_OPTIONS.map((f) => (
-                        <button
-                          key={f.id}
-                          id={`btn-settings-font-${f.id}`}
-                          type="button"
-                          className={`provider-pill ${prefs.font === f.id ? 'is-active' : ''}`}
-                          onClick={() => onUpdatePrefs({ font: f.id })}
-                          title={f.sample}
-                        >
-                          {f.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="modal-form-grid-2" style={{ marginTop: 14 }}>
-                    <div className="field-group">
-                      <label className="field-label" htmlFor="input-editor-font-size">
-                        Font Size ({prefs.fontSize}px)
-                      </label>
-                      <input
-                        id="input-editor-font-size"
-                        type="range"
-                        min={13}
-                        max={22}
-                        step={1}
-                        value={Math.min(22, Math.max(13, prefs.fontSize))}
-                        onChange={(e) => onUpdatePrefs({ fontSize: parseInt(e.target.value, 10) })}
-                      />
-                    </div>
-
-                    <div className="field-group">
-                      <label className="field-label" htmlFor="input-speaking-wpm">
-                        AV Speaking Pace ({prefs.speakingWpm} WPM)
-                      </label>
-                      <input
-                        id="input-speaking-wpm"
-                        type="range"
-                        min={110}
-                        max={185}
-                        step={5}
-                        value={prefs.speakingWpm}
-                        onChange={(e) =>
-                          onUpdatePrefs({ speakingWpm: parseInt(e.target.value, 10) })
-                        }
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="settings-card">
                   <div className="field-label" style={{ marginBottom: 10 }}>
-                    Editor Craft
+                    Drafting Behavior
                   </div>
                   <div className="settings-toggle-grid">
-                    <label className="settings-toggle-row">
-                      <input
-                        id="chk-live-fountain-layout"
-                        type="checkbox"
-                        checked={prefs.liveFountainLayout ?? true}
-                        onChange={(e) => onUpdatePrefs({ liveFountainLayout: e.target.checked })}
-                      />
-                      <div>
-                        <div className="settings-toggle-title">Live Screenplay Margins</div>
-                        <div className="settings-toggle-sub">
-                          Indent Fountain dialogue &amp; characters directly in the editor
-                        </div>
-                      </div>
-                    </label>
-
                     <label className="settings-toggle-row">
                       <input
                         id="chk-smart-typography"
@@ -716,32 +651,74 @@ export function SettingsModal({
 
                     <label className="settings-toggle-row">
                       <input
-                        id="chk-inline-ai-trigger"
+                        id="chk-style-check"
                         type="checkbox"
-                        checked={prefs.inlineAiTrigger !== false}
-                        onChange={(e) => onUpdatePrefs({ inlineAiTrigger: e.target.checked })}
+                        checked={prefs.styleCheck}
+                        onChange={(e) => onUpdatePrefs({ styleCheck: e.target.checked })}
                       />
                       <div>
-                        <div className="settings-toggle-title">Inline /ai &amp; +++ Canvas Prompt</div>
+                        <div className="settings-toggle-title">Live Style Check</div>
                         <div className="settings-toggle-sub">
-                          Type /ai or +++ on a blank line to open a quick Co-Editor bar
+                          Underline filler words, clichés, passive voice, and breath issues
                         </div>
                       </div>
                     </label>
 
                     <label className="settings-toggle-row">
                       <input
-                        id="chk-include-nonprinting-fountain"
+                        id="chk-syntax-highlight"
                         type="checkbox"
-                        checked={Boolean(prefs.includeNonPrintingFountain)}
-                        onChange={(e) =>
-                          onUpdatePrefs({ includeNonPrintingFountain: e.target.checked })
-                        }
+                        checked={prefs.syntaxHighlight}
+                        onChange={(e) => onUpdatePrefs({ syntaxHighlight: e.target.checked })}
                       />
                       <div>
-                        <div className="settings-toggle-title">Show Fountain Notes in Export</div>
+                        <div className="settings-toggle-title">Parts-of-Speech Highlighting</div>
                         <div className="settings-toggle-sub">
-                          Include # sections, = synopses, and [[notes]] in preview &amp; PDF
+                          Subtle color tinting for verbs, adjectives, adverbs, and nouns
+                        </div>
+                      </div>
+                    </label>
+
+                    <label className="settings-toggle-row">
+                      <input
+                        id="chk-live-fountain-layout"
+                        type="checkbox"
+                        checked={prefs.liveFountainLayout ?? true}
+                        onChange={(e) => onUpdatePrefs({ liveFountainLayout: e.target.checked })}
+                      />
+                      <div>
+                        <div className="settings-toggle-title">Live Screenplay Margins</div>
+                        <div className="settings-toggle-sub">
+                          Indent Fountain dialogue &amp; characters directly in the editor
+                        </div>
+                      </div>
+                    </label>
+
+                    <label className="settings-toggle-row">
+                      <input
+                        id="chk-inline-ai-trigger"
+                        type="checkbox"
+                        checked={prefs.inlineAiTrigger !== false}
+                        onChange={(e) => onUpdatePrefs({ inlineAiTrigger: e.target.checked })}
+                      />
+                      <div>
+                        <div className="settings-toggle-title">Inline /ai &amp; +++ Prompt</div>
+                        <div className="settings-toggle-sub">
+                          Type /ai or +++ on a blank line to summon Co-Editor in place
+                        </div>
+                      </div>
+                    </label>
+
+                    <label className="settings-toggle-row">
+                      <input
+                        type="checkbox"
+                        checked={prefs.autoFadeChrome}
+                        onChange={(e) => onUpdatePrefs({ autoFadeChrome: e.target.checked })}
+                      />
+                      <div>
+                        <div className="settings-toggle-title">Disappearing Chrome</div>
+                        <div className="settings-toggle-sub">
+                          Fade toolbars to zero while typing until your pointer moves
                         </div>
                       </div>
                     </label>
@@ -762,34 +739,99 @@ export function SettingsModal({
 
                     <label className="settings-toggle-row">
                       <input
+                        id="chk-include-nonprinting-fountain"
                         type="checkbox"
-                        checked={prefs.autoFadeChrome}
-                        onChange={(e) => onUpdatePrefs({ autoFadeChrome: e.target.checked })}
+                        checked={Boolean(prefs.includeNonPrintingFountain)}
+                        onChange={(e) =>
+                          onUpdatePrefs({ includeNonPrintingFountain: e.target.checked })
+                        }
                       />
                       <div>
-                        <div className="settings-toggle-title">Fade Toolbars While Typing</div>
+                        <div className="settings-toggle-title">Show Fountain Notes in Export</div>
                         <div className="settings-toggle-sub">
-                          Quietly dim surrounding chrome until your pointer moves
+                          Include # sections, = synopses, and [[notes]] in preview &amp; PDF
                         </div>
                       </div>
                     </label>
                   </div>
                 </div>
+
+                <div className="settings-card">
+                  <div className="field-group">
+                    <label className="field-label" htmlFor="input-speaking-wpm">
+                      Spoken AV Script Pace ({prefs.speakingWpm} WPM)
+                    </label>
+                    <input
+                      id="input-speaking-wpm"
+                      type="range"
+                      min={110}
+                      max={185}
+                      step={5}
+                      value={prefs.speakingWpm}
+                      onChange={(e) =>
+                        onUpdatePrefs({ speakingWpm: parseInt(e.target.value, 10) })
+                      }
+                    />
+                  </div>
+
+                  {integrationTools.length > 0 && (
+                    <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border-hairline)' }}>
+                      <div className="settings-card-title" style={{ marginBottom: 8, fontSize: 12 }}>
+                        <Cpu size={12} />
+                        <span>Local Export &amp; Git Tools</span>
+                      </div>
+                      <div className="local-tools-compact-grid">
+                        {integrationTools.map((t) => (
+                          <div
+                            key={t.id}
+                            className={`local-tool-mini ${t.installed ? 'is-ready' : ''}`}
+                          >
+                            <span className="local-tool-mini-name">{t.label}</span>
+                            <span className="local-tool-mini-status">
+                              {t.installed ? t.version || 'Installed' : 'Optional'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
-            {/* 2. AI CO-EDITOR (PROGRESSIVE DISCLOSURE) */}
-            {activeTab === 'ai' && (
+            {/* 2. AI & AGENTS (PROVIDER + MCP) */}
+            {activeRail === 'ai-agents' && (
               <div className="settings-section-stack">
                 <div className="settings-pane-header">
                   <div>
-                    <h3 className="settings-pane-title">AI Co-Editor</h3>
+                    <h3 className="settings-pane-title">AI &amp; Agents</h3>
                     <p className="settings-pane-desc">
-                      Connect one provider—cloud OAuth, your own API key, or a local CLI/LLM.
+                      Connect a Co-Editor model or expose your workspace to external AI agents via MCP.
                     </p>
                   </div>
                 </div>
 
+                <div className="segmented-row" style={{ maxWidth: 300 }}>
+                  <button
+                    type="button"
+                    className={`segmented-btn ${aiSubTab === 'provider' ? 'is-selected' : ''}`}
+                    onClick={() => setAiSubTab('provider')}
+                  >
+                    Co-Editor Model
+                  </button>
+                  <button
+                    type="button"
+                    className={`segmented-btn ${aiSubTab === 'mcp' ? 'is-selected' : ''}`}
+                    onClick={() => setAiSubTab('mcp')}
+                  >
+                    MCP Agents
+                  </button>
+                </div>
+
+                {aiSubTab === 'mcp' ? (
+                  <McpSettingsPanel rootPath={rootPath} />
+                ) : (
+                  <>
                 {/* Single Calm Active Provider Card */}
                 <div className="settings-card">
                   <div className="settings-card-row">
@@ -1301,54 +1343,63 @@ export function SettingsModal({
                     </div>
                   )}
                 </div>
+                  </>
+                )}
               </div>
             )}
 
-            {/* 3. PUBLISHING (CONNECTIONS) */}
-            {activeTab === 'connections' && (
+            {/* 3. SYNC & PUBLISH (CONNECTIONS + BACKUPS) */}
+            {activeRail === 'sync-publish' && (
               <div className="settings-section-stack">
                 <div className="settings-pane-header">
                   <div>
-                    <h3 className="settings-pane-title">Publishing Destinations</h3>
+                    <h3 className="settings-pane-title">Sync &amp; Publish</h3>
                     <p className="settings-pane-desc">
-                      Connect Ghost, WordPress, GitHub, or Google Docs for one-click publishing.
+                      Connect publishing destinations and manage local snapshots or cloud vaults.
                     </p>
                   </div>
                 </div>
-                <ConnectionsTab
-                  connections={connections}
-                  onUpdateConnections={onUpdateConnections}
-                  ghTool={toolsReport?.tools.find((t) => t.id === 'gh')}
-                  onRescanTools={() => void runScan()}
-                />
-              </div>
-            )}
 
-            {/* 4. BACKUPS */}
-            {activeTab === 'backup' && (
-              <div className="settings-section-stack">
-                <div className="settings-pane-header">
-                  <div>
-                    <h3 className="settings-pane-title">Backups &amp; Snapshots</h3>
-                    <p className="settings-pane-desc">
-                      Automatic local revision snapshots and optional encrypted cloud vaults.
-                    </p>
-                  </div>
+                <div className="segmented-row" style={{ maxWidth: 300 }}>
+                  <button
+                    type="button"
+                    className={`segmented-btn ${syncSubTab === 'publish' ? 'is-selected' : ''}`}
+                    onClick={() => setSyncSubTab('publish')}
+                  >
+                    Destinations
+                  </button>
+                  <button
+                    type="button"
+                    className={`segmented-btn ${syncSubTab === 'backups' ? 'is-selected' : ''}`}
+                    onClick={() => setSyncSubTab('backups')}
+                  >
+                    Backups &amp; Vaults
+                  </button>
                 </div>
-                <BackupSettingsPanel
-                  rootPath={rootPath}
-                  backupConfig={backupConfig}
-                  connections={connections}
-                  gitStatus={gitStatus}
-                  onUpdateBackupConfig={onUpdateBackupConfig}
-                  onOpenConnections={() => setActiveTab('connections')}
-                  onOpenHistory={onOpenHistory}
-                />
+
+                {syncSubTab === 'publish' ? (
+                  <ConnectionsTab
+                    connections={connections}
+                    onUpdateConnections={onUpdateConnections}
+                    ghTool={toolsReport?.tools.find((t) => t.id === 'gh')}
+                    onRescanTools={() => void runScan()}
+                  />
+                ) : (
+                  <BackupSettingsPanel
+                    rootPath={rootPath}
+                    backupConfig={backupConfig}
+                    connections={connections}
+                    gitStatus={gitStatus}
+                    onUpdateBackupConfig={onUpdateBackupConfig}
+                    onOpenConnections={() => setSyncSubTab('publish')}
+                    onOpenHistory={onOpenHistory}
+                  />
+                )}
               </div>
             )}
 
-            {/* 5. MOBILE COMPANION */}
-            {activeTab === 'remote' && (
+            {/* 4. MOBILE COMPANION */}
+            {activeRail === 'companion' && (
               <div className="settings-section-stack">
                 <div className="settings-pane-header">
                   <div>
@@ -1363,97 +1414,6 @@ export function SettingsModal({
                   config={remoteConfig}
                   onUpdateConfig={onUpdateRemoteConfig}
                 />
-              </div>
-            )}
-
-            {/* 6. AGENTS (MCP) */}
-            {activeTab === 'mcp' && <McpSettingsPanel rootPath={rootPath} />}
-
-            {/* 7. ABOUT & UPDATES */}
-            {activeTab === 'about' && (
-              <div className="settings-section-stack">
-                <div className="settings-pane-header">
-                  <div>
-                    <h3 className="settings-pane-title">About &amp; Updates</h3>
-                    <p className="settings-pane-desc">
-                      Local-first studio for prose, screenplays, and spoken video scripts.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="settings-card">
-                  <div className="settings-card-row">
-                    <div className="settings-card-info">
-                      <div className="settings-card-title">
-                        <span>Cadence Studio</span>
-                        <span className="settings-status-pill is-live">
-                          v{releaseInfo?.currentVersion || '2.1.0'}
-                        </span>
-                      </div>
-                      <div className="settings-card-sub">
-                        Workspace: <code>{rootPath || 'Browser local storage'}</code>
-                      </div>
-                    </div>
-
-                    <button
-                      id="btn-check-updates"
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={checkingUpdate}
-                      onClick={() => void handleCheckUpdates()}
-                    >
-                      <RefreshCw size={12} className={checkingUpdate ? 'spin' : ''} />
-                      <span>{checkingUpdate ? 'Checking…' : 'Check for Updates'}</span>
-                    </button>
-                  </div>
-
-                  {updateError && <div className="settings-inline-error">{updateError}</div>}
-
-                  {releaseInfo && (
-                    <div
-                      className={`settings-inline-banner ${releaseInfo.hasUpdate ? 'is-warn' : 'is-ok'}`}
-                      style={{ marginTop: 10, justifyContent: 'space-between' }}
-                    >
-                      <span>
-                        {releaseInfo.hasUpdate
-                          ? `Cadence v${releaseInfo.latestVersion} is available!`
-                          : `You're up to date (latest: v${releaseInfo.latestVersion}).`}
-                      </span>
-                      <a
-                        href={releaseInfo.releaseUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="btn btn-ghost"
-                        style={{ height: 24, fontSize: 11, padding: '0 8px' }}
-                      >
-                        <Download size={11} />
-                        <span>{releaseInfo.hasUpdate ? 'Download Release' : 'Release Notes'}</span>
-                      </a>
-                    </div>
-                  )}
-                </div>
-
-                {integrationTools.length > 0 && (
-                  <div className="settings-card">
-                    <div className="settings-card-title" style={{ marginBottom: 8 }}>
-                      <Cpu size={13} />
-                      <span>Detected Local Export &amp; Git Tools</span>
-                    </div>
-                    <div className="local-tools-compact-grid">
-                      {integrationTools.map((t) => (
-                        <div
-                          key={t.id}
-                          className={`local-tool-mini ${t.installed ? 'is-ready' : ''}`}
-                        >
-                          <span className="local-tool-mini-name">{t.label}</span>
-                          <span className="local-tool-mini-status">
-                            {t.installed ? t.version || 'Installed' : 'Optional'}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
               </div>
             )}
           </div>

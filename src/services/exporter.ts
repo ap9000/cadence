@@ -331,6 +331,8 @@ export async function exportDocument(
           })()
         : undefined;
 
+    const fdxXml = format === 'fdx' ? fountainToFdx(doc.content) : undefined;
+
     const { invoke } = await import('@tauri-apps/api/core');
     const res = await invoke<TauriExportResponse>('export_document_file', {
       req: {
@@ -340,6 +342,7 @@ export async function exportDocument(
         docKind: doc.kind,
         html: format === 'html' || format === 'pdf' ? standaloneHtml : bodyHtml,
         fountainJson,
+        fdxXml,
         speakingWpm,
         outputPath: targetPath,
         author: author?.trim() || null,

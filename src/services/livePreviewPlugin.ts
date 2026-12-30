@@ -66,7 +66,7 @@ export const cadenceConfigField = StateField.define<CadenceEditorConfig>({
         syntaxHighlight: false,
         styleCheck: false,
         showAuthorship: true,
-        showMarkdownSyntax: true,
+        showMarkdownSyntax: false,
         speakingWpm: 145,
         autoFadeChrome: true,
       },
@@ -564,7 +564,6 @@ class BulletWidget extends WidgetType {
   toDOM(): HTMLElement {
     const span = document.createElement('span');
     span.className = 'cm-bullet-dot';
-    span.textContent = '•';
     span.setAttribute('aria-hidden', 'true');
     return span;
   }
@@ -600,16 +599,19 @@ class TaskCheckboxWidget extends WidgetType {
   }
 
   toDOM(view: EditorView): HTMLElement {
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    input.className = 'cm-task-checkbox';
-    input.checked = this.checked;
-    input.setAttribute('aria-label', this.checked ? 'Mark task incomplete' : 'Mark task complete');
-    input.addEventListener('mousedown', (e) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `cm-task-checkbox ${this.checked ? 'is-checked' : ''}`;
+    btn.setAttribute('role', 'checkbox');
+    btn.setAttribute('aria-checked', this.checked ? 'true' : 'false');
+    btn.setAttribute('aria-label', this.checked ? 'Mark task incomplete' : 'Mark task complete');
+    btn.innerHTML =
+      '<svg viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.3L5 8.8L9.6 3.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    btn.addEventListener('mousedown', (e) => {
       e.preventDefault();
       e.stopPropagation();
     });
-    input.addEventListener('click', (e) => {
+    btn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
       if (this.checkPos >= 0 && this.checkPos + 1 <= view.state.doc.length) {
@@ -621,7 +623,7 @@ class TaskCheckboxWidget extends WidgetType {
         });
       }
     });
-    return input;
+    return btn;
   }
 
   ignoreEvent(): boolean {
@@ -1199,8 +1201,11 @@ function buildDecorations(view: EditorView): DecorationSet {
             if (headingMatch) {
               const level = headingMatch[1].length;
               const prefixLen = headingMatch[0].length;
+              const prefixTouched =
+                showRawAlways ||
+                (!hasNonEmptySelection && selectionTouches(view, line.from, line.from + prefixLen));
               lineClasses.push(`cm-md-h${level}`);
-              if (lineActive) {
+              if (prefixTouched) {
                 entries.push(
                   (headingPrefixDecos[level] || visibleMarkerDeco).range(
                     line.from,
@@ -1225,6 +1230,9 @@ function buildDecorations(view: EditorView): DecorationSet {
               const qMatch = text.match(/^(\s*)(>\s?)/)!;
               const markerFrom = line.from + qMatch[1].length;
               const markerTo = markerFrom + qMatch[2].length;
+              const quotePrefixTouched =
+                showRawAlways ||
+                (!hasNonEmptySelection && selectionTouches(view, markerFrom, markerTo));
               lineClasses.push('cm-md-quote');
 
               const calloutMatch = text
@@ -1234,7 +1242,7 @@ function buildDecorations(view: EditorView): DecorationSet {
                 lineClasses.push('cm-md-callout', `cm-md-callout-${calloutMatch[1].toLowerCase()}`);
               }
 
-              if (lineActive) {
+              if (quotePrefixTouched) {
                 entries.push(
                   (qMatch[1].length === 0 ? quotePrefixDeco : visibleMarkerDeco).range(
                     markerFrom,
@@ -1278,8 +1286,11 @@ function buildDecorations(view: EditorView): DecorationSet {
               const listMatch = text.match(/^(\s*)([-*+])(\s+)/)!;
               const bulletFrom = line.from + listMatch[1].length;
               const bulletTo = bulletFrom + 1;
+              const bulletPrefixTouched =
+                showRawAlways ||
+                (!hasNonEmptySelection && selectionTouches(view, bulletFrom, bulletTo));
               lineClasses.push('cm-md-list-item');
-              if (lineActive) {
+              if (bulletPrefixTouched) {
                 entries.push(listBulletDeco.range(bulletFrom, bulletTo));
               } else {
                 entries.push(bulletDeco.range(bulletFrom, bulletTo));

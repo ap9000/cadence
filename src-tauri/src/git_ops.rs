@@ -357,6 +357,65 @@ pub async fn git_show_file(
     Ok(stdout)
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitSyncResult {
+    pub ok: bool,
+    pub message: String,
+}
+
+#[tauri::command]
+pub async fn git_pull_workspace(root: String) -> Result<GitSyncResult, String> {
+    let root_path = Path::new(&root);
+    let git_bin = resolve_binary("git", None)
+        .await
+        .ok_or_else(|| "Git is not installed on this machine.".to_string())?;
+    let (ok, stdout, stderr) =
+        run_git(&git_bin, root_path, &["pull", "--rebase", "--autostash"]).await?;
+    if !ok {
+        return Err(format!(
+            "Git pull failed: {}",
+            if !stderr.trim().is_empty() {
+                stderr.trim()
+            } else {
+                stdout.trim()
+            }
+        ));
+    }
+    let summary = stdout.lines().next().unwrap_or("Up to date.").trim().to_string();
+    Ok(GitSyncResult {
+        ok: true,
+        message: if summary.is_empty() { "Pulled latest changes.".into() } else { summary },
+    })
+}
+
+#[tauri::command]
+pub async fn git_push_workspace(root: String) -> Result<GitSyncResult, String> {
+    let root_path = Path::new(&root);
+    let git_bin = resolve_binary("git", None)
+        .await
+        .ok_or_else(|| "Git is not installed on this machine.".to_string())?;
+    let (ok, stdout, stderr) = run_git(&git_bin, root_path, &["push"]).await?;
+    if !ok {
+        return Err(format!(
+            "Git push failed: {}",
+            if !stderr.trim().is_empty() {
+                stderr.trim()
+            } else {
+                stdout.trim()
+            }
+        ));
+    }
+    let msg = stderr
+        .lines()
+        .chain(stdout.lines())
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("Pushed to remote.")
+        .trim()
+        .to_string();
+    Ok(GitSyncResult { ok: true, message: msg })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

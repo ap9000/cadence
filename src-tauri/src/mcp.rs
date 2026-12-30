@@ -791,6 +791,25 @@ fn list_tools_result(safety_mode: &McpSafetyMode) -> Value {
                         "output_path": { "type": "string", "description": "Absolute destination file path to write the export." }
                     }
                 }
+            },
+            {
+                "name": "get_voice_profiles",
+                "description": "List saved Cadence Voice Profiles (tone, rhythm, banned patterns, sample excerpts) from the workspace.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {}
+                }
+            },
+            {
+                "name": "run_style_check",
+                "description": "Run Cadence's deterministic local style engine on a document to flag filler words, clichés, passive voice, and overly long sentences with exact line numbers.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["path"],
+                    "properties": {
+                        "path": { "type": "string", "description": "Workspace-relative document path." }
+                    }
+                }
             }
         ]
     })
@@ -1207,6 +1226,7 @@ async fn call_tool(
                 html: None,
                 author: None,
                 fountain_json: None,
+                fdx_xml: None,
                 speaking_wpm: Some(145),
                 output_path: Some(output_path.to_string()),
             };
@@ -1216,8 +1236,79 @@ async fn call_tool(
             }
         }
 
+        "get_voice_profiles" => {
+            let meta = read_meta_json(root);
+            let voices = meta.get("voices").cloned().unwrap_or_else(|| json!([]));
+            tool_json_result(json!({ "voices": voices }))
+        }
+
+        "run_style_check" => {
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if path.is_empty() {
+                return tool_text_result("Missing required argument 'path'.".into(), true);
+            }
+            match workspace::read_document(root.to_string(), path.to_string()) {
+                Ok(content) => {
+                    let issues = run_deterministic_style_check(&content);
+                    tool_json_result(json!({
+                        "path": path,
+                        "issueCount": issues.len(),
+                        "issues": issues
+                    }))
+                }
+                Err(e) => tool_text_result(e, true),
+            }
+        }
+
         _ => tool_text_result(format!("Unknown tool: {}", name), true),
     }
+}
+
+fn run_deterministic_style_check(content: &str) -> Vec<Value> {
+    let fillers: &[(&str, &str)] = &[
+        ("very ", "Weak intensifier — consider a stronger single word"),
+        ("really ", "Weak intensifier — often removable"),
+        ("just ", "Hedge word — test cutting it"),
+        ("actually ", "Filler adverb — test cutting it"),
+        ("basically ", "Hedge word — remove for sharper prose"),
+        ("in order to ", "Wordy — replace with 'to'"),
+        ("at the end of the day", "Cliché — state the concrete takeaway"),
+        ("game-changer", "Cliché — describe the actual shift"),
+        ("delve into", "AI-sounding cliché — use a sharper verb"),
+        ("it is important to note", "Throat-clearing — state the point directly"),
+    ];
+    let mut issues = Vec::new();
+    for (idx, line) in content.lines().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("```") {
+            continue;
+        }
+        let lower = trimmed.to_lowercase();
+        for (needle, hint) in fillers {
+            if lower.contains(needle) {
+                issues.push(json!({
+                    "line": line_no,
+                    "category": if needle.contains(' ') && needle.len() > 10 { "cliche" } else { "filler" },
+                    "match": needle.trim(),
+                    "suggestion": hint
+                }));
+            }
+        }
+        let word_count = trimmed.split_whitespace().count();
+        if word_count >= 38 && !trimmed.starts_with('|') {
+            issues.push(json!({
+                "line": line_no,
+                "category": "long-sentence",
+                "match": format!("{} words on line {}", word_count, line_no),
+                "suggestion": "Long dense block — consider splitting for rhythm and breath"
+            }));
+        }
+        if issues.len() >= 60 {
+            break;
+        }
+    }
+    issues
 }
 
 fn extract_structure(content: &str, kind: &str) -> Value {

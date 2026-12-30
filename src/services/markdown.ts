@@ -335,8 +335,59 @@ export function extractMarkdownOutline(content: string): OutlineItem[] {
 }
 
 /**
- * Extracts unique inline `#tag` and `#nested/subtopic` tags across a Markdown document,
- * ignoring YAML frontmatter, fenced code blocks, inline code, URLs, and Markdown headings.
+ * Parses YAML frontmatter `tags:` and `aliases:` (inline `[a, b]` or multiline `- a` lists)
+ * for read-only interop with Obsidian, Astro, Hugo, and Jekyll vaults.
+ */
+export function extractFrontmatterMeta(content: string): { tags: string[]; aliases: string[] } {
+  const lines = content.split('\n');
+  const endIdx = findFrontmatterEnd(lines);
+  if (endIdx <= 1) return { tags: [], aliases: [] };
+
+  const fmLines = lines.slice(1, endIdx - 1);
+  const tags: string[] = [];
+  const aliases: string[] = [];
+
+  const pushClean = (target: string[], raw: string, stripHash: boolean) => {
+    const clean = raw.trim().replace(/^['"]|['"]$/g, '').trim();
+    if (!clean) return;
+    const val = stripHash ? clean.replace(/^#+/, '') : clean;
+    if (val && !target.some((x) => x.toLowerCase() === val.toLowerCase())) {
+      target.push(val);
+    }
+  };
+
+  let activeKey: 'tags' | 'aliases' | null = null;
+  for (const line of fmLines) {
+    const keyMatch = line.match(/^(tags|tag|aliases|alias)\s*:\s*(.*)$/i);
+    if (keyMatch) {
+      const k = keyMatch[1].toLowerCase();
+      activeKey = k.startsWith('tag') ? 'tags' : 'aliases';
+      const rest = keyMatch[2].trim();
+      if (rest) {
+        const bracketed = rest.startsWith('[') && rest.endsWith(']') ? rest.slice(1, -1) : rest;
+        for (const item of bracketed.split(',')) {
+          pushClean(activeKey === 'tags' ? tags : aliases, item, activeKey === 'tags');
+        }
+        activeKey = null;
+      }
+      continue;
+    }
+    if (activeKey) {
+      const listMatch = line.match(/^\s*-\s+(.+)$/);
+      if (listMatch) {
+        pushClean(activeKey === 'tags' ? tags : aliases, listMatch[1], activeKey === 'tags');
+      } else if (/^\S/.test(line)) {
+        activeKey = null;
+      }
+    }
+  }
+
+  return { tags, aliases };
+}
+
+/**
+ * Extracts unique inline `#tag` / `#nested/subtopic` tags plus YAML frontmatter `tags:`,
+ * ignoring fenced code blocks, inline code, URLs, and Markdown headings.
  */
 export function extractInlineTags(content: string): string[] {
   const lines = content.split('\n');
@@ -344,6 +395,14 @@ export function extractInlineTags(content: string): string[] {
   let fence: { char: '`' | '~'; len: number } | null = null;
   const seenLower = new Set<string>();
   const tags: string[] = [];
+
+  for (const fmTag of extractFrontmatterMeta(content).tags) {
+    const key = fmTag.toLowerCase();
+    if (!seenLower.has(key)) {
+      seenLower.add(key);
+      tags.push(fmTag);
+    }
+  }
 
   for (let idx = startIdx; idx < lines.length; idx++) {
     const line = lines[idx];

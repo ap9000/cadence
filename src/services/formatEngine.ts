@@ -1038,3 +1038,355 @@ export function handleSmartListTab(
     selEnd: selStart === selEnd ? Math.max(lineStart, selEnd + delta) : lineStart + nextBlock.length,
   };
 }
+
+/**
+ * Smart Backspace (collapsed caret only):
+ * 1. Atomic empty-pair delete: `(|)`, `[|]`, `"|"`, `` `|` ``, `**|**`, `*|*`
+ * 2. Smart typography revert: `—|` -> `--`, `…|` -> `...`
+ * 3. Prefix unwrap at content start: `- |`, `- [ ] |`, `1. |`, `> |`, `## |`
+ */
+export function handleSmartBackspace(
+  value: string,
+  selStart: number,
+  selEnd: number,
+  smartTypographyEnabled = false
+): FormatEditResult | null {
+  if (selStart !== selEnd || selStart <= 0) return null;
+
+  // 1. Atomic pair delete for `**|**`
+  if (
+    selStart >= 2 &&
+    selStart + 2 <= value.length &&
+    value.slice(selStart - 2, selStart) === '**' &&
+    value.slice(selStart, selStart + 2) === '**'
+  ) {
+    return {
+      value: value.slice(0, selStart - 2) + value.slice(selStart + 2),
+      selStart: selStart - 2,
+      selEnd: selStart - 2,
+    };
+  }
+
+  // 1b. Atomic pair delete for single-char pairs
+  const prevChar = value[selStart - 1];
+  const nextChar = value[selStart];
+  const PAIRS: Record<string, string> = {
+    '(': ')',
+    '[': ']',
+    '"': '"',
+    '`': '`',
+    '*': '*',
+    '~': '~',
+  };
+  if (nextChar && PAIRS[prevChar] === nextChar) {
+    return {
+      value: value.slice(0, selStart - 1) + value.slice(selStart + 1),
+      selStart: selStart - 1,
+      selEnd: selStart - 1,
+    };
+  }
+
+  // 2. Smart typography revert (`—` -> `--`, `…` -> `...`)
+  if (smartTypographyEnabled) {
+    if (prevChar === '—') {
+      const next = value.slice(0, selStart - 1) + '--' + value.slice(selStart);
+      return { value: next, selStart: selStart + 1, selEnd: selStart + 1 };
+    }
+    if (prevChar === '…') {
+      const next = value.slice(0, selStart - 1) + '...' + value.slice(selStart);
+      return { value: next, selStart: selStart + 2, selEnd: selStart + 2 };
+    }
+  }
+
+  // 3. Block prefix unwrap when caret sits immediately after prefix at start of line
+  const lineStart = value.lastIndexOf('\n', selStart - 1) + 1;
+  const beforeOnLine = value.slice(lineStart, selStart);
+  const taskMatch = beforeOnLine.match(/^(\s*)[-*+]\s+\[[ xX]\]\s+$/);
+  if (taskMatch) {
+    const replacement = `${taskMatch[1]}- `;
+    const next = value.slice(0, lineStart) + replacement + value.slice(selStart);
+    const pos = lineStart + replacement.length;
+    return { value: next, selStart: pos, selEnd: pos };
+  }
+  const blockMatch = beforeOnLine.match(/^(\s*)(?:[-*+]\s+|\d+\.\s+|>\s+|#{1,6}\s+)$/);
+  if (blockMatch) {
+    const indent = blockMatch[1];
+    // If indented list item, outdent 2 spaces first; else strip the block prefix cleanly
+    if (indent.length >= 2 && /^(\s*)(?:[-*+]\s+|\d+\.\s+)$/.test(beforeOnLine)) {
+      const nextLineLead = beforeOnLine.slice(2);
+      const next = value.slice(0, lineStart) + nextLineLead + value.slice(selStart);
+      const pos = lineStart + nextLineLead.length;
+      return { value: next, selStart: pos, selEnd: pos };
+    }
+    const next = value.slice(0, lineStart) + indent + value.slice(selStart);
+    const pos = lineStart + indent.length;
+    return { value: next, selStart: pos, selEnd: pos };
+  }
+
+  return null;
+}
+
+/**
+ * Toggle Markdown task checkbox (`⌘L`):
+ * plain line -> `- [ ] line`, `- [ ] line` -> `- [x] line`, `- [x] line` -> plain line.
+ */
+export function toggleTaskCheckbox(
+  value: string,
+  selStart: number,
+  selEnd: number
+): FormatEditResult {
+  const [lineStart, lineEnd] = getLineRange(value, selStart, selEnd);
+  const block = value.slice(lineStart, lineEnd);
+  const lines = block.split('\n');
+
+  const transformed = lines.map((line) => {
+    if (lines.length > 1 && line.trim().length === 0) return line;
+    const indent = line.match(/^\s*/)?.[0] ?? '';
+    const rest = line.slice(indent.length);
+    if (/^[-*+]\s+\[\s\]\s+/.test(rest)) {
+      return indent + rest.replace(/^[-*+]\s+\[\s\]\s+/, '- [x] ');
+    }
+    if (/^[-*+]\s+\[[xX]\]\s+/.test(rest)) {
+      return indent + rest.replace(/^[-*+]\s+\[[xX]\]\s+/, '');
+    }
+    const cleaned = rest.replace(/^[-*+]\s+/, '').replace(/^\d+\.\s+/, '');
+    return `${indent}- [ ] ${cleaned}`;
+  });
+
+  const nextBlock = transformed.join('\n');
+  const next = value.slice(0, lineStart) + nextBlock + value.slice(lineEnd);
+  const delta = nextBlock.length - block.length;
+  return {
+    value: next,
+    selStart: selStart === selEnd ? Math.max(lineStart, selStart + delta) : lineStart,
+    selEnd: selStart === selEnd ? Math.max(lineStart, selEnd + delta) : lineStart + nextBlock.length,
+  };
+}
+
+/**
+ * Reset current line(s) back to plain body text (`⌘0`):
+ * strips headings, blockquotes, lists, and task checkboxes cleanly.
+ */
+export function stripBlockFormat(
+  value: string,
+  selStart: number,
+  selEnd: number
+): FormatEditResult {
+  const [lineStart, lineEnd] = getLineRange(value, selStart, selEnd);
+  const block = value.slice(lineStart, lineEnd);
+  const lines = block.split('\n');
+  const transformed = lines.map((line) =>
+    line.replace(/^(\s*)(?:#{1,6}\s+|>\s+|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+\.\s+)/, '$1')
+  );
+  const nextBlock = transformed.join('\n');
+  const next = value.slice(0, lineStart) + nextBlock + value.slice(lineEnd);
+  const delta = nextBlock.length - block.length;
+  return {
+    value: next,
+    selStart: selStart === selEnd ? Math.max(lineStart, selStart + delta) : lineStart,
+    selEnd: selStart === selEnd ? Math.max(lineStart, selEnd + delta) : lineStart + nextBlock.length,
+  };
+}
+
+/**
+ * Fountain Tab element cycler (Highland / Final Draft muscle memory):
+ * Action -> CHARACTER -> (parenthetical) -> > TRANSITION: -> Action.
+ */
+export function cycleFountainLineElement(
+  value: string,
+  selStart: number,
+  selEnd: number
+): FormatEditResult | null {
+  if (selStart !== selEnd) return null;
+  const [lineStart, lineEnd] = getLineRange(value, selStart, selEnd);
+  const line = value.slice(lineStart, lineEnd);
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+
+  let nextLine: string;
+  let caretPos: number;
+
+  if (/^>\s*/.test(trimmed)) {
+    // Transition -> Action (sentence case)
+    const clean = trimmed.replace(/^>\s*/, '').replace(/:$/, '');
+    nextLine = clean.charAt(0).toUpperCase() + clean.slice(1).toLowerCase();
+    caretPos = lineStart + nextLine.length;
+  } else if (/^\(.*\)$/.test(trimmed)) {
+    // Parenthetical -> Transition
+    const clean = trimmed.slice(1, -1).trim().toUpperCase();
+    nextLine = `> ${clean || 'CUT TO'}:`;
+    caretPos = lineStart + nextLine.length;
+  } else if (trimmed === trimmed.toUpperCase() && /[A-Z]/.test(trimmed) && !/^(?:INT\.|EXT\.|EST\.|I\/E\.)/.test(trimmed)) {
+    // CHARACTER -> (parenthetical)
+    nextLine = `(${trimmed.toLowerCase()})`;
+    caretPos = lineStart + nextLine.length - 1;
+  } else {
+    // Action -> CHARACTER
+    nextLine = trimmed.toUpperCase();
+    caretPos = lineStart + nextLine.length;
+  }
+
+  return {
+    value: value.slice(0, lineStart) + nextLine + value.slice(lineEnd),
+    selStart: caretPos,
+    selEnd: caretPos,
+  };
+}
+
+/**
+ * Convert tabular spreadsheet TSV (Excel / Google Sheets / Numbers) into a clean GFM pipe table.
+ */
+export function convertTsvToPipeTable(raw: string): string | null {
+  const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  if (!normalized.includes('\t')) return null;
+  const rows = normalized
+    .split('\n')
+    .filter((l) => l.length > 0)
+    .map((l) => l.split('\t').map((c) => c.trim().replace(/\|/g, '\\|')));
+  if (rows.length < 2) return null;
+  const colCount = Math.max(...rows.map((r) => r.length));
+  if (colCount < 2 || colCount > 20) return null;
+  // Require at least half the rows to actually contain tabs
+  const tabbedRows = rows.filter((r) => r.length >= 2).length;
+  if (tabbedRows < Math.ceil(rows.length * 0.7)) return null;
+
+  const padRow = (r: string[]) => {
+    const out = r.slice(0, colCount);
+    while (out.length < colCount) out.push('');
+    return `| ${out.join(' | ')} |`;
+  };
+  const sep = `| ${new Array<string>(colCount).fill('---').join(' | ')} |`;
+  return [padRow(rows[0]), sep, ...rows.slice(1).map(padRow)].join('\n');
+}
+
+/**
+ * Lightweight browser-native HTML-to-GFM Markdown converter for Universal Smart Paste
+ * (preserves headings, bold, italic, code, links, blockquotes, lists, and tables).
+ */
+export function convertHtmlToMarkdown(html: string): string | null {
+  if (typeof DOMParser === 'undefined' || !html || html.length > 200_000) return null;
+  // Only activate when HTML actually contains meaningful rich markup beyond plain spans/divs
+  if (!/<(?:h[1-6]|strong|b|em|i|a|ul|ol|li|blockquote|pre|code|table|tr|del|s)\b/i.test(html)) {
+    return null;
+  }
+
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const walk = (node: Node, listDepth = 0): string => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return (node.textContent || '').replace(/\u00a0/g, ' ');
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'script' || tag === 'style' || tag === 'meta' || tag === 'link') return '';
+
+    const childrenText = () =>
+      Array.from(el.childNodes)
+        .map((c) => walk(c, listDepth))
+        .join('');
+
+    switch (tag) {
+      case 'br':
+        return '\n';
+      case 'h1':
+      case 'h2':
+      case 'h3':
+      case 'h4':
+      case 'h5':
+      case 'h6': {
+        const level = Number(tag[1]);
+        const text = childrenText().replace(/\s+/g, ' ').trim();
+        return text ? `\n\n${'#'.repeat(level)} ${text}\n\n` : '';
+      }
+      case 'strong':
+      case 'b': {
+        const inner = childrenText().trim();
+        return inner ? `**${inner}**` : '';
+      }
+      case 'em':
+      case 'i': {
+        const inner = childrenText().trim();
+        return inner ? `*${inner}*` : '';
+      }
+      case 'del':
+      case 's': {
+        const inner = childrenText().trim();
+        return inner ? `~~${inner}~~` : '';
+      }
+      case 'code': {
+        if (el.parentElement?.tagName.toLowerCase() === 'pre') {
+          return el.textContent || '';
+        }
+        const inner = (el.textContent || '').trim();
+        return inner ? `\`${inner}\`` : '';
+      }
+      case 'pre': {
+        const code = (el.textContent || '').replace(/^\n+|\n+$/g, '');
+        return code ? `\n\n\`\`\`\n${code}\n\`\`\`\n\n` : '';
+      }
+      case 'a': {
+        const href = (el.getAttribute('href') || '').trim();
+        const label = childrenText().trim();
+        if (!label) return '';
+        if (href && /^(?:https?:\/\/|mailto:)/i.test(href)) {
+          return `[${label}](${href})`;
+        }
+        return label;
+      }
+      case 'blockquote': {
+        const inner = childrenText().trim();
+        if (!inner) return '';
+        return `\n\n${inner
+          .split('\n')
+          .map((l) => `> ${l}`)
+          .join('\n')}\n\n`;
+      }
+      case 'ul': {
+        const items = Array.from(el.children)
+          .filter((c) => c.tagName.toLowerCase() === 'li')
+          .map((li) => `${'  '.repeat(listDepth)}- ${walk(li, listDepth + 1).trim()}`)
+          .join('\n');
+        return items ? `\n${items}\n` : '';
+      }
+      case 'ol': {
+        const items = Array.from(el.children)
+          .filter((c) => c.tagName.toLowerCase() === 'li')
+          .map((li, i) => `${'  '.repeat(listDepth)}${i + 1}. ${walk(li, listDepth + 1).trim()}`)
+          .join('\n');
+        return items ? `\n${items}\n` : '';
+      }
+      case 'li':
+        return childrenText();
+      case 'table': {
+        const trs = Array.from(el.querySelectorAll('tr'));
+        if (trs.length === 0) return '';
+        const rows = trs.map((tr) =>
+          Array.from(tr.children).map((cell) =>
+            (cell.textContent || '').replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|')
+          )
+        );
+        const cols = Math.max(...rows.map((r) => r.length), 1);
+        const fmt = (r: string[]) => {
+          const padded = r.slice(0, cols);
+          while (padded.length < cols) padded.push('');
+          return `| ${padded.join(' | ')} |`;
+        };
+        const sep = `| ${new Array<string>(cols).fill('---').join(' | ')} |`;
+        return `\n\n${[fmt(rows[0]), sep, ...rows.slice(1).map(fmt)].join('\n')}\n\n`;
+      }
+      case 'p':
+      case 'div': {
+        const inner = childrenText().trim();
+        return inner ? `\n\n${inner}\n\n` : '';
+      }
+      default:
+        return childrenText();
+    }
+  };
+
+  const md = walk(doc.body)
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return md || null;
+}

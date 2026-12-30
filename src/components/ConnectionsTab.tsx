@@ -81,7 +81,8 @@ export function ConnectionsTab({
   const [copiedCode, setCopiedCode] = useState(false);
   const [pollingGithub, setPollingGithub] = useState(false);
 
-  // Per-provider busy + feedback states
+  // Per-provider busy + feedback + accordion expand states
+  const [expandedProvider, setExpandedProvider] = useState<PublishProviderId | null>(null);
   const [busy, setBusy] = useState<Partial<Record<PublishProviderId, boolean>>>({});
   const [feedback, setFeedback] = useState<Partial<Record<PublishProviderId, ProviderFeedback>>>({});
 
@@ -492,10 +493,11 @@ export function ConnectionsTab({
     flexShrink: 0,
   };
 
-  const renderStatusBadge = (account: ConnectedAccount, provider: PublishProviderId) => (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
-      {account.connected ? (
-        <>
+  const renderStatusBadge = (account: ConnectedAccount, provider: PublishProviderId) => {
+    const isOpen = expandedProvider === provider;
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
+        {account.connected && (
           <span
             style={{
               display: 'inline-flex',
@@ -512,6 +514,8 @@ export function ConnectionsTab({
             <CheckCircle2 size={12} />
             <span>{account.accountLabel || 'Connected'}</span>
           </span>
+        )}
+        {account.connected && isOpen && (
           <button
             type="button"
             className="secondary-btn"
@@ -522,27 +526,19 @@ export function ConnectionsTab({
             <Unlink size={12} />
             <span>Disconnect</span>
           </button>
-        </>
-      ) : (
-        <span
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            padding: '3px 8px',
-            borderRadius: 999,
-            fontSize: 11,
-            fontWeight: 500,
-            border: '1px solid var(--border-hairline)',
-            background: 'var(--bg-elevated)',
-            color: 'var(--ink-muted)',
-          }}
+        )}
+        <button
+          type="button"
+          className={account.connected ? 'secondary-btn' : 'primary-btn'}
+          style={{ height: 26, padding: '0 10px', fontSize: 11.5 }}
+          aria-expanded={isOpen}
+          onClick={() => setExpandedProvider((cur) => (cur === provider ? null : provider))}
         >
-          Not connected
-        </span>
-      )}
-    </div>
-  );
+          <span>{isOpen ? 'Done' : account.connected ? 'Manage' : 'Connect'}</span>
+        </button>
+      </div>
+    );
+  };
 
   const renderFeedback = (provider: PublishProviderId) => {
     const item = feedback[provider];
@@ -551,42 +547,7 @@ export function ConnectionsTab({
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {/* Security / OS Keychain Banner */}
-      <div
-        className="ai-notice"
-        style={{
-          display: 'flex',
-          alignItems: 'flex-start',
-          gap: 10,
-          padding: '10px 12px',
-        }}
-      >
-        <ShieldCheck
-          size={16}
-          style={{ color: 'var(--accent)', flexShrink: 0, marginTop: 1 }}
-        />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <strong style={{ fontSize: 12.5, fontWeight: 600 }}>
-              {inTauri ? 'OS Keychain Protection Active' : 'Browser Preview Storage Mode'}
-            </strong>
-            <span
-              className="diff-badge"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
-            >
-              <Lock size={10} />
-              {inTauri ? 'OS Keychain' : 'Session Only'}
-            </span>
-          </div>
-          <span style={{ fontSize: 11.5, color: 'var(--ink-secondary)', lineHeight: 1.45 }}>
-            {inTauri
-              ? 'OAuth tokens, Ghost Admin keys, and WordPress application passwords are stored directly in your system Keychain (macOS Keychain, Windows Credential Manager, or Linux Secret Service). Only non-secret labels, URLs, and folder names are saved in local preferences.'
-              : 'You are viewing Cadence in browser preview. Secrets stay in temporary session memory only; launch the Cadence desktop app for OS Keychain encryption and native system-browser OAuth.'}
-          </span>
-        </div>
-      </div>
-
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       {/* 1. Google (Docs & Drive) */}
       <section style={cardStyle} aria-label="Google Docs and Drive Connection">
         <div style={cardHeaderStyle}>
@@ -599,14 +560,15 @@ export function ConnectionsTab({
                 Google Docs &amp; Drive
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                Push formatted prose, Courier screenplays, and 2-column AV tables directly to Google
-                Docs.
+                Prose, Courier screenplays &amp; 2-column AV tables
               </div>
             </div>
           </div>
           {renderStatusBadge(connections.google, 'google')}
         </div>
 
+        {expandedProvider === 'google' && (
+          <>
         <div className="modal-form-grid-2">
           <div className="field-group">
             <label className="field-label" htmlFor="conn-google-client-id">
@@ -677,6 +639,8 @@ export function ConnectionsTab({
         </div>
 
         {renderFeedback('google')}
+          </>
+        )}
       </section>
 
       {/* 2. GitHub */}
@@ -691,14 +655,15 @@ export function ConnectionsTab({
                 GitHub
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                Commit Markdown with YAML frontmatter, open Pull Requests, or back up your workspace
-                privately.
+                Commit Markdown with frontmatter, open PRs, or private vaults
               </div>
             </div>
           </div>
           {renderStatusBadge(connections.github, 'github')}
         </div>
 
+        {expandedProvider === 'github' && (
+          <>
         <div className="modal-form-grid-3">
           <div className="field-group">
             <label className="field-label" htmlFor="conn-github-repo">
@@ -1029,6 +994,8 @@ export function ConnectionsTab({
         )}
 
         {renderFeedback('github')}
+          </>
+        )}
       </section>
 
       {/* 3. Ghost */}
@@ -1043,14 +1010,15 @@ export function ConnectionsTab({
                 Ghost
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                Push semantic HTML drafts or live posts via Ghost Admin API (HS256 JWT signed
-                locally).
+                Semantic HTML drafts or live posts via Ghost Admin API
               </div>
             </div>
           </div>
           {renderStatusBadge(connections.ghost, 'ghost')}
         </div>
 
+        {expandedProvider === 'ghost' && (
+          <>
         <div className="modal-form-grid-2">
           <div className="field-group">
             <label className="field-label" htmlFor="conn-ghost-url">
@@ -1108,6 +1076,8 @@ export function ConnectionsTab({
         </div>
 
         {renderFeedback('ghost')}
+          </>
+        )}
       </section>
 
       {/* 4. WordPress */}
@@ -1122,13 +1092,15 @@ export function ConnectionsTab({
                 WordPress
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                Publish drafts or updates to any self-hosted WordPress REST API site.
+                Drafts or updates to any self-hosted WordPress REST API site
               </div>
             </div>
           </div>
           {renderStatusBadge(connections.wordpress, 'wordpress')}
         </div>
 
+        {expandedProvider === 'wordpress' && (
+          <>
         <div className="modal-form-grid-2">
           <div className="field-group">
             <label className="field-label" htmlFor="conn-wp-url">
@@ -1200,7 +1172,28 @@ export function ConnectionsTab({
         </div>
 
         {renderFeedback('wordpress')}
+          </>
+        )}
       </section>
+
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          fontSize: 11,
+          color: 'var(--ink-muted)',
+          paddingTop: 2,
+        }}
+      >
+        <ShieldCheck size={12} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+        <Lock size={10} style={{ flexShrink: 0 }} />
+        <span>
+          {inTauri
+            ? 'All tokens and passwords are stored directly in your OS Keychain.'
+            : 'Browser preview keeps credentials in temporary session memory only.'}
+        </span>
+      </div>
     </div>
   );
 }

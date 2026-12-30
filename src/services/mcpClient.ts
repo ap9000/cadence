@@ -113,7 +113,7 @@ export async function checkLatestRelease(): Promise<LatestReleaseInfo> {
     body?: string;
     published_at?: string;
   };
-  const current = '2.1.0';
+  const current = '2.2.0';
   const latest = (data.tag_name || current).replace(/^v/i, '');
   const toTuple = (v: string) =>
     v
@@ -208,8 +208,15 @@ export async function subscribeMcpEvents(handlers: {
   };
 }
 
+export type McpClientId =
+  | 'claude-desktop'
+  | 'claude-code'
+  | 'cursor'
+  | 'codex-cli'
+  | 'windsurf';
+
 export function buildMcpClientConfig(
-  client: 'claude-desktop' | 'claude-code' | 'cursor',
+  client: McpClientId,
   status: McpServerStatus
 ): string {
   const bin = status.binaryPath || '/Applications/Cadence.app/Contents/MacOS/cadence';
@@ -225,7 +232,16 @@ export function buildMcpClientConfig(
     ].join('\n');
   }
 
-  if (client === 'cursor') {
+  if (client === 'codex-cli') {
+    return [
+      `# Add to ~/.codex/config.toml (stdio works anytime, even headless)`,
+      `[mcp_servers.cadence]`,
+      `command = ${JSON.stringify(bin)}`,
+      `args = ["--mcp", "--workspace", ${JSON.stringify(ws)}]`,
+    ].join('\n');
+  }
+
+  if (client === 'cursor' || client === 'windsurf') {
     return JSON.stringify(
       {
         mcpServers: {

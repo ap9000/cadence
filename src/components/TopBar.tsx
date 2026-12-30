@@ -40,6 +40,7 @@ export interface TopBarProps {
   isRawSource?: boolean;
   onToggleRawSource?: () => void;
   onRenameDoc?: (newName: string) => void | Promise<void>;
+  isFullscreen?: boolean;
 }
 
 const KIND_LABELS: Record<DocKind, string> = {
@@ -101,6 +102,7 @@ export function TopBar({
   isRawSource,
   onToggleRawSource,
   onRenameDoc,
+  isFullscreen = false,
 }: TopBarProps) {
   const isMac = useMemo(() => detectIsMac(isMacDesktop), [isMacDesktop]);
   const mod = isMac ? '⌘' : 'Ctrl+';
@@ -108,8 +110,9 @@ export function TopBar({
 
   const [showAppearance, setShowAppearance] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
-  const [isRenaming, setIsRenaming] = useState(false);
+  const [renamingForDoc, setRenamingForDoc] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const isRenaming = renamingForDoc === docName;
 
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const mobileMenuRef = useRef<HTMLDivElement | null>(null);
@@ -117,11 +120,6 @@ export function TopBar({
   const cancelRenameRef = useRef(false);
 
   const displayTitle = useMemo(() => docName.replace(EXT_REGEX, ''), [docName]);
-
-  // Exit rename cleanly if the active document changes underneath
-  useEffect(() => {
-    setIsRenaming(false);
-  }, [docName]);
 
   useEffect(() => {
     if (!isRenaming) return;
@@ -136,16 +134,16 @@ export function TopBar({
     if (!onRenameDoc) return;
     cancelRenameRef.current = false;
     setRenameDraft(displayTitle);
-    setIsRenaming(true);
+    setRenamingForDoc(docName);
   };
 
   const commitRename = () => {
     if (cancelRenameRef.current) {
       cancelRenameRef.current = false;
-      setIsRenaming(false);
+      setRenamingForDoc(null);
       return;
     }
-    setIsRenaming(false);
+    setRenamingForDoc(null);
     if (!onRenameDoc) return;
     const cleaned = renameDraft.trim().replace(/[/\\]/g, '');
     if (!cleaned || cleaned === displayTitle || cleaned === docName) return;
@@ -157,7 +155,7 @@ export function TopBar({
 
   const cancelRename = () => {
     cancelRenameRef.current = true;
-    setIsRenaming(false);
+    setRenamingForDoc(null);
   };
 
   useEffect(() => {
@@ -194,19 +192,13 @@ export function TopBar({
     }
   };
 
-  const hasCraftActive =
-    prefs.typewriterScroll ||
-    prefs.syntaxHighlight ||
-    prefs.styleCheck ||
-    Boolean(prefs.smartTypography);
-
   const focusActive = prefs.focusMode !== 'off';
   const toggleFocusQuick = () => {
     onUpdatePrefs({ focusMode: focusActive ? 'off' : 'paragraph' });
   };
 
-  // When the full-height sidebar is collapsed on macOS, reserve the 78px traffic-light zone
-  const needsMacInset = isMacDesktop && !showSidebar;
+  // Reserve the 78px macOS traffic-light zone only when windowed and the full-height sidebar is collapsed
+  const needsMacInset = isMacDesktop && !isFullscreen && !showSidebar;
   const anyPopoverOpen = showAppearance || showMobileMenu || isRenaming;
 
   return (
@@ -264,9 +256,21 @@ export function TopBar({
               {displayTitle}
             </h1>
           )}
-          <span className="format-badge" data-tauri-drag-region>
-            {KIND_LABELS[docKind]}
-          </span>
+          {docKind !== 'markdown' && (
+            <span className="format-badge" data-tauri-drag-region>
+              {KIND_LABELS[docKind]}
+            </span>
+          )}
+          {focusActive && (
+            <button
+              type="button"
+              className="raw-source-badge"
+              onClick={toggleFocusQuick}
+              title={`Focus Mode: ${prefs.focusMode === 'sentence' ? 'Sentence' : 'Paragraph'} — click to turn off (${shiftMod}D)`}
+            >
+              FOCUS
+            </button>
+          )}
           {rawSourceActive && (
             <button
               type="button"
@@ -277,7 +281,11 @@ export function TopBar({
               RAW
             </button>
           )}
-          {!isSaved && <span className="save-dot">· Editing</span>}
+          <span
+            className={`save-dot-indicator ${!isSaved ? 'is-dirty' : ''}`}
+            title={isSaved ? 'All changes saved' : 'Saving changes…'}
+            aria-label={isSaved ? 'Saved' : 'Unsaved changes'}
+          />
         </div>
       </div>
 
@@ -285,59 +293,16 @@ export function TopBar({
       <div className="topbar-drag-spacer" data-tauri-drag-region />
 
       <div className="topbar-right">
-        {/* Quick Capture */}
-        {onOpenQuickCapture && (
-          <button
-            id="btn-quick-capture"
-            className="icon-btn icon-only topbar-desktop-only"
-            onClick={onOpenQuickCapture}
-            title={`Quick Capture to Inbox (${shiftMod}N)`}
-            aria-label="Quick Capture"
-          >
-            <Zap size={14} strokeWidth={1.5} />
-          </button>
-        )}
-
-        {/* 1-Click iA Writer Focus Mode toggle */}
-        <button
-          id="btn-toggle-focus-mode"
-          className={`icon-btn topbar-desktop-only ${focusActive ? 'is-active' : ''}`}
-          onClick={toggleFocusQuick}
-          title={
-            focusActive
-              ? `Focus Mode: ${prefs.focusMode === 'sentence' ? 'Sentence' : 'Paragraph'} (${shiftMod}D to cycle)`
-              : `Focus Mode — bring current paragraph to forefront (${shiftMod}D)`
-          }
-          aria-pressed={focusActive}
-          aria-label="Toggle Focus Mode"
-        >
-          <Focus size={14} strokeWidth={1.5} />
-          <span>Focus</span>
-        </button>
-
-        {/* Quiet Bear-style BIU Formatting Strip Toggle */}
-        <button
-          id="btn-toggle-format-bar"
-          className={`icon-btn topbar-desktop-only ${showFormatBar ? 'is-active' : ''}`}
-          onClick={onToggleFormatBar}
-          title={`Formatting Bar · ${mod}B Bold · ${mod}I Italic · ${mod}1–3 Headings`}
-          aria-pressed={showFormatBar}
-          aria-label="Toggle Formatting Bar"
-        >
-          <span className="biu-label">
-            <strong>B</strong>
-            <em>I</em>
-            <span className="biu-u">U</span>
-          </span>
-        </button>
-
-        {/* Quiet Aa Appearance & Craft Popover */}
+        {/* 1. Quiet Aa Appearance & Typography Popover */}
         <div className="popover-anchor" ref={popoverRef}>
           <button
             id="btn-appearance-menu"
-            className={`icon-btn topbar-desktop-only ${showAppearance || hasCraftActive ? 'is-active' : ''}`}
-            onClick={() => setShowAppearance((v) => !v)}
-            title="Themes, Typography, Focus & Craft"
+            className={`icon-btn topbar-desktop-only ${showAppearance ? 'is-active' : ''}`}
+            onClick={() => {
+              setShowMobileMenu(false);
+              setShowAppearance((v) => !v);
+            }}
+            title="Themes, Typography, Focus & Reading"
             aria-expanded={showAppearance}
           >
             <span style={{ fontFamily: 'var(--font-serif)', fontSize: 13.5, letterSpacing: '-0.02em' }}>
@@ -433,7 +398,7 @@ export function TopBar({
               </div>
 
               <div className="popover-section">
-                <div className="popover-label">Drafting Craft</div>
+                <div className="popover-label">Drafting Feel</div>
                 <div className="craft-toggle-list">
                   <label className="craft-toggle-row">
                     <span>Typewriter Scroll</span>
@@ -442,24 +407,6 @@ export function TopBar({
                       type="checkbox"
                       checked={prefs.typewriterScroll}
                       onChange={(e) => onUpdatePrefs({ typewriterScroll: e.target.checked })}
-                    />
-                  </label>
-                  <label className="craft-toggle-row">
-                    <span>Syntax Highlighting</span>
-                    <input
-                      id="toggle-syntax"
-                      type="checkbox"
-                      checked={prefs.syntaxHighlight}
-                      onChange={(e) => onUpdatePrefs({ syntaxHighlight: e.target.checked })}
-                    />
-                  </label>
-                  <label className="craft-toggle-row">
-                    <span>Style Check</span>
-                    <input
-                      id="toggle-style"
-                      type="checkbox"
-                      checked={prefs.styleCheck}
-                      onChange={(e) => onUpdatePrefs({ styleCheck: e.target.checked })}
                     />
                   </label>
                   <label
@@ -511,22 +458,8 @@ export function TopBar({
           )}
         </div>
 
-        {/* Split Document View */}
-        {onToggleSplitDoc && (
-          <button
-            id="btn-toggle-split-doc"
-            className={`icon-btn icon-only topbar-desktop-only ${showSplitDoc ? 'is-active' : ''}`}
-            onClick={onToggleSplitDoc}
-            title={`Toggle Split Document (${isMac ? '⌥' : 'Alt'}+Click any doc)`}
-            aria-pressed={showSplitDoc}
-            aria-label="Toggle Split Document"
-          >
-            <Columns2 size={14} strokeWidth={1.5} />
-          </button>
-        )}
-
-        {/* Teleprompter (prominent in TopBar for AV scripts; accessible via shortcut/Preview/Cmd+K for all docs) */}
-        {onOpenTeleprompter && docKind === 'av' && (
+        {/* 2. Preview (or Prompter for AV scripts) */}
+        {onOpenTeleprompter && docKind === 'av' ? (
           <button
             id="btn-open-teleprompter"
             className="icon-btn topbar-prompter-primary"
@@ -537,29 +470,19 @@ export function TopBar({
             <MonitorPlay size={14} strokeWidth={1.5} />
             <span>Prompter</span>
           </button>
+        ) : (
+          <button
+            id="btn-toggle-preview"
+            className={`icon-btn ${showPreview ? 'is-active' : ''}`}
+            onClick={onTogglePreview}
+            title={`Toggle Preview (${mod}E)`}
+          >
+            <Eye size={14} strokeWidth={1.5} />
+            <span>Preview</span>
+          </button>
         )}
 
-        {/* Preview (kept visible on mobile for non-AV, or desktop-only when AV shows Prompter on mobile) */}
-        <button
-          id="btn-toggle-preview"
-          className={`icon-btn ${showPreview ? 'is-active' : ''} ${docKind === 'av' && onOpenTeleprompter ? 'topbar-desktop-only' : ''}`}
-          onClick={onTogglePreview}
-          title={`Toggle Preview (${mod}E)`}
-        >
-          <Eye size={14} strokeWidth={1.5} />
-          <span>Preview</span>
-        </button>
-
-        <button
-          id="btn-open-history"
-          className="icon-btn icon-only topbar-desktop-only"
-          onClick={onOpenHistory}
-          title={`Draft History & Backups (${shiftMod}H)`}
-          aria-label="Draft History"
-        >
-          <History size={14} strokeWidth={1.5} />
-        </button>
-
+        {/* 3. Publish & Export */}
         <button
           id="btn-open-publish"
           className="icon-btn topbar-desktop-only"
@@ -570,42 +493,31 @@ export function TopBar({
           <span>Publish</span>
         </button>
 
-        <div className="topbar-divider topbar-desktop-only" />
-
+        {/* 4. Studio Inspector & Co-Editor */}
         <button
           id="btn-toggle-inspector"
           className={`icon-btn icon-only topbar-desktop-only ${showInspector ? 'is-active' : ''}`}
           onClick={onToggleInspector}
-          title={`Toggle Studio Inspector (${mod}J)`}
+          title={`Toggle Studio Inspector & Co-Editor (${mod}J)`}
           aria-label="Toggle Studio Inspector"
         >
           <PanelRight size={15} strokeWidth={1.5} />
         </button>
 
-        <button
-          id="btn-open-settings"
-          className="icon-btn icon-only topbar-desktop-only"
-          onClick={onOpenSettings}
-          title={`Settings, Connections & Backup (${mod},)`}
-          aria-label="Settings"
-        >
-          <Settings size={14} strokeWidth={1.5} />
-        </button>
-
-        {/* Clean Mobile Overflow Popover (<= 820px) */}
-        <div className="popover-anchor topbar-mobile-only" ref={mobileMenuRef}>
+        {/* 5. Unified Quiet More Menu (Desktop & Mobile) */}
+        <div className="popover-anchor" ref={mobileMenuRef}>
           <button
-            id="btn-mobile-overflow"
+            id="btn-more-menu"
             className={`icon-btn icon-only ${showMobileMenu ? 'is-active' : ''}`}
             onClick={() => {
               setShowAppearance(false);
               setShowMobileMenu((v) => !v);
             }}
-            title="More options"
+            title="More tools, History & Settings"
             aria-label="More options"
             aria-expanded={showMobileMenu}
           >
-            <MoreHorizontal size={16} strokeWidth={1.6} />
+            <MoreHorizontal size={15} strokeWidth={1.6} />
           </button>
 
           {showMobileMenu && (
@@ -615,6 +527,7 @@ export function TopBar({
               aria-label="Document Controls"
             >
               <button
+                id="menu-toggle-focus"
                 className={`mobile-overflow-item ${focusActive ? 'is-active' : ''}`}
                 role="menuitem"
                 onClick={() => {
@@ -624,10 +537,13 @@ export function TopBar({
               >
                 <Focus size={14} strokeWidth={1.5} />
                 <span>Focus Mode</span>
-                {focusActive && <span className="mobile-overflow-state">On</span>}
+                <span className="mobile-overflow-state">
+                  {focusActive ? (prefs.focusMode === 'sentence' ? 'Sentence' : 'Paragraph') : `${shiftMod}D`}
+                </span>
               </button>
 
               <button
+                id="menu-toggle-format-bar"
                 className={`mobile-overflow-item ${showFormatBar ? 'is-active' : ''}`}
                 role="menuitem"
                 onClick={() => {
@@ -643,7 +559,7 @@ export function TopBar({
               </button>
 
               <button
-                className="mobile-overflow-item"
+                className="mobile-overflow-item topbar-mobile-only-item"
                 role="menuitem"
                 onClick={() => {
                   setShowMobileMenu(false);
@@ -665,6 +581,7 @@ export function TopBar({
 
               {docKind === 'av' && onOpenTeleprompter && (
                 <button
+                  id="btn-toggle-preview"
                   className={`mobile-overflow-item ${showPreview ? 'is-active' : ''}`}
                   role="menuitem"
                   onClick={() => {
@@ -674,6 +591,7 @@ export function TopBar({
                 >
                   <Eye size={14} strokeWidth={1.5} />
                   <span>Two-Column Preview</span>
+                  <span className="mobile-overflow-state">{mod}E</span>
                 </button>
               )}
 
@@ -688,11 +606,13 @@ export function TopBar({
                 >
                   <MonitorPlay size={14} strokeWidth={1.5} />
                   <span>Teleprompter</span>
+                  <span className="mobile-overflow-state">{shiftMod}T</span>
                 </button>
               )}
 
               {onToggleSplitDoc && (
                 <button
+                  id="btn-toggle-split-doc"
                   className={`mobile-overflow-item ${showSplitDoc ? 'is-active' : ''}`}
                   role="menuitem"
                   onClick={() => {
@@ -708,6 +628,7 @@ export function TopBar({
 
               {onOpenQuickCapture && (
                 <button
+                  id="btn-quick-capture"
                   className="mobile-overflow-item"
                   role="menuitem"
                   onClick={() => {
@@ -717,12 +638,14 @@ export function TopBar({
                 >
                   <Zap size={14} strokeWidth={1.5} />
                   <span>Quick Capture</span>
+                  <span className="mobile-overflow-state">{shiftMod}N</span>
                 </button>
               )}
 
               <div className="doc-menu-divider" />
 
               <button
+                id="btn-open-history"
                 className="mobile-overflow-item"
                 role="menuitem"
                 onClick={() => {
@@ -732,10 +655,11 @@ export function TopBar({
               >
                 <History size={14} strokeWidth={1.5} />
                 <span>History &amp; Backups</span>
+                <span className="mobile-overflow-state">{shiftMod}H</span>
               </button>
 
               <button
-                className="mobile-overflow-item"
+                className="mobile-overflow-item topbar-mobile-only-item"
                 role="menuitem"
                 onClick={() => {
                   setShowMobileMenu(false);
@@ -747,7 +671,7 @@ export function TopBar({
               </button>
 
               <button
-                className={`mobile-overflow-item ${showInspector ? 'is-active' : ''}`}
+                className={`mobile-overflow-item topbar-mobile-only-item ${showInspector ? 'is-active' : ''}`}
                 role="menuitem"
                 onClick={() => {
                   setShowMobileMenu(false);
@@ -759,6 +683,7 @@ export function TopBar({
               </button>
 
               <button
+                id="btn-open-settings"
                 className="mobile-overflow-item"
                 role="menuitem"
                 onClick={() => {
@@ -768,6 +693,7 @@ export function TopBar({
               >
                 <Settings size={14} strokeWidth={1.5} />
                 <span>Settings</span>
+                <span className="mobile-overflow-state">{mod},</span>
               </button>
             </div>
           )}

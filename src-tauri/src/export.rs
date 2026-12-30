@@ -26,6 +26,8 @@ pub struct ExportDocumentRequest {
     #[serde(default)]
     pub fountain_json: Option<Value>,
     #[serde(default)]
+    pub fdx_xml: Option<String>,
+    #[serde(default)]
     pub speaking_wpm: Option<u32>,
     #[serde(default)]
     pub output_path: Option<String>,
@@ -1703,7 +1705,12 @@ pub async fn export_document_file(req: ExportDocumentRequest) -> Result<ExportDo
 
     let (bytes, mime_type, canonical_fmt): (Vec<u8>, &str, &str) = match fmt.as_str() {
         "fdx" => {
-            let xml = generate_fdx_xml(&title, &req.content, req.fountain_json.as_ref());
+            let xml = req
+                .fdx_xml
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| generate_fdx_xml(&title, &req.content, req.fountain_json.as_ref()));
             (xml.into_bytes(), "application/xml", "fdx")
         }
         "docx" => {

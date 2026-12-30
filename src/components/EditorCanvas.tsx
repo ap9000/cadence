@@ -14,6 +14,7 @@ import {
   Archive,
   Bold,
   Check,
+  ChevronDown,
   Code,
   Heading1,
   Heading2,
@@ -54,7 +55,11 @@ import {
 import {
   applyFormatAction,
   computeMinimalDiff,
+  convertHtmlToMarkdown,
+  convertTsvToPipeTable,
+  cycleFountainLineElement,
   handleAutoClosePair,
+  handleSmartBackspace,
   handleSmartEnter,
   handleSmartListTab,
   handleSmartPaste,
@@ -62,6 +67,8 @@ import {
   handleSmartWrapKey,
   moveLinesDown,
   moveLinesUp,
+  stripBlockFormat,
+  toggleTaskCheckbox,
   type FormatActionId,
   type FormatEditResult,
 } from '../services/formatEngine';
@@ -260,10 +267,12 @@ export function EditorCanvas({
   const lastEmittedContentRef = useRef<string | null>(null);
   const hadNonEmptySelRef = useRef(false);
   const pillVisibleRef = useRef(false);
+  const prevCaretLineRef = useRef<number | null>(null);
 
   const [selection, setSelection] = useState<SelectionRange>({ start: 0, end: 0, text: '' });
   const [activeFormats, setActiveFormats] = useState<ActiveFormats>(DEFAULT_ACTIVE_FORMATS);
   const [pillPos, setPillPos] = useState<FloatingPillPos | null>(null);
+  const [showPillAiMenu, setShowPillAiMenu] = useState(false);
   const [whisperToast, setWhisperToast] = useState<{ id: number; label: string } | null>(null);
   const [isPaneFocused, setIsPaneFocused] = useState(!isSecondaryPane);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -273,9 +282,11 @@ export function EditorCanvas({
   const [inlineAiPrompt, setInlineAiPrompt] = useState('');
   const [inlineAiLine, setInlineAiLine] = useState<number | null>(null);
   const onInlineAiPromptRef = useRef(onInlineAiPrompt);
+  const onDropAssetRef = useRef(onDropAsset);
   useEffect(() => {
     onInlineAiPromptRef.current = onInlineAiPrompt;
-  }, [onInlineAiPrompt]);
+    onDropAssetRef.current = onDropAsset;
+  }, [onInlineAiPrompt, onDropAsset]);
   const [localRawOverride, setLocalRawOverride] = useState<{
     prefKey: string;
     raw: boolean;
@@ -454,7 +465,10 @@ export function EditorCanvas({
           if (!coords) return null;
           const scrollerRect = scroller.getBoundingClientRect();
           const relativeTop = coords.top - scrollerRect.top + scroller.scrollTop;
-          return Math.max(0, relativeTop - scroller.clientHeight * 0.38);
+          const desired = Math.max(0, relativeTop - scroller.clientHeight * 0.38);
+          // ±12px dead-zone prevents vertical jitter while editing on the same line
+          if (Math.abs(desired - scroller.scrollTop) < 12) return null;
+          return desired;
         },
         write(desiredTop) {
           if (desiredTop == null) return;
@@ -471,6 +485,7 @@ export function EditorCanvas({
       if (pillVisibleRef.current) {
         pillVisibleRef.current = false;
         setPillPos(null);
+        setShowPillAiMenu(false);
       }
       return;
     }
@@ -846,9 +861,74 @@ export function EditorCanvas({
           },
         },
         {
+          key: 'Mod-l',
+          run: (view) => {
+            if (docKindRef.current === 'fountain') return false;
+            const { from, to } = view.state.selection.main;
+            dispatchFormatEdit(view, toggleTaskCheckbox(view.state.doc.toString(), from, to));
+            return true;
+          },
+        },
+        {
+          key: 'Mod-0',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            dispatchFormatEdit(view, stripBlockFormat(view.state.doc.toString(), from, to));
+            return true;
+          },
+        },
+        {
+          key: 'Backspace',
+          run: (view) => {
+            const { from, to } = view.state.selection.main;
+            if (from !== to) return false;
+            const smart = handleSmartBackspace(
+              view.state.doc.toString(),
+              from,
+              to,
+              Boolean(prefsRef.current.smartTypography)
+            );
+            if (!smart) return false;
+            dispatchFormatEdit(view, smart);
+            return true;
+          },
+        },
+        {
           key: 'Enter',
           run: (view) => {
             const { from, to } = view.state.selection.main;
+            if (docKindRef.current === 'markdown' && from === to) {
+              const curLine = view.state.doc.lineAt(from);
+              if (curLine.text.includes('|')) {
+                const tbl = findPipeTableAtLine(
+                  view.state.doc.toString(),
+                  curLine.number,
+                  from - curLine.from
+                );
+                if (tbl) {
+                  const res = applyPipeTableAction(tbl, 'enter-next-row');
+                  if (res) {
+                    const startPos = view.state.doc.line(res.startLine).from;
+                    const endPos = view.state.doc.line(res.endLine).to;
+                    view.dispatch({
+                      changes: { from: startPos, to: endPos, insert: res.replacementText },
+                      userEvent: 'input',
+                    });
+                    const targetLine = view.state.doc.line(
+                      Math.min(res.selectLine, view.state.doc.lines)
+                    );
+                    view.dispatch({
+                      selection: {
+                        anchor: targetLine.from + res.selectFromCol,
+                        head: targetLine.from + res.selectToCol,
+                      },
+                      scrollIntoView: true,
+                    });
+                    return true;
+                  }
+                }
+              }
+            }
             const smart = handleSmartEnter(view.state.doc.toString(), from, to);
             if (!smart) return false;
             dispatchFormatEdit(view, smart);
@@ -859,6 +939,25 @@ export function EditorCanvas({
           key: 'Shift-Enter',
           run: (view) => {
             const { from, to } = view.state.selection.main;
+            if (docKindRef.current === 'markdown' && from === to) {
+              const curLine = view.state.doc.lineAt(from);
+              if (curLine.text.includes('|')) {
+                const tbl = findPipeTableAtLine(
+                  view.state.doc.toString(),
+                  curLine.number,
+                  from - curLine.from
+                );
+                if (tbl) {
+                  view.dispatch({
+                    changes: { from, to, insert: '<br>' },
+                    selection: { anchor: from + 4 },
+                    scrollIntoView: true,
+                    userEvent: 'input',
+                  });
+                  return true;
+                }
+              }
+            }
             const smart = handleSmartEnter(view.state.doc.toString(), from, to);
             if (smart) {
               dispatchFormatEdit(view, smart);
@@ -877,6 +976,13 @@ export function EditorCanvas({
           key: 'Tab',
           run: (view) => {
             const { from, to } = view.state.selection.main;
+            if (docKindRef.current === 'fountain' && from === to) {
+              const cycled = cycleFountainLineElement(view.state.doc.toString(), from, to);
+              if (cycled) {
+                dispatchFormatEdit(view, cycled);
+                return true;
+              }
+            }
             if (docKindRef.current === 'markdown') {
               const curLine = view.state.doc.lineAt(from);
               if (curLine.text.includes('|')) {
@@ -1013,13 +1119,32 @@ export function EditorCanvas({
       return false;
     });
 
-    // Clipboard (smart URL paste, copy/cut feedback) + Cmd+Click WikiLinks & External Links
+    // Clipboard (Universal Smart Paste: Images, URL wrap, TSV table, Rich HTML -> GFM) + Cmd+Click links
     const domInteractionHandlers = EditorView.domEventHandlers({
       paste(event, view) {
-        const pasted = event.clipboardData?.getData('text/plain');
-        if (!pasted) return false;
+        const dt = event.clipboardData;
+        if (!dt) return false;
+
+        // 1. Pasted screenshot / image binary -> save locally & insert Markdown image
+        if (onDropAssetRef.current && dt.items) {
+          for (const item of Array.from(dt.items)) {
+            if (item.kind === 'file' && item.type.startsWith('image/')) {
+              const file = item.getAsFile();
+              if (file) {
+                event.preventDefault();
+                onDropAssetRef.current(file);
+                showWhisperToast('Image pasted');
+                return true;
+              }
+            }
+          }
+        }
+
+        const pasted = dt.getData('text/plain');
         const { from, to } = view.state.selection.main;
-        if (from !== to) {
+
+        // 2. Smart URL link wrap on selected text
+        if (pasted && from !== to) {
           const smartLink = handleSmartPaste(pasted, view.state.doc.toString(), from, to);
           if (smartLink) {
             event.preventDefault();
@@ -1028,6 +1153,42 @@ export function EditorCanvas({
             return true;
           }
         }
+
+        // 3. Spreadsheet TSV -> GFM Pipe Table (Markdown docs)
+        if (docKindRef.current === 'markdown' && pasted) {
+          const pipeTable = convertTsvToPipeTable(pasted);
+          if (pipeTable) {
+            event.preventDefault();
+            view.dispatch({
+              changes: { from, to, insert: pipeTable },
+              selection: { anchor: from + pipeTable.length },
+              scrollIntoView: true,
+              userEvent: 'input.paste',
+            });
+            showWhisperToast('Pasted as Table');
+            return true;
+          }
+        }
+
+        // 4. Rich HTML -> clean GFM Markdown (Markdown docs, skip inside fenced code)
+        if (docKindRef.current === 'markdown') {
+          const html = dt.getData('text/html');
+          if (html) {
+            const converted = convertHtmlToMarkdown(html);
+            if (converted && converted !== pasted?.trim()) {
+              event.preventDefault();
+              view.dispatch({
+                changes: { from, to, insert: converted },
+                selection: { anchor: from + converted.length },
+                scrollIntoView: true,
+                userEvent: 'input.paste',
+              });
+              showWhisperToast('Pasted as Markdown');
+              return true;
+            }
+          }
+        }
+
         return false;
       },
       copy(_event, view) {
@@ -1207,6 +1368,13 @@ export function EditorCanvas({
 
       if (update.selectionSet || update.docChanged || update.geometryChanged) {
         const main = update.state.selection.main;
+        const curLineNo = update.state.doc.lineAt(main.head).number;
+        const prevLineNo = prevCaretLineRef.current;
+        prevCaretLineRef.current = curLineNo;
+        if (prevLineNo !== null) {
+          const smallMove = Math.abs(curLineNo - prevLineNo) <= 2;
+          update.view.dom.classList.toggle('cm-caret-glide', smallMove);
+        }
         const isNonEmpty = main.to > main.from;
 
         if (isNonEmpty || hadNonEmptySelRef.current) {
@@ -1867,11 +2035,11 @@ export function EditorCanvas({
           }
         }}
       >
-        <div className="editor-measure">
+        <div className={`editor-measure ${prefs.typewriterScroll ? 'is-typewriter' : ''}`}>
           <div ref={hostRef} className={`cm-cadence-host ${typographyClass}`} />
         </div>
 
-        {/* Unified Floating Selection Bar (Dynamically clamped to pane width) */}
+        {/* Calm 5-Control Floating Selection Pill */}
         {hasSelection && !pendingDiff && (
           <div
             ref={pillRef}
@@ -1904,60 +2072,17 @@ export function EditorCanvas({
               >
                 <Italic size={13} strokeWidth={1.8} />
               </button>
-              <button
-                className={`pill-icon-btn ${activeFormats.underline ? 'is-active' : ''}`}
-                onMouseDown={keepEditorFocus}
-                onClick={() => runFormat('underline')}
-                title="Underline (⌘U)"
-                aria-label="Underline"
-                aria-pressed={activeFormats.underline}
-              >
-                <Underline size={13} strokeWidth={1.8} />
-              </button>
-              <button
-                className={`pill-icon-btn ${activeFormats.strike ? 'is-active' : ''}`}
-                onMouseDown={keepEditorFocus}
-                onClick={() => runFormat('strike')}
-                title="Strikethrough (⇧⌘X)"
-                aria-label="Strikethrough"
-                aria-pressed={activeFormats.strike}
-              >
-                <Strikethrough size={13} strokeWidth={1.7} />
-              </button>
-              {docKind !== 'fountain' && (
-                <>
-                  <button
-                    className="pill-icon-btn"
-                    onMouseDown={keepEditorFocus}
-                    onClick={() => runFormat('link')}
-                    title="Link (⌘K)"
-                    aria-label="Insert Link"
-                  >
-                    <Link2 size={13} strokeWidth={1.7} />
-                  </button>
-                  <button
-                    className={`pill-icon-btn ${activeFormats.headingLevel === 2 ? 'is-active' : ''}`}
-                    onMouseDown={keepEditorFocus}
-                    onClick={() => runFormat('h2')}
-                    title="Heading (⌘2)"
-                    aria-label="Heading"
-                    aria-pressed={activeFormats.headingLevel === 2}
-                  >
-                    <Heading2 size={13} strokeWidth={1.7} />
-                  </button>
-                  <button
-                    className={`pill-icon-btn ${activeFormats.quote ? 'is-active' : ''}`}
-                    onMouseDown={keepEditorFocus}
-                    onClick={() => runFormat('quote')}
-                    title="Quote (⇧⌘.)"
-                    aria-label="Quote"
-                    aria-pressed={activeFormats.quote}
-                  >
-                    <Quote size={12.5} strokeWidth={1.7} />
-                  </button>
-                </>
-              )}
-              {docKind === 'fountain' && (
+              {docKind !== 'fountain' ? (
+                <button
+                  className="pill-icon-btn"
+                  onMouseDown={keepEditorFocus}
+                  onClick={() => runFormat('link')}
+                  title="Link (⌘K)"
+                  aria-label="Insert Link"
+                >
+                  <Link2 size={13} strokeWidth={1.7} />
+                </button>
+              ) : (
                 <>
                   <button
                     className="pill-action"
@@ -2000,48 +2125,78 @@ export function EditorCanvas({
             {hasEditorialSelection && (
               <>
                 <span className="pill-divider" />
-                <button
-                  className="pill-action is-primary"
-                  disabled={aiBusy}
-                  onClick={() => onTriggerEditorial('match-voice')}
-                  title="Match Voice"
-                  aria-label="Match Voice"
-                >
-                  <Sparkles size={12} />
-                  {!pillPos?.compact && <span>Match Voice</span>}
-                </button>
-                <button
-                  className="pill-action"
-                  disabled={aiBusy}
-                  onClick={() => onTriggerEditorial('tighten')}
-                  title="Tighten prose"
-                  aria-label="Tighten"
-                >
-                  <Scissors size={12} />
-                  {!pillPos?.compact && <span>Tighten</span>}
-                </button>
-                <button
-                  className="pill-action"
-                  disabled={aiBusy}
-                  onClick={() =>
-                    onTriggerEditorial(docKind === 'av' ? 'spoken-flow' : 'punch-dialogue')
-                  }
-                  title={docKind === 'av' ? 'Spoken Flow' : 'Punch Dialogue'}
-                  aria-label={docKind === 'av' ? 'Spoken Flow' : 'Punch Dialogue'}
-                >
-                  <Volume2 size={12} />
-                  {!pillPos?.compact && <span>{docKind === 'av' ? 'Spoken' : 'Punch'}</span>}
-                </button>
-                <button
-                  className="pill-action"
-                  disabled={aiBusy}
-                  onClick={() => onTriggerEditorial('critique')}
-                  title="Editorial Critique"
-                  aria-label="Critique"
-                >
-                  <MessageSquareText size={12} />
-                  {!pillPos?.compact && <span>Critique</span>}
-                </button>
+                <div className="pill-ai-anchor">
+                  <button
+                    type="button"
+                    className={`pill-action is-primary ${showPillAiMenu ? 'is-open' : ''}`}
+                    disabled={aiBusy}
+                    onMouseDown={keepEditorFocus}
+                    onClick={() => setShowPillAiMenu((v) => !v)}
+                    title="Co-Editor actions for selection"
+                    aria-expanded={showPillAiMenu}
+                  >
+                    <Sparkles size={12} />
+                    <span>Co-Editor</span>
+                    <ChevronDown size={11} />
+                  </button>
+
+                  {showPillAiMenu && (
+                    <div
+                      className={`pill-ai-dropdown ${pillPos?.below ? 'is-below' : ''}`}
+                      role="menu"
+                      onMouseDown={keepEditorFocus}
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="pill-ai-menu-item"
+                        onClick={() => {
+                          setShowPillAiMenu(false);
+                          onTriggerEditorial('critique');
+                        }}
+                      >
+                        <MessageSquareText size={12} />
+                        <span>Critique</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="pill-ai-menu-item"
+                        onClick={() => {
+                          setShowPillAiMenu(false);
+                          onTriggerEditorial('match-voice');
+                        }}
+                      >
+                        <Sparkles size={12} />
+                        <span>Match Voice</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="pill-ai-menu-item"
+                        onClick={() => {
+                          setShowPillAiMenu(false);
+                          onTriggerEditorial('tighten');
+                        }}
+                      >
+                        <Scissors size={12} />
+                        <span>Tighten</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="pill-ai-menu-item"
+                        onClick={() => {
+                          setShowPillAiMenu(false);
+                          onTriggerEditorial(docKind === 'av' ? 'spoken-flow' : 'punch-dialogue');
+                        }}
+                      >
+                        <Volume2 size={12} />
+                        <span>{docKind === 'av' ? 'Spoken Flow' : 'Punch Up'}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               </>
             )}
           </div>
@@ -2205,7 +2360,7 @@ export function EditorCanvas({
       {/* Visual Keyboard-Navigable Pipe Table Toolbar */}
       {activeTable && !pendingDiff && !isSecondaryPane && (
         <div
-          className="table-action-bar"
+          className={`table-action-bar ${showFormatBar ? 'with-format-bar' : ''}`}
           role="toolbar"
           aria-label="Markdown table editor"
           onMouseDown={(e) => e.preventDefault()}

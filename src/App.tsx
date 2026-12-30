@@ -15,7 +15,6 @@ import {
   FolderOpen,
   LogOut,
   RotateCcw,
-  Sparkles,
   Trash2,
   Video,
   X,
@@ -131,9 +130,12 @@ import {
   detectLocalTools,
   isAIProviderReady,
   replyToMarginComment,
+  reviseFromFeedback,
   runCustomCheck,
   runEditorialPassStream,
   runMarginCritique,
+  type FeedbackRevisionResult,
+  type RevisionScope,
 } from './services/aiClient';
 import { exportDocument, importFdxFile } from './services/exporter';
 import { TopBar } from './components/TopBar';
@@ -372,9 +374,10 @@ export default function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // Typing flow auto-fade state
+  // Typing flow auto-fade state & native fullscreen tracking
   const [isTyping, setIsTyping] = useState(false);
-  const typingTimerRef = useRef<number | null>(null);
+  const lastMousePosRef = useRef<{ x: number; y: number } | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Per-Document Save Queue & Local Echo Tracking (P0 zero data-loss architecture)
   const pendingSavesRef = useRef<Map<string, { timer: number; content: string }>>(new Map());
@@ -463,9 +466,51 @@ export default function App() {
   useEffect(() => {
     return () => {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-      if (typingTimerRef.current !== null) window.clearTimeout(typingTimerRef.current);
       if (metaDebounceTimerRef.current !== null) window.clearTimeout(metaDebounceTimerRef.current);
       if (gitRefreshTimerRef.current !== null) window.clearTimeout(gitRefreshTimerRef.current);
+    };
+  }, []);
+
+  // Track native macOS / desktop full-screen state so traffic-light inset collapses cleanly
+  useEffect(() => {
+    let active = true;
+    let unlistenResize: (() => void) | null = null;
+
+    const syncBrowserFullscreen = () => {
+      if (!active) return;
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+
+    if (isTauriRuntime()) {
+      void (async () => {
+        try {
+          const { getCurrentWindow } = await import('@tauri-apps/api/window');
+          const win = getCurrentWindow();
+          const check = async () => {
+            try {
+              const fs = await win.isFullscreen();
+              if (active) setIsFullscreen(fs);
+            } catch {
+              // ignore transient window query errors
+            }
+          };
+          await check();
+          unlistenResize = await win.onResized(() => {
+            void check();
+          });
+        } catch {
+          syncBrowserFullscreen();
+        }
+      })();
+    } else {
+      syncBrowserFullscreen();
+      document.addEventListener('fullscreenchange', syncBrowserFullscreen);
+    }
+
+    return () => {
+      active = false;
+      if (unlistenResize) unlistenResize();
+      document.removeEventListener('fullscreenchange', syncBrowserFullscreen);
     };
   }, []);
 
@@ -1239,12 +1284,8 @@ export default function App() {
 
   const handleTypingActivity = useCallback(() => {
     if (!prefsRef.current.autoFadeChrome) return;
+    lastMousePosRef.current = null;
     setIsTyping((prev) => (prev ? prev : true));
-    if (typingTimerRef.current !== null) window.clearTimeout(typingTimerRef.current);
-    typingTimerRef.current = window.setTimeout(() => {
-      typingTimerRef.current = null;
-      setIsTyping(false);
-    }, 2600);
   }, []);
 
   // Defer derived telemetry so keystrokes always render at 120Hz before outline/stats/style recalculations
@@ -2539,6 +2580,125 @@ export default function App() {
     [activeDoc, persistMeta]
   );
 
+  const handleDismissMarginNote = useCallback((noteId: string) => {
+    setMarginNotes((prev) => prev.filter((n) => n.id !== noteId));
+  }, []);
+
+  const handleReviseFromFeedback = useCallback(
+    async (params: {
+      quote: string;
+      noteBody: string;
+      scope: RevisionScope;
+      steer?: string;
+      lineHint?: number;
+    }): Promise<FeedbackRevisionResult> => {
+      if (!activeDoc) {
+        throw new Error('No active document to revise.');
+      }
+      const res = await reviseFromFeedback({
+        doc: activeDoc,
+        quote: params.quote,
+        noteBody: params.noteBody,
+        scope: params.scope,
+        steer: params.steer,
+        lineHint: params.lineHint,
+        settings: aiSettings,
+        voice: activeVoice,
+        contextDocs: pinnedContextDocs,
+      });
+      if (res.usage) {
+        setLastAiUsage(res.usage);
+      }
+      return res;
+    },
+    [activeDoc, aiSettings, activeVoice, pinnedContextDocs]
+  );
+
+  const handleApplyFeedbackRevision = useCallback(
+    (
+      revision: FeedbackRevisionResult,
+      dismissTarget?: { kind: 'note' | 'comment'; id: string }
+    ) => {
+      const targetPath = activePathRef.current;
+      const liveDoc = documentsRef.current.find((d) => d.path === targetPath);
+      if (!liveDoc) return;
+
+      const liveContent = liveDoc.content;
+      let start = revision.startOffset;
+      let end = revision.endOffset;
+
+      // Verify exact match at original offset; relocate safely if user edited elsewhere
+      if (liveContent.slice(start, end) !== revision.originalSlice) {
+        const idx = liveContent.indexOf(revision.originalSlice);
+        if (idx === -1) {
+          showToast('That passage changed since the revision was generated. Click Retry to refresh.', {
+            tone: 'warning',
+            durationMs: 4500,
+          });
+          return;
+        }
+        start = idx;
+        end = idx + revision.originalSlice.length;
+      }
+
+      // Take automatic pre-AI snapshot
+      if (backupConfigRef.current.localAutoSnapshot) {
+        void createSnapshot(
+          rootPathRef.current,
+          liveDoc.path,
+          `Pre-AI Edit (Revise ${revision.scope})`,
+          liveContent
+        )
+          .then((snap) => {
+            patchBackupConfig({ lastLocalSnapshotAt: snap.createdAt });
+          })
+          .catch(() => {});
+      }
+
+      const nextContent = `${liveContent.slice(0, start)}${revision.proposedSlice}${liveContent.slice(end)}`;
+      const startLine = offsetToLine(nextContent, start);
+      const endLine = offsetToLine(nextContent, start + revision.proposedSlice.length);
+
+      handleDocContentChange(liveDoc.path, nextContent);
+      persistMeta((prev) => {
+        const existing = prev.docs[liveDoc.path] || {};
+        const nextSpan: AuthorshipSpan = {
+          startLine,
+          endLine,
+          source: 'ai-assisted',
+          provider: revision.provider,
+          timestamp: new Date().toISOString(),
+          lineHash: fnv1aHash(revision.proposedSlice.slice(0, 120)),
+          snippet: revision.proposedSlice.slice(0, 80),
+        };
+        const nextComments =
+          dismissTarget?.kind === 'comment'
+            ? (existing.marginComments || []).map((c) =>
+                c.id === dismissTarget.id ? { ...c, resolved: true } : c
+              )
+            : existing.marginComments;
+        return {
+          ...prev,
+          docs: {
+            ...prev.docs,
+            [liveDoc.path]: {
+              ...existing,
+              marginComments: nextComments,
+              authorship: [...(existing.authorship || []), nextSpan],
+            },
+          },
+        };
+      });
+
+      if (dismissTarget?.kind === 'note') {
+        setMarginNotes((prev) => prev.filter((n) => n.id !== dismissTarget.id));
+      }
+      setJumpRequest({ line: startLine, seq: Date.now() });
+      showToast(`Applied ${revision.scope} revision.`);
+    },
+    [handleDocContentChange, patchBackupConfig, persistMeta, showToast]
+  );
+
   // Quick Capture to Notes/Inbox.md (Remote API or Local/Browser)
   const handleQuickCapture = useCallback(
     async (text: string, tag?: string) => {
@@ -3104,6 +3264,13 @@ export default function App() {
         handleToggleSidebar();
       } else if (key === 'j' && !e.shiftKey) {
         e.preventDefault();
+        setShowInspector((v) => {
+          const next = !v;
+          if (next && isNarrowScreen()) setShowSidebar(false);
+          return next;
+        });
+      } else if (key === 'j' && e.shiftKey) {
+        e.preventDefault();
         setInspectorTab('ai');
         setShowInspector(true);
         void handleRunEditorial('match-voice');
@@ -3169,8 +3336,18 @@ export default function App() {
   return (
     <div
       className={`studio-shell ${isTyping ? 'is-typing' : ''}`}
-      onMouseMove={() => {
-        if (isTyping) setIsTyping(false);
+      onMouseMove={(e) => {
+        if (!isTyping) return;
+        const prev = lastMousePosRef.current;
+        if (!prev) {
+          lastMousePosRef.current = { x: e.clientX, y: e.clientY };
+          return;
+        }
+        const dist = Math.hypot(e.clientX - prev.x, e.clientY - prev.y);
+        if (dist >= 18) {
+          lastMousePosRef.current = null;
+          setIsTyping(false);
+        }
       }}
     >
       <input
@@ -3196,6 +3373,7 @@ export default function App() {
           rootPath={rootPath}
           runtimeMode={runtimeMode}
           isMacDesktop={isMacDesktop}
+          isFullscreen={isFullscreen}
           folders={folders}
           documents={documents}
           activePath={activeDoc?.path || ''}
@@ -3251,6 +3429,7 @@ export default function App() {
           docKind={activeDoc?.kind || 'markdown'}
           isSaved={isSaved}
           isMacDesktop={isMacDesktop}
+          isFullscreen={isFullscreen}
           prefs={prefs}
           showSidebar={showSidebar}
           showPreview={showPreview}
@@ -3647,25 +3826,6 @@ export default function App() {
                     </button>
                   </div>
                 )}
-
-                {/* Quiet floating Co-Editor trigger when inspector is collapsed */}
-                {!showInspector && (
-                  <div className="canvas-corner-right chrome-fade">
-                    <button
-                      id="btn-floating-inspector"
-                      className={`corner-ai-fab ${aiBusy ? 'is-busy' : ''}`}
-                      onClick={() => {
-                        setInspectorTab('ai');
-                        setShowInspector(true);
-                        if (isNarrowScreen()) setShowSidebar(false);
-                      }}
-                      title={`Open Co-Editor, Outline & Craft (${modSymbol}J)`}
-                      aria-label="Open Studio Co-Editor"
-                    >
-                      <Sparkles size={14} strokeWidth={1.7} />
-                    </button>
-                  </div>
-                )}
               </>
             )}
           </div>
@@ -3707,6 +3867,9 @@ export default function App() {
               onJumpToQuote={handleJumpToQuote}
               onReplyMarginComment={(id, body) => void handleReplyMarginComment(id, body)}
               onResolveMarginComment={handleResolveMarginComment}
+              onDismissMarginNote={handleDismissMarginNote}
+              onReviseFromFeedback={handleReviseFromFeedback}
+              onApplyFeedbackRevision={handleApplyFeedbackRevision}
               onReorderSection={handleReorderSection}
               onInsertShelfItem={handleInsertShelfItem}
               onRemoveShelfItem={handleRemoveShelfItem}

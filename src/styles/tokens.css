@@ -50,6 +50,8 @@
   --accent-ink: #faf9f6;
   --accent-highlight: #c8553d;
   --accent-highlight-soft: rgba(200, 85, 61, 0.11);
+  --accent-sage: #2e7351;
+  --accent-rust: #b5452e;
   --caret-color: #c8553d;
   --focus-ring: rgba(200, 85, 61, 0.55);
 
@@ -126,6 +128,8 @@
   --accent-ink: #ffffff;
   --accent-highlight: #2563eb;
   --accent-highlight-soft: rgba(37, 99, 235, 0.1);
+  --accent-sage: #1d7249;
+  --accent-rust: #c2412d;
   --caret-color: #2563eb;
   --focus-ring: rgba(37, 99, 235, 0.5);
 
@@ -197,6 +201,8 @@
   --accent-ink: #141414;
   --accent-highlight: #e07a5f;
   --accent-highlight-soft: rgba(224, 122, 95, 0.16);
+  --accent-sage: #7ac49a;
+  --accent-rust: #e4836c;
   --caret-color: #e07a5f;
   --focus-ring: rgba(224, 122, 95, 0.62);
 
@@ -268,6 +274,8 @@
   --accent-ink: #080808;
   --accent-highlight: #9d8df1;
   --accent-highlight-soft: rgba(157, 141, 241, 0.16);
+  --accent-sage: #78c498;
+  --accent-rust: #e58376;
   --caret-color: #9d8df1;
   --focus-ring: rgba(157, 141, 241, 0.62);
 

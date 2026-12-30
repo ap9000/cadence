@@ -1173,6 +1173,7 @@ export function loadPreferences(): AppPreferences {
     const parsed = JSON.parse(raw) as Partial<AppPreferences> & {
       theme?: string;
       whisperDefaultApplied?: boolean;
+      bearDefaultApplied?: boolean;
     };
     const themeMap: Record<string, AppPreferences['theme']> = {
       paper: 'paper',
@@ -1185,10 +1186,11 @@ export function loadPreferences(): AppPreferences {
     const migratedTheme = parsed.theme
       ? themeMap[parsed.theme] || 'paper'
       : DEFAULT_PREFERENCES.theme;
-    // One-time upgrade so existing users get iA-style Whisper Syntax enabled by default
-    const showMarkdownSyntax = parsed.whisperDefaultApplied
+    // One-time upgrade so users get Bear-style Live Preview (clean hidden syntax) by default.
+    // Users can still toggle Raw Source anytime via Cmd+/ or the Aa menu.
+    const showMarkdownSyntax = parsed.bearDefaultApplied
       ? Boolean(parsed.showMarkdownSyntax)
-      : true;
+      : false;
     const next: AppPreferences = {
       ...DEFAULT_PREFERENCES,
       ...parsed,
@@ -1199,7 +1201,7 @@ export function loadPreferences(): AppPreferences {
         ...(parsed.posToggles || {}),
       },
     };
-    if (!parsed.whisperDefaultApplied) {
+    if (!parsed.bearDefaultApplied) {
       savePreferences(next);
     }
     return next;
@@ -1211,7 +1213,7 @@ export function loadPreferences(): AppPreferences {
 export function savePreferences(prefs: AppPreferences): void {
   safeLocalStorageSet(
     LS_PREFS,
-    JSON.stringify({ ...prefs, whisperDefaultApplied: true })
+    JSON.stringify({ ...prefs, whisperDefaultApplied: true, bearDefaultApplied: true })
   );
 }
 
