@@ -282,7 +282,6 @@ export function RightInspector({
   docMeta,
   onUpdateDocMeta,
   isRemoteMode = false,
-  streamingPreview,
   onCancelAi,
   lastAiUsage,
   customChecks,
@@ -1213,36 +1212,35 @@ export function RightInspector({
                 </div>
               )}
 
-              {/* Streaming preview + Cancel button */}
-              {aiBusy && (
-                <div className="ai-stream-card">
-                  <div className="ai-stream-header">
-                    <span className="ai-stream-status">
-                      <span className="ai-stream-dot" aria-hidden="true" />
-                      <span>
-                        Reviewing with {aiSettings.models[provider] || provider}…
+              {/* Calm reviewing status + Cancel button (no noisy raw token scroll) */}
+              {aiBusy && (() => {
+                const rawModel = aiSettings.models[provider] || provider;
+                const displayModel = rawModel.includes('/') ? rawModel.split('/').pop() || rawModel : rawModel;
+                return (
+                  <div className="ai-stream-card" role="status" aria-live="polite">
+                    <div className="ai-stream-header">
+                      <span className="ai-stream-status" title={rawModel}>
+                        <span className="ai-stream-dot" aria-hidden="true" />
+                        <span className="ai-stream-label">Reviewing with {displayModel}…</span>
                       </span>
-                    </span>
-                    {onCancelAi && (
-                      <button
-                        className="ai-cancel-btn"
-                        onClick={onCancelAi}
-                        title="Cancel current AI pass"
-                      >
-                        <Square size={9} fill="currentColor" strokeWidth={1.5} />
-                        <span>Cancel</span>
-                      </button>
-                    )}
-                  </div>
-                  {streamingPreview && (
-                    <div className="ai-stream-preview">
-                      {streamingPreview.length > 360
-                        ? `…${streamingPreview.slice(-360)}`
-                        : streamingPreview}
+                      {onCancelAi && (
+                        <button
+                          type="button"
+                          className="ai-cancel-btn"
+                          onClick={onCancelAi}
+                          title="Cancel current AI pass"
+                        >
+                          <Square size={9} fill="currentColor" strokeWidth={1.5} />
+                          <span>Cancel</span>
+                        </button>
+                      )}
                     </div>
-                  )}
-                </div>
-              )}
+                    <div className="ai-stream-track" aria-hidden="true">
+                      <div className="ai-stream-bar" />
+                    </div>
+                  </div>
+                );
+              })()}
 
               {!aiBusy &&
                 lastAiUsage &&

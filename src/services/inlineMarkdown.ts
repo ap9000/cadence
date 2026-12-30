@@ -11,6 +11,7 @@ export type BaseInlineNodeKind =
 
 export type InlineNodeKind =
   | BaseInlineNodeKind
+  | 'highlight'
   | 'image'
   | 'wikilink'
   | 'footnote';
@@ -210,6 +211,26 @@ function findClosingTilde(text: string, start: number, end: number): number {
     if (
       text[i] === '~' &&
       text[i + 1] === '~' &&
+      !isEscaped(text, i, start) &&
+      i > start &&
+      !/\s/.test(text[i - 1])
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function findClosingEquals(text: string, start: number, end: number): number {
+  for (let i = start; i + 1 < end; i++) {
+    const codeEnd = skipInlineCode(text, i, end, start);
+    if (codeEnd !== -1) {
+      i = codeEnd;
+      continue;
+    }
+    if (
+      text[i] === '=' &&
+      text[i + 1] === '=' &&
       !isEscaped(text, i, start) &&
       i > start &&
       !/\s/.test(text[i - 1])
@@ -465,6 +486,23 @@ export function parseInlineMarkdown(
       if (close !== -1 && close > i + 2) {
         nodes.push({
           kind: 'strike',
+          from: i,
+          to: close + 2,
+          openLen: 2,
+          closeLen: 2,
+          children: parseInlineMarkdown(text, i + 2, close, options),
+        });
+        i = close + 2;
+        continue;
+      }
+    }
+
+    // 7b. Highlight (==...==)
+    if (ch === '=' && i + 1 < end && text[i + 1] === '=' && i + 2 < end && !/\s/.test(text[i + 2])) {
+      const close = findClosingEquals(text, i + 2, end);
+      if (close !== -1 && close > i + 2) {
+        nodes.push({
+          kind: 'highlight',
           from: i,
           to: close + 2,
           openLen: 2,

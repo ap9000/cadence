@@ -87,6 +87,8 @@ export interface SettingsModalProps {
   onUpdateBackupConfig: (next: BackupConfig) => void;
   onUpdateRemoteConfig: (next: RemoteServerConfig) => void;
   onOpenHistory?: () => void;
+  onRefreshWorkspace?: () => void;
+  onOpenDoc?: (path: string) => void;
   onClose: () => void;
 }
 
@@ -125,6 +127,8 @@ export function SettingsModal({
   onUpdateBackupConfig,
   onUpdateRemoteConfig,
   onOpenHistory,
+  onRefreshWorkspace,
+  onOpenDoc,
   onClose,
 }: SettingsModalProps) {
   const inTauri = isTauriRuntime();
@@ -567,7 +571,7 @@ export function SettingsModal({
             ) : (
               <div className="settings-rail-version-box">
                 <span className="settings-version-tag">
-                  Cadence v{releaseInfo?.currentVersion || '2.3.0'}
+                  Cadence v{releaseInfo?.currentVersion || '2.4.0'}
                 </span>
                 <button
                   id="btn-check-updates"
@@ -914,7 +918,11 @@ export function SettingsModal({
                 </div>
 
                 {aiSubTab === 'mcp' ? (
-                  <McpSettingsPanel rootPath={rootPath} />
+                  <McpSettingsPanel
+                    rootPath={rootPath}
+                    onRefreshWorkspace={onRefreshWorkspace}
+                    onOpenDoc={onOpenDoc}
+                  />
                 ) : (
                   <>
                 {/* Single Calm Active Provider Card */}

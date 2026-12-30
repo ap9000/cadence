@@ -112,38 +112,37 @@ pub fn parse_tasks_from_content(
             continue;
         }
 
-        // Match `- [ ] `, `* [ ] `, `+ [ ] `, `- [x] `, `- [X] `
-        let rest = trimmed
+        // Match `- [ ] `, `* [ ] `, `+ [ ] `, or bare `[ ] ` / `[x] `
+        let after_bullet = trimmed
             .strip_prefix("- ")
             .or_else(|| trimmed.strip_prefix("* "))
-            .or_else(|| trimmed.strip_prefix("+ "));
+            .or_else(|| trimmed.strip_prefix("+ "))
+            .unwrap_or(trimmed);
 
-        if let Some(after_bullet) = rest {
-            let (checked, body) = if let Some(b) = after_bullet.strip_prefix("[ ] ") {
-                (false, b)
-            } else if let Some(b) = after_bullet
-                .strip_prefix("[x] ")
-                .or_else(|| after_bullet.strip_prefix("[X] "))
-            {
-                (true, b)
-            } else {
-                continue;
-            };
+        let (checked, body) = if let Some(b) = after_bullet.strip_prefix("[ ] ") {
+            (false, b)
+        } else if let Some(b) = after_bullet
+            .strip_prefix("[x] ")
+            .or_else(|| after_bullet.strip_prefix("[X] "))
+        {
+            (true, b)
+        } else {
+            continue;
+        };
 
-            let clean_text = body.trim();
-            if clean_text.is_empty() {
-                continue;
-            }
-
-            out.push(VaultTaskItem {
-                doc_path: doc_path.to_string(),
-                doc_title: doc_title.to_string(),
-                line_number: idx + 1,
-                text: clean_text.to_string(),
-                checked,
-                tags: extract_inline_tags(clean_text),
-            });
+        let clean_text = body.trim();
+        if clean_text.is_empty() {
+            continue;
         }
+
+        out.push(VaultTaskItem {
+            doc_path: doc_path.to_string(),
+            doc_title: doc_title.to_string(),
+            line_number: idx + 1,
+            text: clean_text.to_string(),
+            checked,
+            tags: extract_inline_tags(clean_text),
+        });
     }
 
     out

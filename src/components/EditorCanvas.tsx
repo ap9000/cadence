@@ -28,7 +28,9 @@ import {
   Link2,
   List,
   ListOrdered,
+  Maximize2,
   MessageSquareText,
+  Minimize2,
   Minus,
   Plus,
   Quote,
@@ -387,6 +389,7 @@ export function EditorCanvas({
     diffId: string;
     statuses: Record<string, 'pending' | 'accepted' | 'rejected'>;
   } | null>(null);
+  const [diffExpanded, setDiffExpanded] = useState(false);
 
   const rawPrefKey = `${prefs.showMarkdownSyntax ? '1' : '0'}:${prefs.liveFountainLayout ? '1' : '0'}`;
   const activeRawOverride =
@@ -1169,6 +1172,36 @@ export function EditorCanvas({
         return true;
       }
 
+      // Collapsed caret: instant checkbox shorthand (`[] `, `[ ] `, `[x] `, `- [] ` -> `- [ ] ` / `- [x] `)
+      if (text === ' ' && docKindRef.current === 'markdown') {
+        const curLine = view.state.doc.lineAt(from);
+        const beforeCaret = view.state.doc.sliceString(curLine.from, from);
+        const bareBox = beforeCaret.match(/^(\s*)\[([ xX]?)\]$/);
+        if (bareBox) {
+          const indent = bareBox[1];
+          const mark = bareBox[2].toLowerCase() === 'x' ? 'x' : ' ';
+          const replacement = `${indent}- [${mark}] `;
+          view.dispatch({
+            changes: { from: curLine.from, to: from, insert: replacement },
+            selection: { anchor: curLine.from + replacement.length },
+            scrollIntoView: true,
+            userEvent: 'input.type',
+          });
+          return true;
+        }
+        const emptyListBox = beforeCaret.match(/^(\s*[-*+]\s+)\[\]$/);
+        if (emptyListBox) {
+          const replacement = `${emptyListBox[1]}[ ] `;
+          view.dispatch({
+            changes: { from: curLine.from, to: from, insert: replacement },
+            selection: { anchor: curLine.from + replacement.length },
+            scrollIntoView: true,
+            userEvent: 'input.type',
+          });
+          return true;
+        }
+      }
+
       // Collapsed caret: opt-in smart typography (`--` -> `—`, `...` -> `…`)
       if (prefsRef.current.smartTypography && (text === '-' || text === '.')) {
         const typo = handleSmartTypography(
@@ -1439,7 +1472,8 @@ export function EditorCanvas({
                   closed &&
                   closed.kind !== 'image' &&
                   closed.kind !== 'wikilink' &&
-                  closed.kind !== 'footnote'
+                  closed.kind !== 'footnote' &&
+                  closed.kind !== 'highlight'
                 ) {
                   const animKind: TextAnimKind =
                     closed.kind === 'bold-italic' ? 'bold' : closed.kind;
@@ -1851,12 +1885,53 @@ export function EditorCanvas({
       const diffId = pendingDiff.id;
       setHunkOverrides((prev) => {
         const currentMap = prev && prev.diffId === diffId ? { ...prev.statuses } : {};
-        const currentStatus = currentMap[hunkId] ?? 'pending';
-        currentMap[hunkId] = currentStatus === nextStatus ? 'pending' : nextStatus;
+        currentMap[hunkId] = nextStatus;
         return { diffId, statuses: currentMap };
       });
     },
     [pendingDiff]
+  );
+
+  const setAllHunksStatus = useCallback(
+    (nextStatus: 'accepted' | 'rejected') => {
+      if (!pendingDiff || diffHunks.length === 0) return;
+      const statuses: Record<string, 'pending' | 'accepted' | 'rejected'> = {};
+      for (const h of diffHunks) {
+        statuses[h.id] = nextStatus;
+      }
+      setHunkOverrides({ diffId: pendingDiff.id, statuses });
+    },
+    [pendingDiff, diffHunks]
+  );
+
+  const jumpToHunkLine = useCallback(
+    (hunkStartLine: number) => {
+      const view = viewRef.current;
+      if (!view || !pendingDiff) return;
+      const doc = view.state.doc;
+      const safeOffset = Math.max(0, Math.min(doc.length, pendingDiff.startOffset));
+      const baseLine = doc.lineAt(safeOffset).number;
+      const targetLineNum = Math.max(
+        1,
+        Math.min(doc.lines, baseLine + Math.max(0, hunkStartLine - 1))
+      );
+      const line = doc.line(targetLineNum);
+      view.requestMeasure({
+        read(v) {
+          const scroller = scrollRef.current;
+          if (!scroller) return null;
+          const coords = v.coordsAtPos(line.from);
+          if (!coords) return null;
+          const rect = scroller.getBoundingClientRect();
+          const relativeTop = coords.top - rect.top + scroller.scrollTop;
+          return Math.max(0, relativeTop - scroller.clientHeight * 0.16);
+        },
+        write(targetTop) {
+          if (targetTop != null) animateScrollTo(targetTop);
+        },
+      });
+    },
+    [pendingDiff, animateScrollTo]
   );
 
   const includedHunkCount = useMemo(
@@ -2620,12 +2695,17 @@ export function EditorCanvas({
       {/* Viewport-Docked Per-Hunk AI Diff Review Overlay (Always visible without scrolling) */}
       {pendingDiff && (
         <div className="diff-overlay" role="region" aria-label="AI Edit Proposal">
-          <div className="diff-card is-docked" id="inline-diff-card">
+          <div
+            className={`diff-card is-docked ${diffExpanded ? 'is-expanded' : ''}`}
+            id="inline-diff-card"
+          >
             <div className="diff-header">
               <div className="diff-header-meta">
                 <span className="diff-badge">{pendingDiff.label}</span>
-                <span className="diff-provider-meta">
-                  {pendingDiff.provider} · {pendingDiff.model}
+                <span className="diff-provider-meta" title={`${pendingDiff.provider} · ${pendingDiff.model}`}>
+                  {pendingDiff.model.includes('/')
+                    ? pendingDiff.model.split('/').pop()
+                    : pendingDiff.model}
                 </span>
                 {diffHunks.length > 0 && (
                   <span className="diff-hunk-summary">
@@ -2641,21 +2721,53 @@ export function EditorCanvas({
                     </span>
                   )}
               </div>
-              <button
-                className="mini-action"
-                onClick={handleDismissDiff}
-                aria-label="Dismiss proposal"
-                title="Discard (Esc)"
-              >
-                <X size={14} />
-              </button>
+              <div className="diff-header-actions">
+                {diffHunks.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      className="diff-bulk-btn"
+                      onClick={() => setAllHunksStatus('accepted')}
+                      title="Keep every change"
+                    >
+                      Keep all
+                    </button>
+                    <button
+                      type="button"
+                      className="diff-bulk-btn"
+                      onClick={() => setAllHunksStatus('rejected')}
+                      title="Skip every change"
+                    >
+                      Skip all
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="mini-action"
+                  onClick={() => setDiffExpanded((v) => !v)}
+                  aria-label={diffExpanded ? 'Compact diff view' : 'Expand diff view'}
+                  title={diffExpanded ? 'Compact height' : 'Expand height'}
+                >
+                  {diffExpanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                </button>
+                <button
+                  type="button"
+                  className="mini-action"
+                  onClick={handleDismissDiff}
+                  aria-label="Dismiss proposal"
+                  title="Discard (Esc)"
+                >
+                  <X size={14} />
+                </button>
+              </div>
             </div>
 
             <div className="diff-body diff-hunks-list">
               {hunkWordDiffs.length > 0 ? (
                 hunkWordDiffs.map(({ hunk, segments }, idx) => {
-                  const isAccepted = hunk.status === 'accepted';
                   const isRejected = hunk.status === 'rejected';
+                  const isIncluded = !isRejected;
                   const lineLabel =
                     hunk.endLine > hunk.startLine
                       ? `Lines ${hunk.startLine}–${hunk.endLine}`
@@ -2663,19 +2775,24 @@ export function EditorCanvas({
                   return (
                     <div
                       key={hunk.id}
-                      className={`diff-hunk ${isAccepted ? 'is-accepted' : ''} ${isRejected ? 'is-rejected' : ''}`}
+                      className={`diff-hunk ${isIncluded ? 'is-accepted' : ''} ${isRejected ? 'is-rejected' : ''}`}
                     >
                       <div className="diff-hunk-header">
-                        <span className="diff-hunk-loc">
+                        <button
+                          type="button"
+                          className="diff-hunk-loc"
+                          onClick={() => jumpToHunkLine(hunk.startLine)}
+                          title="Scroll draft to this line"
+                        >
                           #{idx + 1} · {lineLabel}
-                        </span>
+                        </button>
                         <div className="diff-hunk-controls">
                           <button
                             type="button"
-                            className={`diff-hunk-btn is-accept ${isAccepted ? 'is-active' : ''}`}
+                            className={`diff-hunk-btn is-accept ${isIncluded ? 'is-active' : ''}`}
                             onClick={() => toggleHunkStatus(hunk.id, 'accepted')}
-                            aria-label={`Accept change ${idx + 1}`}
-                            aria-pressed={isAccepted}
+                            aria-label={`Keep change ${idx + 1}`}
+                            aria-pressed={isIncluded}
                             title="Keep this change"
                           >
                             <Check size={11.5} />
@@ -2685,7 +2802,7 @@ export function EditorCanvas({
                             type="button"
                             className={`diff-hunk-btn is-reject ${isRejected ? 'is-active' : ''}`}
                             onClick={() => toggleHunkStatus(hunk.id, 'rejected')}
-                            aria-label={`Reject change ${idx + 1}`}
+                            aria-label={`Skip change ${idx + 1}`}
                             aria-pressed={isRejected}
                             title="Skip this change"
                           >
@@ -2744,9 +2861,7 @@ export function EditorCanvas({
             )}
 
             <div className="diff-footer">
-              <span className="diff-footer-note">
-                ⌘↵ accept · Esc discard · Authorship stays in sidecar metadata.
-              </span>
+              <span className="diff-footer-note">⌘↵ accept · Esc discard</span>
               <div className="diff-actions">
                 <button id="btn-reject-diff" className="secondary-btn" onClick={handleDismissDiff}>
                   <X size={13} />

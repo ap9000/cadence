@@ -4694,6 +4694,11 @@ export default function App() {
             setShowSettings(false);
             if (activePathRef.current) setShowHistoryDrawer(true);
           }}
+          onRefreshWorkspace={() => void hydrateWorkspace(rootPathRef.current)}
+          onOpenDoc={(path) => {
+            setShowSettings(false);
+            handleSelectDoc(path);
+          }}
           onSaveAI={(next) => {
             setAiSettings(next);
             saveAISettings(next);

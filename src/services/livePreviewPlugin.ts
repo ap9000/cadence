@@ -631,6 +631,27 @@ class TaskCheckboxWidget extends WidgetType {
   }
 }
 
+class CalloutBadgeWidget extends WidgetType {
+  kind: string;
+
+  constructor(kind: string) {
+    super();
+    this.kind = kind.toUpperCase();
+  }
+
+  eq(other: CalloutBadgeWidget): boolean {
+    return this.kind === other.kind;
+  }
+
+  toDOM(): HTMLElement {
+    const span = document.createElement('span');
+    span.className = `cm-callout-badge is-${this.kind.toLowerCase()}`;
+    const label = this.kind.charAt(0) + this.kind.slice(1).toLowerCase();
+    span.textContent = label;
+    return span;
+  }
+}
+
 function sanitizeImageUrl(raw: string): string | null {
   const url = raw.trim();
   if (!url) return null;
@@ -762,6 +783,7 @@ const inlineStyleDecos: Record<string, Decoration> = {
   'bold-italic': Decoration.mark({ class: 'cm-inline-bold cm-inline-italic' }),
   underline: Decoration.mark({ class: 'cm-inline-underline' }),
   strike: Decoration.mark({ class: 'cm-inline-strike' }),
+  highlight: Decoration.mark({ class: 'cm-inline-highlight' }),
   code: Decoration.mark({ class: 'cm-inline-code' }),
   link: Decoration.mark({ class: 'cm-inline-link' }),
   wikilink: Decoration.mark({ class: 'cm-inline-wikilink' }),
@@ -1255,19 +1277,42 @@ function buildDecorations(view: EditorView): DecorationSet {
               } else {
                 entries.push(hiddenMarkerDeco.range(markerFrom, markerTo));
               }
-              bodyStartInLine = qMatch[0].length;
+
+              if (calloutMatch) {
+                const tagFrom = line.from + qMatch[0].length;
+                const tagTo = tagFrom + calloutMatch[0].length;
+                const tagTouched =
+                  showRawAlways || (!hasNonEmptySelection && selectionTouches(view, tagFrom, tagTo));
+                if (!tagTouched) {
+                  entries.push(
+                    Decoration.replace({
+                      widget: new CalloutBadgeWidget(calloutMatch[1]),
+                    }).range(tagFrom, tagTo)
+                  );
+                } else {
+                  entries.push(visibleMarkerDeco.range(tagFrom, tagTo));
+                }
+                bodyStartInLine = qMatch[0].length + calloutMatch[0].length;
+              } else {
+                bodyStartInLine = qMatch[0].length;
+              }
             }
-            // 8. Interactive Task List: - [ ] item / - [x] item
-            else if (text.match(/^(\s*)([-*+])(\s+)(\[([ xX])\])(\s+)/)) {
-              const taskMatch = text.match(/^(\s*)([-*+])(\s+)(\[([ xX])\])(\s+)/)!;
-              const indentLen = taskMatch[1].length;
-              const bulletLen = taskMatch[2].length;
-              const gapLen = taskMatch[3].length;
-              const boxLen = taskMatch[4].length;
-              const isChecked = taskMatch[5].toLowerCase() === 'x';
+            // 8. Interactive Task List: - [ ] item / - [x] item / bare [ ] item / [x] item
+            else if (
+              text.match(/^(\s*)([-*+])(\s+)(\[([ xX])\])(\s+|$)/) ||
+              text.match(/^(\s*)(\[([ xX])\])(\s+)/)
+            ) {
+              const gfmTask = text.match(/^(\s*)([-*+])(\s+)(\[([ xX])\])(\s+|$)/);
+              const bareTask = !gfmTask ? text.match(/^(\s*)(\[([ xX])\])(\s+)/) : null;
+              const indentLen = gfmTask ? gfmTask[1].length : bareTask![1].length;
+              const isChecked = (gfmTask ? gfmTask[5] : bareTask![3]).toLowerCase() === 'x';
               const markerFrom = line.from + indentLen;
-              const boxEnd = markerFrom + bulletLen + gapLen + boxLen;
-              const checkCharPos = markerFrom + bulletLen + gapLen + 1;
+              const boxEnd = gfmTask
+                ? markerFrom + gfmTask[2].length + gfmTask[3].length + gfmTask[4].length
+                : markerFrom + bareTask![2].length;
+              const checkCharPos = gfmTask
+                ? markerFrom + gfmTask[2].length + gfmTask[3].length + 1
+                : markerFrom + 1;
 
               lineClasses.push('cm-md-list-item', 'cm-md-task-item');
               if (isChecked) lineClasses.push('cm-md-task-done');
@@ -1282,7 +1327,7 @@ function buildDecorations(view: EditorView): DecorationSet {
                   }).range(markerFrom, boxEnd)
                 );
               }
-              bodyStartInLine = taskMatch[0].length;
+              bodyStartInLine = gfmTask ? gfmTask[0].length : bareTask![0].length;
             }
             // 9. Unordered list: - item / * item / + item
             else if (text.match(/^(\s*)([-*+])(\s+)/)) {

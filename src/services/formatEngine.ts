@@ -699,10 +699,12 @@ export function handleSmartEnter(
     return { value: renumbered, selStart: pos, selEnd: pos };
   }
 
-  // Task list: "  - [ ] item" or "  - [x] item"
-  const taskMatch = lineUpToCaret.match(/^(\s*)([-*+])\s+\[[ xX]\]\s+(.*)$/);
+  // Task list: "  - [ ] item", "  - [x] item", or bare "  [ ] item" / "[x] item"
+  const taskMatch = lineUpToCaret.match(/^(\s*)(?:([-*+])\s+)?\[[ xX]\]\s+(.*)$/);
   if (taskMatch) {
-    const [, indent, bullet, body] = taskMatch;
+    const indent = taskMatch[1];
+    const bullet = taskMatch[2] || '-';
+    const body = taskMatch[3];
     if (body.trim() === '') {
       const next = value.slice(0, lineStart) + value.slice(selStart);
       return { value: next, selStart: lineStart, selEnd: lineStart };

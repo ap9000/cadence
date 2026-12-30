@@ -1,12 +1,20 @@
 import { useEffect, useState } from 'react';
 import {
   Bot,
+  Brain,
   Check,
   Copy,
+  Database,
+  FolderGit2,
+  FolderOpen,
+  GitBranch,
   KeyRound,
+  Plus,
   RefreshCw,
+  Search,
   ShieldCheck,
   Terminal,
+  Trash2,
 } from 'lucide-react';
 import type { McpSafetyMode, McpServerStatus } from '../types';
 import {
@@ -19,10 +27,25 @@ import {
   startMcpServer,
   stopMcpServer,
 } from '../services/mcpClient';
-import { isTauriRuntime } from '../services/storage';
+import {
+  buildAgentMemoryProtocolSnippet,
+  getMemoryHubStatus,
+  initMemorySpace,
+  linkGithubRepo,
+  linkLocalRepo,
+  rebuildMemoryIndex,
+  searchMemoryHub,
+  syncLinkedRepo,
+  unlinkRepo,
+  type MemoryHubStatus,
+  type MemorySearchHit,
+} from '../services/memoryHubClient';
+import { isTauriRuntime, pickLocalFolder } from '../services/storage';
 
 export interface McpSettingsPanelProps {
   rootPath: string;
+  onRefreshWorkspace?: () => void;
+  onOpenDoc?: (path: string) => void;
 }
 
 type ClientSnippetTab = 'claude-code' | 'cursor' | 'claude-desktop' | 'codex-cli' | 'windsurf';
@@ -39,7 +62,18 @@ const FALLBACK_STATUS: McpServerStatus = {
   lastActivityAt: null,
 };
 
-export function McpSettingsPanel({ rootPath }: McpSettingsPanelProps) {
+function formatBytes(bytes: number): string {
+  if (bytes <= 0) return '0 KB';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function McpSettingsPanel({
+  rootPath,
+  onRefreshWorkspace,
+  onOpenDoc,
+}: McpSettingsPanelProps) {
   const inTauri = isTauriRuntime();
   const [status, setStatus] = useState<McpServerStatus>(() => ({
     ...FALLBACK_STATUS,
@@ -50,6 +84,16 @@ export function McpSettingsPanel({ rootPath }: McpSettingsPanelProps) {
   const [clientTab, setClientTab] = useState<ClientSnippetTab>('claude-code');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
+
+  // Agent Memory & Multi-Repo Hub state
+  const [hubStatus, setHubStatus] = useState<MemoryHubStatus | null>(null);
+  const [hubBusy, setHubBusy] = useState(false);
+  const [hubError, setHubError] = useState<string | null>(null);
+  const [githubInput, setGithubInput] = useState('');
+  const [syncingSlug, setSyncingSlug] = useState<string | null>(null);
+  const [showMemorySearch, setShowMemorySearch] = useState(false);
+  const [memoryQuery, setMemoryQuery] = useState('');
+  const [memoryHits, setMemoryHits] = useState<MemorySearchHit[]>([]);
 
   useEffect(() => {
     if (!inTauri) return;
@@ -63,10 +107,128 @@ export function McpSettingsPanel({ rootPath }: McpSettingsPanelProps) {
           setError(err instanceof Error ? err.message : 'Could not read MCP status.');
         }
       });
+    if (rootPath) {
+      void getMemoryHubStatus(rootPath)
+        .then((hs) => {
+          if (!cancelled && hs) setHubStatus(hs);
+        })
+        .catch(() => {});
+    }
     return () => {
       cancelled = true;
     };
-  }, [inTauri]);
+  }, [inTauri, rootPath]);
+
+  const refreshHub = async () => {
+    if (!inTauri || !rootPath) return;
+    const next = await getMemoryHubStatus(rootPath);
+    if (next) setHubStatus(next);
+  };
+
+  const handleInitMemory = async () => {
+    if (!inTauri || !rootPath || hubBusy) return;
+    setHubBusy(true);
+    setHubError(null);
+    try {
+      const next = await initMemorySpace(rootPath);
+      setHubStatus(next);
+      onRefreshWorkspace?.();
+    } catch (err) {
+      setHubError(err instanceof Error ? err.message : 'Could not initialize Memory Space.');
+    } finally {
+      setHubBusy(false);
+    }
+  };
+
+  const handleRebuildIndex = async () => {
+    if (!inTauri || !rootPath || hubBusy) return;
+    setHubBusy(true);
+    setHubError(null);
+    try {
+      const next = await rebuildMemoryIndex(rootPath);
+      setHubStatus(next);
+    } catch (err) {
+      setHubError(err instanceof Error ? err.message : 'Could not rebuild SQLite index.');
+    } finally {
+      setHubBusy(false);
+    }
+  };
+
+  const handleLinkLocalRepo = async () => {
+    if (!inTauri || !rootPath || hubBusy) return;
+    setHubError(null);
+    const chosen = await pickLocalFolder();
+    if (!chosen) return;
+    setHubBusy(true);
+    try {
+      await linkLocalRepo(rootPath, chosen);
+      await refreshHub();
+      onRefreshWorkspace?.();
+    } catch (err) {
+      setHubError(err instanceof Error ? err.message : 'Could not link local repository.');
+    } finally {
+      setHubBusy(false);
+    }
+  };
+
+  const handleLinkGithubRepo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const slug = githubInput.trim();
+    if (!inTauri || !rootPath || !slug || hubBusy) return;
+    setHubBusy(true);
+    setHubError(null);
+    try {
+      await linkGithubRepo(rootPath, slug);
+      setGithubInput('');
+      await refreshHub();
+      onRefreshWorkspace?.();
+    } catch (err) {
+      setHubError(err instanceof Error ? err.message : 'Could not link GitHub repository.');
+    } finally {
+      setHubBusy(false);
+    }
+  };
+
+  const handleSyncRepo = async (slug: string) => {
+    if (!inTauri || !rootPath || syncingSlug) return;
+    setSyncingSlug(slug);
+    setHubError(null);
+    try {
+      await syncLinkedRepo(rootPath, slug);
+      await refreshHub();
+      onRefreshWorkspace?.();
+    } catch (err) {
+      setHubError(err instanceof Error ? err.message : 'Could not sync repository.');
+    } finally {
+      setSyncingSlug(null);
+    }
+  };
+
+  const handleUnlinkRepo = async (slug: string) => {
+    if (!inTauri || !rootPath || hubBusy) return;
+    setHubBusy(true);
+    setHubError(null);
+    try {
+      await unlinkRepo(rootPath, slug);
+      await refreshHub();
+    } catch (err) {
+      setHubError(err instanceof Error ? err.message : 'Could not unlink repository.');
+    } finally {
+      setHubBusy(false);
+    }
+  };
+
+  const handleMemorySearchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inTauri || !rootPath || !memoryQuery.trim()) return;
+    setHubError(null);
+    try {
+      const hits = await searchMemoryHub(rootPath, memoryQuery, { limit: 6 });
+      setMemoryHits(hits);
+    } catch (err) {
+      setHubError(err instanceof Error ? err.message : 'Search failed.');
+    }
+  };
 
   const handleToggleServer = async () => {
     if (!inTauri || busy) return;
@@ -142,10 +304,10 @@ export function McpSettingsPanel({ rootPath }: McpSettingsPanelProps) {
     <div className="settings-section-stack">
       <div className="settings-pane-header">
         <div>
-          <h3 className="settings-pane-title">Agents (MCP)</h3>
+          <h3 className="settings-pane-title">Agents (MCP) &amp; Memory Hub</h3>
           <p className="settings-pane-desc">
-            Let Claude Code, Cursor, Claude Desktop, or Antigravity read your vault, match your
-            Voice Profiles, and propose inline Accept/Reject diffs directly inside Cadence.
+            Give Claude Code, Cursor, Codex, and Antigravity shared Markdown+Git persistent memory,
+            a Rust SQLite FTS5 index, and cross-repo GitHub context over local MCP.
           </p>
         </div>
       </div>
@@ -186,11 +348,256 @@ export function McpSettingsPanel({ rootPath }: McpSettingsPanelProps) {
         {error && <div className="settings-inline-error">{error}</div>}
       </div>
 
+      {/* Agent Memory Space (Markdown + Git Source of Truth + Rust SQLite FTS5 Index) */}
+      <div className="settings-card">
+        <div className="settings-card-row">
+          <div className="settings-card-info">
+            <div className="settings-card-title">
+              <Brain size={14} strokeWidth={1.6} />
+              <span>Agent Memory Space</span>
+              <span className={`settings-status-pill ${hubStatus?.initialized ? 'is-live' : ''}`}>
+                {hubStatus?.initialized
+                  ? `${hubStatus.memoryDocCount} notes · ${hubStatus.indexedChunkCount ?? hubStatus.indexedDocCount} chunks · ${hubStatus.graphEdgeCount ?? 0} edges`
+                  : 'Optional'}
+              </span>
+            </div>
+            <div className="settings-card-sub">
+              Human-editable Markdown in <code>Memory/</code> backed by a rebuildable Rust SQLite
+              v2 RRF engine (section BM25 + aliases + 2-hop graph + bi-temporal validity,{' '}
+              {formatBytes(hubStatus?.indexSizeBytes || 0)}).
+            </div>
+          </div>
+
+          <div className="memory-hub-actions">
+            {hubStatus?.initialized ? (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ height: 28, fontSize: 11.5 }}
+                  disabled={!inTauri || hubBusy}
+                  onClick={() => void handleRebuildIndex()}
+                  title="Rebuild disposable SQLite FTS5 + graph index from Markdown files"
+                >
+                  <Database size={12} />
+                  <span>{hubBusy ? 'Indexing…' : 'Rebuild Index'}</span>
+                </button>
+                {onOpenDoc && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ height: 28, fontSize: 11.5 }}
+                    onClick={() => onOpenDoc('Memory/core/profile.md')}
+                  >
+                    Open Core
+                  </button>
+                )}
+              </>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ height: 28, fontSize: 11.5 }}
+                disabled={!inTauri || hubBusy}
+                onClick={() => void handleInitMemory()}
+              >
+                {hubBusy ? 'Initializing…' : 'Initialize Memory/'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="memory-hub-toolbar">
+          <button
+            type="button"
+            className="btn btn-ghost"
+            style={{ height: 26, fontSize: 11.5, padding: '0 9px' }}
+            onClick={() => void copyText('protocol', buildAgentMemoryProtocolSnippet())}
+          >
+            {copiedId === 'protocol' ? <Check size={12} /> : <Copy size={12} />}
+            <span>
+              {copiedId === 'protocol' ? 'Copied Prompt' : 'Copy AGENTS.md Memory Protocol'}
+            </span>
+          </button>
+          {inTauri && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ height: 26, fontSize: 11.5, padding: '0 9px' }}
+              onClick={() => setShowMemorySearch((v) => !v)}
+            >
+              <Search size={12} />
+              <span>{showMemorySearch ? 'Hide Search' : 'Test Hybrid RRF Search'}</span>
+            </button>
+          )}
+        </div>
+
+        {showMemorySearch && inTauri && (
+          <div className="memory-search-box">
+            <form className="memory-search-form" onSubmit={(e) => void handleMemorySearchSubmit(e)}>
+              <input
+                type="text"
+                className="studio-input"
+                placeholder="Search across Memory/, aliases, graph links, and repos…"
+                value={memoryQuery}
+                onChange={(e) => setMemoryQuery(e.target.value)}
+              />
+              <button type="submit" className="btn btn-primary" style={{ height: 30, fontSize: 11.5 }}>
+                Search
+              </button>
+            </form>
+            {memoryHits.length > 0 && (
+              <div className="memory-hit-list">
+                {memoryHits.map((hit, idx) => (
+                  <button
+                    key={`${hit.path}-${hit.section || idx}`}
+                    type="button"
+                    className="memory-hit-row"
+                    onClick={() => {
+                      if (!hit.path.startsWith('repo::') && onOpenDoc) {
+                        onOpenDoc(hit.path);
+                      }
+                    }}
+                  >
+                    <div className="memory-hit-top">
+                      <span className="memory-hit-title">
+                        {hit.title}
+                        {hit.section ? ` › ${hit.section}` : ''}
+                      </span>
+                      <span className="memory-hit-badge">
+                        {hit.matchedBy && hit.matchedBy.length > 0
+                          ? hit.matchedBy.join(' + ')
+                          : hit.tier}
+                      </span>
+                    </div>
+                    <div className="memory-hit-path">
+                      {hit.path}
+                      {hit.supersededFrom ? ` · updated from ${hit.supersededFrom}` : ''}
+                    </div>
+                    <div className="memory-hit-snippet">{hit.snippet}</div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Multi-Repo GitHub Bridge */}
+      <div className="settings-card">
+        <div className="settings-card-row" style={{ marginBottom: 10 }}>
+          <div className="settings-card-info">
+            <div className="settings-card-title">
+              <FolderGit2 size={14} strokeWidth={1.6} />
+              <span>Linked GitHub &amp; Local Repositories</span>
+              <span className="settings-status-pill">
+                {hubStatus?.linkedRepoCount || 0} linked
+              </span>
+            </div>
+            <div className="settings-card-sub">
+              Indexes only high-signal docs (<code>AGENTS.md</code>, <code>CLAUDE.md</code>,{' '}
+              <code>README.md</code>, <code>docs/</code>) so agents share context across all your
+              repos without cloning gigabytes of code.
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="btn btn-ghost"
+            style={{ height: 28, fontSize: 11.5 }}
+            disabled={!inTauri || hubBusy}
+            onClick={() => void handleLinkLocalRepo()}
+            title="Link a local git repository folder on disk"
+          >
+            <FolderOpen size={12} />
+            <span>Link Local Repo</span>
+          </button>
+        </div>
+
+        <form className="repo-link-form" onSubmit={(e) => void handleLinkGithubRepo(e)}>
+          <input
+            type="text"
+            className="studio-input"
+            placeholder="owner/repo (e.g. ap9000/cadence) — uses gh CLI or GitHub API"
+            value={githubInput}
+            onChange={(e) => setGithubInput(e.target.value)}
+            disabled={!inTauri || hubBusy}
+          />
+          <button
+            type="submit"
+            className="btn btn-primary"
+            style={{ height: 30, fontSize: 11.5 }}
+            disabled={!inTauri || hubBusy || !githubInput.trim()}
+          >
+            <Plus size={12} />
+            <span>Link GitHub</span>
+          </button>
+        </form>
+
+        {hubError && <div className="settings-inline-error">{hubError}</div>}
+
+        {hubStatus && hubStatus.repos.length > 0 && (
+          <div className="linked-repo-list">
+            {hubStatus.repos.map((repo) => (
+              <div key={repo.slug} className="linked-repo-row">
+                <div className="linked-repo-info">
+                  <div className="linked-repo-name">
+                    <span>{repo.name}</span>
+                    {repo.branch && (
+                      <span className="linked-repo-branch">
+                        <GitBranch size={10} />
+                        {repo.branch}
+                      </span>
+                    )}
+                  </div>
+                  <div className="linked-repo-meta">
+                    {repo.indexedDocs} docs indexed · {repo.localPath ? 'Local' : 'GitHub'} ·{' '}
+                    <code>{repo.memoryFolder}</code>
+                  </div>
+                </div>
+                <div className="linked-repo-actions">
+                  {onOpenDoc && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                      onClick={() => onOpenDoc(`${repo.memoryFolder}/overview.md`)}
+                    >
+                      Memory
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="mini-action"
+                    disabled={syncingSlug === repo.slug}
+                    onClick={() => void handleSyncRepo(repo.slug)}
+                    title="Re-sync repository docs & index"
+                    aria-label={`Sync ${repo.name}`}
+                  >
+                    <RefreshCw size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-action"
+                    disabled={hubBusy}
+                    onClick={() => void handleUnlinkRepo(repo.slug)}
+                    title="Unlink repository (keeps Memory/ notes intact)"
+                    aria-label={`Unlink ${repo.name}`}
+                  >
+                    <Trash2 size={11} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Safety Mode */}
       <div className="settings-card">
         <div className="settings-card-title" style={{ marginBottom: 8 }}>
           <ShieldCheck size={14} strokeWidth={1.6} />
-          <span>Agent Write Safety</span>
+          <span>Agent Write Safety (Human Drafts)</span>
         </div>
         <div className="mcp-safety-grid" role="radiogroup" aria-label="MCP safety mode">
           <button
@@ -202,8 +609,8 @@ export function McpSettingsPanel({ rootPath }: McpSettingsPanelProps) {
           >
             <div className="mcp-safety-title">Propose Diffs &amp; Comments Only</div>
             <div className="mcp-safety-sub">
-              Recommended. Agents send live per-hunk diffs, margin notes, and shelf stashes without
-              modifying files directly.
+              Recommended. Agents can persist notes in <code>Memory/</code> while human drafts only
+              receive reviewable diffs and margin notes.
             </div>
           </button>
 

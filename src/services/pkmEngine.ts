@@ -416,7 +416,7 @@ export function scanVaultTasksInMemory(documents: WorkspaceDocument[]): VaultTas
       }
       if (inFence) continue;
 
-      const m = trimmed.match(/^[-*+]\s+\[([ xX])\]\s+(.+)$/);
+      const m = trimmed.match(/^(?:[-*+]\s+)?\[([ xX])\]\s+(.+)$/);
       if (m && m[2].trim()) {
         const text = m[2].trim();
         out.push({
@@ -453,12 +453,12 @@ export function toggleTaskAtLine(content: string, lineNumber: number): string | 
   const idx = lineNumber - 1;
   if (idx < 0 || idx >= lines.length) return null;
   const line = lines[idx];
-  if (/^(\s*[-*+]\s+)\[\s\](\s+)/.test(line)) {
-    lines[idx] = line.replace(/^(\s*[-*+]\s+)\[\s\](\s+)/, '$1[x]$2');
+  if (/^(\s*(?:[-*+]\s+)?)\[\s\](\s+)/.test(line)) {
+    lines[idx] = line.replace(/^(\s*(?:[-*+]\s+)?)\[\s\](\s+)/, '$1[x]$2');
     return lines.join('\n');
   }
-  if (/^(\s*[-*+]\s+)\[[xX]\](\s+)/.test(line)) {
-    lines[idx] = line.replace(/^(\s*[-*+]\s+)\[[xX]\](\s+)/, '$1[ ]$2');
+  if (/^(\s*(?:[-*+]\s+)?)\[[xX]\](\s+)/.test(line)) {
+    lines[idx] = line.replace(/^(\s*(?:[-*+]\s+)?)\[[xX]\](\s+)/, '$1[ ]$2');
     return lines.join('\n');
   }
   return null;

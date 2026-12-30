@@ -621,8 +621,7 @@ fn list_tools_result(safety_mode: &McpSafetyMode) -> Value {
         " (Currently locked in Propose-Only mode; switch to Direct Writes with Auto-Snapshots in Cadence Settings → Agents to enable.)"
     };
 
-    json!({
-        "tools": [
+    let mut tools: Vec<Value> = serde_json::from_value(json!([
             {
                 "name": "list_documents",
                 "description": "List all documents and folders in the Cadence workspace with kinds, word counts, tags, favorites, and Material flags.",
@@ -811,8 +810,127 @@ fn list_tools_result(safety_mode: &McpSafetyMode) -> Value {
                     }
                 }
             }
-        ]
-    })
+        ]))
+        .unwrap_or_default();
+
+    let memory_tools: Vec<Value> = serde_json::from_value(json!([
+            {
+                "name": "memory_get_core",
+                "description": "Load compact core memory blocks (Memory/core/*), linked GitHub repositories, and recent session handoff paths. Call this first at the start of an agent session for low-token grounding.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {}
+                }
+            },
+            {
+                "name": "memory_search",
+                "description": "Fast Rust SQLite v2 4-strategy RRF retrieval (weighted section BM25 + entity/alias resolution + 2-hop typed knowledge graph + bi-temporal/confirmation/trust ranking) across Memory/, human notes, and linked repos. Automatically follows superseded notes to their active replacement, enforces visibility: private boundaries, and supports point-in-time as_of queries.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["query"],
+                    "properties": {
+                        "query": { "type": "string", "description": "Keywords, entity name, former alias, or question terms to search." },
+                        "repo": { "type": "string", "description": "Optional repository filter (e.g. owner/repo or repo name)." },
+                        "tier": { "type": "string", "enum": ["core", "knowledge", "repo", "episodic", "repo_doc", "human"] },
+                        "scope": { "type": "string", "enum": ["all", "memory", "human", "repos"], "description": "Search scope (default: all)." },
+                        "as_of": { "type": "string", "description": "Optional YYYY-MM-DD bi-temporal cutoff (returns only facts valid on that date with zero future leakage)." },
+                        "since": { "type": "string", "description": "Optional YYYY-MM-DD lower date filter." },
+                        "until": { "type": "string", "description": "Optional YYYY-MM-DD upper date filter." },
+                        "include_superseded": { "type": "boolean", "description": "Include superseded memories directly instead of auto-following to replacements (default: false)." },
+                        "include_private": { "type": "boolean", "description": "Include visibility: private memories (default: false)." },
+                        "limit": { "type": "integer", "description": "Max hits to return (1-30, default 10)." }
+                    }
+                }
+            },
+            {
+                "name": "memory_write",
+                "description": "Persist a durable human-readable Markdown memory note in Cadence Agent Space (Memory/) with Compiled Truth + Timeline upsert, automatic cross-session deduplication/confirmation boosting, entity aliases, bi-temporal validity dates, and trust/visibility boundaries.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["tier", "title", "content"],
+                    "properties": {
+                        "tier": { "type": "string", "enum": ["core", "knowledge", "repo", "episodic"] },
+                        "title": { "type": "string", "description": "Concise title for the memory note." },
+                        "content": { "type": "string", "description": "Markdown body of the memory." },
+                        "repo": { "type": "string", "description": "Optional owner/repo this memory belongs to." },
+                        "tags": { "type": "array", "items": { "type": "string" } },
+                        "aliases": { "type": "array", "items": { "type": "string" }, "description": "Former names, nicknames, or acronyms so renamed entities still resolve." },
+                        "agent": { "type": "string", "description": "Agent name (e.g. claude-code, cursor, antigravity)." },
+                        "supersedes": { "type": "string", "description": "Optional Memory/... path of an outdated note to bi-temporally retire and link." },
+                        "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
+                        "visibility": { "type": "string", "enum": ["shared", "private"], "description": "Default: shared. Private notes are hidden from default search." },
+                        "trust": { "type": "string", "enum": ["authored", "curated", "agent", "external", "untrusted"] },
+                        "source_origin": { "type": "string", "description": "Provenance source (e.g. PR #42, meeting note, session ID)." },
+                        "valid_from": { "type": "string", "description": "Optional YYYY-MM-DD when this fact became true." },
+                        "valid_until": { "type": "string", "description": "Optional YYYY-MM-DD when this fact stopped being true." },
+                        "mode": { "type": "string", "enum": ["upsert", "replace", "append_timeline"], "description": "Default upsert deduplicates/confirms identical facts or archives prior summary under ## Timeline." }
+                    }
+                }
+            },
+            {
+                "name": "memory_handoff",
+                "description": "Save a structured cross-agent session handoff note in Memory/handoffs/ (and link it under Memory/repos/<repo>/handoffs.md if repo is provided) so any agent or human can pick up cleanly next session.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["summary"],
+                    "properties": {
+                        "summary": { "type": "string", "description": "Concise summary of what was accomplished and current state." },
+                        "repo": { "type": "string", "description": "Optional owner/repo." },
+                        "agent": { "type": "string", "description": "Agent identifier." },
+                        "next_steps": { "type": "array", "items": { "type": "string" } },
+                        "open_questions": { "type": "array", "items": { "type": "string" } },
+                        "files_touched": { "type": "array", "items": { "type": "string" } }
+                    }
+                }
+            },
+            {
+                "name": "memory_supersede",
+                "description": "Bi-temporally retire an older Memory/... file (sets status: superseded, valid_until: today, and links superseded_by) so current searches auto-follow to the correction while as_of historical queries and Git audit history stay intact.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["path", "superseded_by"],
+                    "properties": {
+                        "path": { "type": "string", "description": "Memory/... relative path to mark superseded." },
+                        "superseded_by": { "type": "string", "description": "Title or path of the newer memory replacing it." },
+                        "reason": { "type": "string", "description": "Optional brief reason." }
+                    }
+                }
+            },
+            {
+                "name": "memory_trace",
+                "description": "Inspect full provenance (trust, origin, confirm_count, valid_from/valid_until), supersession lineage (what it replaced and what replaced it), aliases, and incoming/outgoing typed knowledge graph edges for any memory path or entity name.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["target"],
+                    "properties": {
+                        "target": { "type": "string", "description": "Memory/... path, document title, or entity alias." }
+                    }
+                }
+            },
+            {
+                "name": "repo_list",
+                "description": "List all GitHub and local repositories linked to Cadence's Multi-Repo Memory Hub with branch, indexed doc count, and Memory/repos/<slug> path.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {}
+                }
+            },
+            {
+                "name": "repo_context",
+                "description": "Load a compact context bundle for a specific linked repository: its Memory/repos/<slug>/* living notes (overview, decisions, handoffs) plus AGENTS.md, CLAUDE.md, and README.md excerpts.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["repo"],
+                    "properties": {
+                        "repo": { "type": "string", "description": "Repository slug, owner/repo, or name." }
+                    }
+                }
+            }
+        ]))
+        .unwrap_or_default();
+
+    tools.extend(memory_tools);
+    json!({ "tools": tools })
 }
 
 async fn call_tool(
@@ -1256,6 +1374,188 @@ async fn call_tool(
                         "issues": issues
                     }))
                 }
+                Err(e) => tool_text_result(e, true),
+            }
+        }
+
+        "memory_get_core" => match crate::memory_hub::get_core_memory(Path::new(root)) {
+            Ok(bundle) => tool_json_result(serde_json::to_value(bundle).unwrap_or_else(|_| json!({}))),
+            Err(e) => tool_text_result(e, true),
+        },
+
+        "memory_search" => {
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if query.is_empty() {
+                return tool_text_result("Missing required parameter: query".into(), true);
+            }
+            let req = crate::memory_hub::MemorySearchQuery {
+                query: query.to_string(),
+                repo: args.get("repo").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                tier: args.get("tier").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                scope: args.get("scope").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                include_superseded: args
+                    .get("include_superseded")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                include_private: args
+                    .get("include_private")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                as_of: args.get("as_of").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                since: args.get("since").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                until: args.get("until").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                limit: args.get("limit").and_then(|v| v.as_u64()).map(|n| n as usize),
+            };
+            match crate::memory_hub::search_memory(Path::new(root), &req) {
+                Ok(hits) => tool_json_result(json!({ "count": hits.len(), "hits": hits })),
+                Err(e) => tool_text_result(e, true),
+            }
+        }
+
+        "memory_write" => {
+            let tier = args.get("tier").and_then(|v| v.as_str()).unwrap_or("knowledge");
+            let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if title.is_empty() || content.is_empty() {
+                return tool_text_result("Missing required parameters: title and content".into(), true);
+            }
+            let str_list = |key: &str| -> Vec<String> {
+                args.get(key)
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| item.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let req = crate::memory_hub::MemoryWriteRequest {
+                tier: tier.to_string(),
+                title: title.to_string(),
+                content: content.to_string(),
+                repo: args.get("repo").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                tags: str_list("tags"),
+                aliases: str_list("aliases"),
+                agent: args.get("agent").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                supersedes: args.get("supersedes").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                confidence: args.get("confidence").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                visibility: args.get("visibility").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                trust: args.get("trust").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                source_origin: args
+                    .get("source_origin")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
+                valid_from: args.get("valid_from").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                valid_until: args.get("valid_until").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                mode: args.get("mode").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            };
+            match crate::memory_hub::write_memory_note(Path::new(root), &req) {
+                Ok(rel_path) => {
+                    let val = json!({ "ok": true, "path": rel_path });
+                    if let Some(handle) = app_handle {
+                        let _ = handle.emit(
+                            "cadence://mcp-workspace-changed",
+                            json!({ "tool": name, "result": &val }),
+                        );
+                    }
+                    tool_json_result(val)
+                }
+                Err(e) => tool_text_result(e, true),
+            }
+        }
+
+        "memory_handoff" => {
+            let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if summary.is_empty() {
+                return tool_text_result("Missing required parameter: summary".into(), true);
+            }
+            let str_list = |key: &str| -> Vec<String> {
+                args.get(key)
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| item.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let req = crate::memory_hub::MemoryHandoffRequest {
+                summary: summary.to_string(),
+                repo: args.get("repo").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                agent: args.get("agent").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                next_steps: str_list("next_steps"),
+                open_questions: str_list("open_questions"),
+                files_touched: str_list("files_touched"),
+            };
+            match crate::memory_hub::write_handoff(Path::new(root), &req) {
+                Ok(rel_path) => {
+                    let val = json!({ "ok": true, "path": rel_path });
+                    if let Some(handle) = app_handle {
+                        let _ = handle.emit(
+                            "cadence://mcp-workspace-changed",
+                            json!({ "tool": name, "result": &val }),
+                        );
+                    }
+                    tool_json_result(val)
+                }
+                Err(e) => tool_text_result(e, true),
+            }
+        }
+
+        "memory_supersede" => {
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let superseded_by = args
+                .get("superseded_by")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if path.is_empty() || superseded_by.is_empty() {
+                return tool_text_result(
+                    "Missing required parameters: path and superseded_by".into(),
+                    true,
+                );
+            }
+            let reason = args.get("reason").and_then(|v| v.as_str());
+            match crate::memory_hub::supersede_memory(Path::new(root), path, superseded_by, reason) {
+                Ok(updated_path) => {
+                    let val = json!({ "ok": true, "path": updated_path, "status": "superseded" });
+                    if let Some(handle) = app_handle {
+                        let _ = handle.emit(
+                            "cadence://mcp-workspace-changed",
+                            json!({ "tool": name, "result": &val }),
+                        );
+                    }
+                    tool_json_result(val)
+                }
+                Err(e) => tool_text_result(e, true),
+            }
+        }
+
+        "memory_trace" => {
+            let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if target.is_empty() {
+                return tool_text_result("Missing required parameter: target".into(), true);
+            }
+            match crate::memory_hub::trace_memory(Path::new(root), target) {
+                Ok(bundle) => {
+                    tool_json_result(serde_json::to_value(bundle).unwrap_or_else(|_| json!({})))
+                }
+                Err(e) => tool_text_result(e, true),
+            }
+        }
+
+        "repo_list" => {
+            let repos = crate::memory_hub::load_linked_repos(Path::new(root));
+            tool_json_result(json!({ "count": repos.len(), "repos": repos }))
+        }
+
+        "repo_context" => {
+            let repo = args.get("repo").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if repo.is_empty() {
+                return tool_text_result("Missing required parameter: repo".into(), true);
+            }
+            match crate::memory_hub::get_repo_context(Path::new(root), repo) {
+                Ok(bundle) => tool_json_result(serde_json::to_value(bundle).unwrap_or_else(|_| json!({}))),
                 Err(e) => tool_text_result(e, true),
             }
         }

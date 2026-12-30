@@ -1,6 +1,6 @@
 [package]
 name = "cadence"
-version = "2.3.0"
+version = "2.4.0"
 description = "A calm, local-first studio for prose, scripts, and voice"
 authors = ["Cadence Studio"]
 edition = "2021"
@@ -35,3 +35,4 @@ mime_guess = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 sha1 = "0.10"
 subtle = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }

@@ -5,6 +5,7 @@ mod export;
 mod git_ops;
 mod local_tools;
 mod mcp;
+mod memory_hub;
 mod oauth;
 mod pkm;
 mod publish;
@@ -106,6 +107,15 @@ pub fn run() {
             dock_menu::set_global_quick_capture_hotkey,
             pkm::scan_vault_tasks,
             pkm::scan_unlinked_mentions,
+            memory_hub::memory_hub_status,
+            memory_hub::memory_hub_init,
+            memory_hub::memory_hub_rebuild_index,
+            memory_hub::memory_hub_search,
+            memory_hub::memory_hub_trace,
+            memory_hub::memory_hub_link_local_repo,
+            memory_hub::memory_hub_link_github_repo,
+            memory_hub::memory_hub_sync_repo,
+            memory_hub::memory_hub_unlink_repo,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Cadence");

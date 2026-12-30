@@ -3431,9 +3431,14 @@ button {
 
 .diff-card.is-docked {
   margin: 0;
-  max-height: 44vh;
+  max-height: min(62vh, 560px);
   display: flex;
   flex-direction: column;
+  transition: max-height 180ms var(--ease-calm);
+}
+
+.diff-card.is-docked.is-expanded {
+  max-height: 82vh;
 }
 
 .diff-header {
@@ -3446,6 +3451,34 @@ button {
   background: var(--bg-surface);
   font-size: 12px;
   flex-shrink: 0;
+}
+
+.diff-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.diff-bulk-btn {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border-hairline);
+  background: transparent;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  transition: background var(--dur-fast) var(--ease-calm),
+    color var(--dur-fast) var(--ease-calm),
+    border-color var(--dur-fast) var(--ease-calm);
+}
+
+.diff-bulk-btn:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+  border-color: var(--border-strong);
 }
 
 .diff-header-meta {
@@ -3487,12 +3520,13 @@ button {
 
 .diff-body {
   padding: 12px 14px;
-  font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 1.7;
+  font-family: var(--font-ui);
+  font-size: 13.5px;
+  line-height: 1.65;
   white-space: pre-wrap;
   overflow-y: auto;
-  flex: 1;
+  overscroll-behavior: contain;
+  flex: 1 1 auto;
   min-height: 0;
 }
 
@@ -3502,7 +3536,14 @@ button {
   gap: 10px;
 }
 
+.diff-hunks-list > * {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+}
+
 .diff-hunk {
+  flex: 0 0 auto;
+  flex-shrink: 0;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-hairline);
   background: var(--bg-canvas);
@@ -3515,7 +3556,7 @@ button {
 }
 
 .diff-hunk.is-rejected {
-  opacity: 0.54;
+  opacity: 0.48;
 }
 
 .diff-hunk-header {
@@ -3523,21 +3564,31 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 10px;
+  padding: 6px 10px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border-hairline);
 }
 
 .diff-hunk-loc {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--ink-muted);
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-calm);
+}
+
+.diff-hunk-loc:hover {
+  color: var(--accent);
 }
 
 .diff-hunk-controls {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
 }
 
 .diff-hunk-btn {
@@ -3545,7 +3596,7 @@ button {
   align-items: center;
   gap: 4px;
   height: 22px;
-  padding: 0 7px;
+  padding: 0 8px;
   border-radius: 4px;
   border: 1px solid var(--border-hairline);
   background: var(--bg-elevated);
@@ -3576,9 +3627,10 @@ button {
 }
 
 .diff-hunk-content {
-  padding: 9px 11px;
-  font-size: 12.5px;
-  line-height: 1.68;
+  padding: 10px 12px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--ink-primary);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -3587,20 +3639,21 @@ button {
   background: var(--diff-del-bg);
   color: var(--diff-del-ink);
   text-decoration: line-through;
-  border-radius: 2px;
-  padding: 0 2px;
+  border-radius: 3px;
+  padding: 1px 3px;
 }
 
 .diff-seg-add {
   background: var(--diff-add-bg);
   color: var(--diff-add-ink);
-  border-radius: 2px;
-  padding: 0 2px;
+  border-radius: 3px;
+  padding: 1px 3px;
 }
 
 .diff-rationale {
-  padding: 8px 14px;
+  padding: 9px 14px;
   font-size: 12px;
+  line-height: 1.5;
   color: var(--ink-secondary);
   border-top: 1px solid var(--border-hairline);
   background: var(--bg-surface);
@@ -5034,14 +5087,22 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
   font-size: 11.5px;
   font-weight: 500;
   color: var(--ink-primary);
 }
 
+.ai-stream-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ai-stream-dot {
   width: 7px;
   height: 7px;
+  flex-shrink: 0;
   border-radius: 99px;
   background: var(--accent-highlight);
   animation: pulseDot 1.2s ease-in-out infinite;
@@ -5065,6 +5126,7 @@ button {
   gap: 4px;
   height: 22px;
   padding: 0 7px;
+  flex-shrink: 0;
   border-radius: 4px;
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
@@ -5080,19 +5142,37 @@ button {
   border-color: transparent;
 }
 
-.ai-stream-preview {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.55;
-  color: var(--ink-secondary);
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  border-radius: 4px;
-  padding: 7px 9px;
-  max-height: 120px;
-  overflow-y: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
+.ai-stream-track {
+  position: relative;
+  height: 2px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--border-hairline);
+  overflow: hidden;
+}
+
+.ai-stream-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 38%;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--accent) 80%, transparent),
+    transparent
+  );
+  animation: aiShimmerSlide 1.4s ease-in-out infinite;
+}
+
+@keyframes aiShimmerSlide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
 }
 
 .ai-usage-whisper {
@@ -10409,4 +10489,185 @@ button.raw-source-badge:hover {
 .scratchpad-action-btn:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+/* Rich Markdown Highlights (==text==) & Callout Badges (> [!NOTE]) */
+.cm-inline-highlight,
+.md-highlight {
+  background: color-mix(in srgb, var(--accent-highlight) 24%, transparent);
+  color: inherit;
+  padding: 0.05em 0.22em;
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.cm-callout-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  margin-right: 6px;
+  border-radius: 999px;
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  vertical-align: 1px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  color: inherit;
+}
+
+/* Agent Memory Space & Multi-Repo GitHub Hub (Settings -> Agents MCP) */
+.memory-hub-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.memory-hub-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.memory-search-box {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.memory-search-form,
+.repo-link-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.memory-search-form .studio-input,
+.repo-link-form .studio-input {
+  flex: 1;
+  height: 30px;
+  font-size: 12px;
+}
+
+.memory-hit-list,
+.linked-repo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.memory-hit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  cursor: pointer;
+}
+
+.memory-hit-row:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.memory-hit-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.memory-hit-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.memory-hit-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-muted);
+}
+
+.memory-hit-path {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  color: var(--ink-muted);
+}
+
+.memory-hit-snippet {
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+}
+
+.linked-repo-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+}
+
+.linked-repo-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.linked-repo-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.linked-repo-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  font-weight: 500;
+  font-family: var(--font-mono);
+  color: var(--ink-muted);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.linked-repo-meta {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.linked-repo-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }

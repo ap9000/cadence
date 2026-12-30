@@ -175,6 +175,7 @@ function renderInlineSlice(
       else if (node.kind === 'italic') out += `<em>${innerHtml}</em>`;
       else if (node.kind === 'underline') out += `<u>${innerHtml}</u>`;
       else if (node.kind === 'strike') out += `<del>${innerHtml}</del>`;
+      else if (node.kind === 'highlight') out += `<mark class="md-highlight">${innerHtml}</mark>`;
     }
 
     cursor = node.to;

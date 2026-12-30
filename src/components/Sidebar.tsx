@@ -78,7 +78,7 @@ export interface SidebarProps {
   externalTagFilter?: { tag: string; seq: number } | null;
 }
 
-type LibraryFilter = 'all' | 'favorites' | 'prose' | 'scripts' | 'av' | 'material';
+type LibraryFilter = 'all' | 'favorites' | 'prose' | 'scripts' | 'av' | 'material' | 'memory';
 type SortOrder = 'recent' | 'alpha' | 'type';
 
 interface FolderNode {
@@ -395,6 +395,19 @@ export function Sidebar({
     return total;
   }, [documents, meta.docs]);
 
+  const hasMemoryDocs = useMemo(
+    () => documents.some((doc) => doc.path.startsWith('Memory/')),
+    [documents]
+  );
+
+  const visibleFilterOptions = useMemo(
+    () =>
+      hasMemoryDocs
+        ? [...FILTER_OPTIONS, { id: 'memory' as const, label: 'Memory' }]
+        : FILTER_OPTIONS,
+    [hasMemoryDocs]
+  );
+
   // Filtered & sorted documents
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
@@ -406,6 +419,7 @@ export function Sidebar({
       if (filter === 'scripts' && doc.kind !== 'fountain') return false;
       if (filter === 'av' && doc.kind !== 'av') return false;
       if (filter === 'material' && !docMeta.material) return false;
+      if (filter === 'memory' && !doc.path.startsWith('Memory/')) return false;
 
       if (selectedTag) {
         const selLower = selectedTag.toLowerCase();
@@ -1377,7 +1391,7 @@ export function Sidebar({
 
       {viewsOpen && (
         <div className="sidebar-smart-views" role="tablist" aria-label="Smart Views">
-          {FILTER_OPTIONS.map((opt) => (
+          {visibleFilterOptions.map((opt) => (
             <button
               key={opt.id}
               role="tab"
