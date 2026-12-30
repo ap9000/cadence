@@ -1,23 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bot,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Cloud,
   Cpu,
+  Download,
   ExternalLink,
+  Info,
   KeyRound,
   Link2,
   Lock,
+  PenLine,
   RefreshCw,
   Search,
-  SlidersHorizontal,
+  Sparkles,
   Terminal,
   Trash2,
   Unlink,
   Wifi,
-  Wrench,
   X,
 } from 'lucide-react';
 import type {
@@ -28,6 +31,7 @@ import type {
   ConnectionsState,
   EditorFont,
   GitRepoStatus,
+  LatestReleaseInfo,
   LocalToolStatus,
   LocalToolsReport,
   RemoteServerConfig,
@@ -42,6 +46,7 @@ import {
   resolveModelForProvider,
   runAICompletion,
 } from '../services/aiClient';
+import { checkLatestRelease } from '../services/mcpClient';
 import {
   deleteAiApiKey,
   isTauriRuntime,
@@ -51,8 +56,16 @@ import {
 import { ConnectionsTab } from './ConnectionsTab';
 import { BackupSettingsPanel } from './BackupSettingsPanel';
 import { RemoteAccessTab } from './RemoteAccessTab';
+import { McpSettingsPanel } from './McpSettingsPanel';
 
-export type SettingsTabId = 'general' | 'connections' | 'backup' | 'remote';
+export type SettingsTabId =
+  | 'general'
+  | 'ai'
+  | 'connections'
+  | 'backup'
+  | 'remote'
+  | 'mcp'
+  | 'about';
 
 export interface SettingsModalProps {
   rootPath: string;
@@ -72,6 +85,8 @@ export interface SettingsModalProps {
   onClose: () => void;
 }
 
+type ProviderPickerGroup = 'cloud' | 'key' | 'local';
+
 const BYOK_PROVIDERS: AIProviderId[] = ['gemini', 'anthropic', 'openai', 'openai-compat'];
 const LOCAL_AI_IDS: AIProviderId[] = [
   'agy-cli',
@@ -82,13 +97,11 @@ const LOCAL_AI_IDS: AIProviderId[] = [
   'lmstudio',
 ];
 const INTEGRATION_TOOL_IDS = ['pandoc', 'typst', 'git', 'gh'] as const;
-const CUSTOM_MODEL_PROVIDERS: AIProviderId[] = [
-  'gemini',
-  'anthropic',
-  'openai',
+const LIVE_CATALOG_PROVIDERS: AIProviderId[] = [
   'openrouter',
-  'ollama',
-  'lmstudio',
+  'anthropic',
+  'gemini',
+  'openai',
   'openai-compat',
 ];
 
@@ -98,6 +111,13 @@ const FONT_OPTIONS: Array<{ id: EditorFont; label: string; sample: string }> = [
   { id: 'serif', label: 'Serif', sample: 'Newsreader' },
   { id: 'sans', label: 'Sans', sample: 'Inter' },
 ];
+
+const THEME_OPTIONS = [
+  { id: 'paper', label: 'Paper', bg: '#faf9f6', ink: '#1a1a18' },
+  { id: 'light', label: 'Light', bg: '#ffffff', ink: '#141414' },
+  { id: 'graphite', label: 'Graphite', bg: '#1a1a1a', ink: '#e8e8e5' },
+  { id: 'midnight', label: 'Midnight', bg: '#0d0d0d', ink: '#e0e0dc' },
+] as const;
 
 export function SettingsModal({
   rootPath,
@@ -119,23 +139,26 @@ export function SettingsModal({
   const inTauri = isTauriRuntime();
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
   const [draft, setDraft] = useState<AIProviderSettings>(aiSettings);
-  const [aiDirty, setAiDirty] = useState(false);
-  const [savingAI, setSavingAI] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  // AI provider switcher & progressive disclosure
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [pickerGroup, setPickerGroup] = useState<ProviderPickerGroup>(() =>
+    aiSettings.activeProvider === 'openrouter'
+      ? 'cloud'
+      : BYOK_PROVIDERS.includes(aiSettings.activeProvider)
+        ? 'key'
+        : 'local'
+  );
+  const [showAdvancedAI, setShowAdvancedAI] = useState(false);
 
+  // Local tools, OAuth, test connection, live model catalog
   const [toolsReport, setToolsReport] = useState<LocalToolsReport | null>(null);
   const [scanning, setScanning] = useState(false);
   const [oauthBusy, setOauthBusy] = useState(false);
   const [oauthNotice, setOauthNotice] = useState<{ ok: boolean; text: string } | null>(null);
-
-  const [showByok, setShowByok] = useState<boolean>(() =>
-    BYOK_PROVIDERS.includes(aiSettings.activeProvider)
-  );
-  const [showAdvancedLocal, setShowAdvancedLocal] = useState(false);
-  const [showMissingLocalTools, setShowMissingLocalTools] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [liveModelsByProvider, setLiveModelsByProvider] = useState<
     Partial<Record<AIProviderId, ProviderModelOption[]>>
@@ -144,75 +167,59 @@ export function SettingsModal({
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [modelQuery, setModelQuery] = useState('');
   const [modelFamilyFilter, setModelFamilyFilter] = useState('all');
-  const [showCustomModelInput, setShowCustomModelInput] = useState(false);
+
+  // About & Updates checker
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [releaseInfo, setReleaseInfo] = useState<LatestReleaseInfo | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
 
   const draftRef = useRef(draft);
-  const aiDirtyRef = useRef(aiDirty);
+  const dirtyRef = useRef(false);
   useEffect(() => {
     draftRef.current = draft;
   }, [draft]);
-  useEffect(() => {
-    aiDirtyRef.current = aiDirty;
-  }, [aiDirty]);
-
-  const updateDraft = useCallback(
-    (updater: (prev: AIProviderSettings) => AIProviderSettings) => {
-      setDraft((prev) => {
-        const next = updater(prev);
-        draftRef.current = next;
-        return next;
-      });
-      setAiDirty(true);
-      aiDirtyRef.current = true;
-      setSaveNotice(null);
-    },
-    []
-  );
 
   const persistAIDraft = useCallback(
-    async (target?: AIProviderSettings, noticeText?: string): Promise<AIProviderSettings> => {
+    async (target?: AIProviderSettings, notice?: string): Promise<AIProviderSettings> => {
       const toSave = target ?? draftRef.current;
-      setSavingAI(true);
-      try {
-        const persisted = await saveAIProviderSettings(toSave);
-        setDraft(persisted);
-        draftRef.current = persisted;
-        setAiDirty(false);
-        aiDirtyRef.current = false;
-        onSaveAI(persisted);
-        if (noticeText) {
-          setSaveNotice(noticeText);
-        }
-        return persisted;
-      } finally {
-        setSavingAI(false);
+      const persisted = await saveAIProviderSettings(toSave);
+      setDraft(persisted);
+      draftRef.current = persisted;
+      dirtyRef.current = false;
+      onSaveAI(persisted);
+      if (notice) {
+        setSaveNotice(notice);
+        window.setTimeout(() => setSaveNotice((cur) => (cur === notice ? null : cur)), 2000);
       }
+      return persisted;
     },
     [onSaveAI]
   );
 
+  const updateDraft = useCallback(
+    (updater: (prev: AIProviderSettings) => AIProviderSettings, autoPersist = false) => {
+      const next = updater(draftRef.current);
+      draftRef.current = next;
+      setDraft(next);
+      dirtyRef.current = true;
+      if (autoPersist) {
+        void persistAIDraft(next, 'Saved');
+      }
+    },
+    [persistAIDraft]
+  );
+
   const handleCloseModal = useCallback(async () => {
-    if (aiDirtyRef.current) {
+    if (dirtyRef.current) {
       try {
         await persistAIDraft(draftRef.current);
       } catch {
-        // Fall through and close even if persistence fails
+        // ignore persistence errors on close
       }
     }
     onClose();
   }, [onClose, persistAIDraft]);
 
-  const handleSwitchTab = useCallback(
-    (nextTab: SettingsTabId) => {
-      if (activeTab === 'general' && nextTab !== 'general' && aiDirtyRef.current) {
-        void persistAIDraft(draftRef.current);
-      }
-      setActiveTab(nextTab);
-    },
-    [activeTab, persistAIDraft]
-  );
-
-  // Escape key closes SettingsModal cleanly (persisting any unsaved AI draft)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -245,19 +252,14 @@ export function SettingsModal({
                 }
               : {}),
             ...(keyStatus
-              ? {
-                  keychainStatus: {
-                    ...(prev.keychainStatus || {}),
-                    ...keyStatus,
-                  },
-                }
+              ? { keychainStatus: { ...(prev.keychainStatus || {}), ...keyStatus } }
               : {}),
           };
           draftRef.current = next;
           return next;
         });
       } catch {
-        // Ignore scan error silently
+        // ignore scan failure
       } finally {
         setScanning(false);
       }
@@ -267,1433 +269,1192 @@ export function SettingsModal({
 
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
-      try {
-        const [report, keyStatus] = await Promise.all([
-          detectLocalTools(
-            aiSettings.localEndpoints?.ollama,
-            aiSettings.localEndpoints?.lmstudio
-          ),
-          listAiKeyStatus().catch(() => undefined),
-        ]);
+    const effOllama = draftRef.current.localEndpoints?.ollama;
+    const effLmStudio = draftRef.current.localEndpoints?.lmstudio;
+    void Promise.all([
+      detectLocalTools(effOllama, effLmStudio),
+      listAiKeyStatus().catch(() => undefined),
+    ])
+      .then(([report, keyStatus]) => {
         if (cancelled) return;
         setToolsReport(report);
         setDraft((prev) => {
           const next: AIProviderSettings = {
             ...prev,
-            ...(isTauriRuntime()
+            ...(inTauri
               ? {
                   openrouterConnected: report.openrouterConnected,
                   openrouterLabel: report.openrouterLabel || prev.openrouterLabel,
                 }
               : {}),
             ...(keyStatus
-              ? {
-                  keychainStatus: {
-                    ...(prev.keychainStatus || {}),
-                    ...keyStatus,
-                  },
-                }
+              ? { keychainStatus: { ...(prev.keychainStatus || {}), ...keyStatus } }
               : {}),
           };
           draftRef.current = next;
           return next;
         });
-      } catch {
-        // Ignore initial scan failure
-      }
-    })();
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [aiSettings.localEndpoints?.lmstudio, aiSettings.localEndpoints?.ollama]);
+  }, [inTauri]);
 
   const active = draft.activeProvider;
-  const catalog = PROVIDER_CATALOG[active] || PROVIDER_CATALOG['agy-cli'];
-  const supportsLiveCatalog =
-    active === 'openrouter' ||
-    active === 'anthropic' ||
-    active === 'gemini' ||
-    active === 'openai' ||
-    active === 'openai-compat';
+  const activeMeta = PROVIDER_CATALOG[active];
+  const isLocalCli = activeMeta.kind === 'cli';
+  const isLocalServer = activeMeta.kind === 'local-server';
+  const isOpenRouter = active === 'openrouter';
+  const isCustomCompat = active === 'openai-compat';
+  const isApiKeyProvider = activeMeta.kind === 'api-key' || isOpenRouter;
+  const supportsLiveCatalog = LIVE_CATALOG_PROVIDERS.includes(active);
+
+  const activeKeyInKeychain = Boolean(draft.keychainStatus?.[active]);
+  const activeHasLocalKey = Boolean(draft.keys[active]?.trim());
+  const activeHasCredential = isOpenRouter
+    ? Boolean(draft.openrouterConnected || activeKeyInKeychain || activeHasLocalKey)
+    : isCustomCompat
+      ? Boolean(draft.customBaseUrl?.trim())
+      : activeKeyInKeychain || activeHasLocalKey;
+
+  const activeLocalTool: LocalToolStatus | undefined = useMemo(
+    () => toolsReport?.tools.find((t) => t.id === active),
+    [toolsReport, active]
+  );
+
+  const isProviderReady = useMemo(() => {
+    if (isLocalCli || isLocalServer) {
+      return Boolean(activeLocalTool?.ready || activeLocalTool?.installed);
+    }
+    return activeHasCredential;
+  }, [isLocalCli, isLocalServer, activeLocalTool, activeHasCredential]);
 
   const loadLiveModels = useCallback(
-    async (provider: AIProviderId, forceRefresh = false) => {
-      const current = draftRef.current;
-      if (
-        provider !== 'openrouter' &&
-        provider !== 'anthropic' &&
-        provider !== 'gemini' &&
-        provider !== 'openai' &&
-        provider !== 'openai-compat'
-      ) {
-        return;
-      }
-      // For direct API providers (other than OpenRouter's public catalog), skip if no key/baseUrl yet
-      const hasKey =
-        Boolean((current.keys[provider] || '').trim()) ||
-        Boolean(current.keychainStatus?.[provider]);
-      if (provider === 'openai-compat' && !(current.customBaseUrl || '').trim()) {
-        return;
-      }
-      if (
-        (provider === 'anthropic' || provider === 'gemini' || provider === 'openai') &&
-        !hasKey
-      ) {
-        return;
-      }
+    async (provider: AIProviderId, force = false) => {
+      if (!LIVE_CATALOG_PROVIDERS.includes(provider)) return;
+      if (!force && liveModelsByProvider[provider]?.length) return;
       setLoadingModels(true);
       setModelsError(null);
       try {
-        const fetched = await fetchProviderModels(current, provider, { forceRefresh });
-        if (fetched.length > 0) {
-          setLiveModelsByProvider((prev) => ({ ...prev, [provider]: fetched }));
-          // If the saved OpenRouter model is a stale/retired preset not present in live models, snap cleanly to the top live model
-          const curModel = resolveModelForProvider(draftRef.current, provider);
-          const isPresent = fetched.some((m) => m.id === curModel);
-          if (
-            provider === 'openrouter' &&
-            !isPresent &&
-            (curModel === 'anthropic/claude-sonnet-4-6' ||
-              curModel === 'anthropic/claude-opus-4-6' ||
-              curModel === 'anthropic/claude-sonnet-4' ||
-              !draftRef.current.models.openrouter)
-          ) {
-            updateDraft((prev) => ({
-              ...prev,
-              models: { ...prev.models, openrouter: fetched[0].id },
-            }));
-          }
+        const list = await fetchProviderModels(draftRef.current, provider);
+        if (list.length > 0) {
+          setLiveModelsByProvider((prev) => ({ ...prev, [provider]: list }));
         }
       } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : typeof err === 'string'
-              ? err
-              : 'Unable to refresh live models.';
-        setModelsError(msg);
+        setModelsError(err instanceof Error ? err.message : 'Could not fetch live models.');
       } finally {
         setLoadingModels(false);
       }
     },
-    [updateDraft]
+    [liveModelsByProvider]
   );
 
-  const activeHasCredential =
-    active === 'openrouter' ||
-    Boolean(draft.keychainStatus?.[active]) ||
-    (draft.keys[active] || '').trim().length >= 16 ||
-    (active === 'openai-compat' && /^https?:\/\/.+/i.test((draft.customBaseUrl || '').trim()));
-
   useEffect(() => {
+    if (activeTab !== 'ai' || !supportsLiveCatalog || !activeHasCredential) return;
+    if (liveModelsByProvider[active]?.length) return;
+    let cancelled = false;
+    void fetchProviderModels(draftRef.current, active)
+      .then((list) => {
+        if (!cancelled && list.length > 0) {
+          setLiveModelsByProvider((prev) => ({ ...prev, [active]: list }));
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setModelsError(err instanceof Error ? err.message : 'Could not fetch live models.');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [active, activeHasCredential, activeTab, liveModelsByProvider, supportsLiveCatalog]);
+
+  const currentModelValue = resolveModelForProvider(draft, active);
+
+  const availableModels: ProviderModelOption[] = useMemo(() => {
+    const live = liveModelsByProvider[active];
+    if (live && live.length > 0) return live;
+    if (isLocalServer && activeLocalTool?.models?.length) {
+      return activeLocalTool.models.map((id) => ({ id, name: id }));
+    }
+    return activeMeta.models.map((id) => ({ id, name: id }));
+  }, [active, activeLocalTool, activeMeta.models, isLocalServer, liveModelsByProvider]);
+
+  const modelFamilies = useMemo(() => {
+    if (!isOpenRouter) return [] as string[];
+    const seen = new Set<string>();
+    for (const m of availableModels) {
+      const fam = m.id.includes('/') ? m.id.split('/')[0].toLowerCase() : '';
+      if (fam) seen.add(fam);
+    }
+    const preferred = ['anthropic', 'openai', 'google', 'deepseek', 'meta-llama', 'x-ai', 'qwen'];
+    const ordered = preferred.filter((f) => seen.has(f));
+    return ['all', ...ordered.slice(0, 6)];
+  }, [availableModels, isOpenRouter]);
+
+  const filteredModels = useMemo(() => {
+    const q = modelQuery.trim().toLowerCase();
+    return availableModels
+      .filter((m) => {
+        if (isOpenRouter && modelFamilyFilter !== 'all') {
+          const fam = m.id.includes('/') ? m.id.split('/')[0].toLowerCase() : '';
+          if (fam !== modelFamilyFilter) return false;
+        }
+        if (!q) return true;
+        return m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q);
+      })
+      .slice(0, 60);
+  }, [availableModels, isOpenRouter, modelFamilyFilter, modelQuery]);
+
+  const selectProvider = (provider: AIProviderId) => {
+    setTestResult(null);
+    setOauthNotice(null);
+    setModelsError(null);
     setModelQuery('');
     setModelFamilyFilter('all');
-    setModelsError(null);
-    if (activeTab !== 'general' || !supportsLiveCatalog || !activeHasCredential) return;
-    void loadLiveModels(active, false);
-  }, [active, activeHasCredential, activeTab, loadLiveModels, supportsLiveCatalog]);
-
-  // Build dynamic model list (merges live Ollama/LM Studio or cloud catalog models when fetched)
-  const detectedToolForActive = toolsReport?.tools.find((t) => t.id === active);
-  const liveCatalogForActive = liveModelsByProvider[active] || [];
-
-  const allProviderModelEntries: ProviderModelOption[] = useMemo(() => {
-    if (liveCatalogForActive.length > 0) {
-      return liveCatalogForActive;
-    }
-    const base =
-      detectedToolForActive?.models && detectedToolForActive.models.length > 0
-        ? detectedToolForActive.models
-        : catalog.models;
-    return base.map((id) => ({ id, name: id }));
-  }, [liveCatalogForActive, detectedToolForActive?.models, catalog.models]);
-
-  const modelOptions = useMemo(() => {
-    const base = allProviderModelEntries.map((m) => m.id);
-    const current = resolveModelForProvider(draft, active);
-    if (current && !base.includes(current)) {
-      return [current, ...base];
-    }
-    return base;
-  }, [allProviderModelEntries, draft, active]);
-
-  const filteredLiveModels = useMemo(() => {
-    const q = modelQuery.trim().toLowerCase();
-    return allProviderModelEntries.filter((m) => {
-      if (active === 'openrouter' && modelFamilyFilter !== 'all') {
-        const lid = m.id.toLowerCase();
-        if (modelFamilyFilter === ':free') {
-          if (!lid.endsWith(':free')) return false;
-        } else if (!lid.startsWith(modelFamilyFilter)) {
-          return false;
-        }
-      }
-      if (!q) return true;
-      return m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q);
-    });
-  }, [allProviderModelEntries, active, modelFamilyFilter, modelQuery]);
-
-  const localAiTools: LocalToolStatus[] = useMemo(() => {
-    const map = new Map<string, LocalToolStatus>();
-    for (const tool of toolsReport?.tools || []) {
-      if (tool.kind === 'ai-cli' || tool.kind === 'ai-server') {
-        map.set(tool.id, tool);
-      }
-    }
-    const items = LOCAL_AI_IDS.map((id) => {
-      const existing = map.get(id);
-      if (existing) return existing;
-      const meta = PROVIDER_CATALOG[id];
-      return {
-        id,
-        kind: meta.kind === 'local-server' ? 'ai-server' : 'ai-cli',
-        label: meta.label,
-        installed: false,
-        ready: false,
-        models: meta.models,
-        hint: meta.description,
-      } as LocalToolStatus;
-    });
-    return items.sort((a, b) => {
-      const score = (t: LocalToolStatus) => (t.ready ? 2 : t.installed ? 1 : 0);
-      return score(b) - score(a);
-    });
-  }, [toolsReport]);
-
-  const integrationTools: LocalToolStatus[] = useMemo(() => {
-    const byId = new Map<string, LocalToolStatus>();
-    for (const tool of toolsReport?.tools || []) {
-      if (tool.kind === 'integration-cli') {
-        byId.set(tool.id, tool);
-      }
-    }
-    return INTEGRATION_TOOL_IDS.map((id) => {
-      const found = byId.get(id);
-      if (found) return found;
-      const fallbackLabels: Record<(typeof INTEGRATION_TOOL_IDS)[number], string> = {
-        pandoc: 'Pandoc',
-        typst: 'Typst',
-        git: 'Git',
-        gh: 'GitHub CLI (gh)',
-      };
-      return {
-        id,
-        kind: 'integration-cli' as const,
-        label: fallbackLabels[id],
-        installed: false,
-        ready: false,
-        models: [],
-        hint: 'Not detected',
-      };
-    });
-  }, [toolsReport]);
-
-  const readyCount = localAiTools.filter((t) => t.ready).length;
-  const activeKeyInKeychain = Boolean(draft.keychainStatus?.[active]);
-  const supportsCustomModel = CUSTOM_MODEL_PROVIDERS.includes(active);
-  const resolvedActiveModel = resolveModelForProvider(draft, active);
-
-  const selectProvider = (id: AIProviderId, discoveredModels?: string[]) => {
-    setTestResult(null);
-    updateDraft((prev) => {
-      const nextModels = { ...prev.models };
-      if (discoveredModels && discoveredModels.length > 0) {
-        const cur = nextModels[id];
-        if (!cur || cur === 'default' || !discoveredModels.includes(cur)) {
-          nextModels[id] = discoveredModels[0];
-        }
-      }
-      return { ...prev, activeProvider: id, models: nextModels };
-    });
+    updateDraft((prev) => ({ ...prev, activeProvider: provider }), true);
+    setSwitcherOpen(false);
   };
 
-  const handleDeleteByokKey = async (provider: AIProviderId) => {
-    setTestResult(null);
-    try {
-      await deleteAiApiKey(provider);
-      const nextDraft: AIProviderSettings = {
-        ...draftRef.current,
-        keys: { ...draftRef.current.keys, [provider]: '' },
-        keychainStatus: { ...(draftRef.current.keychainStatus || {}), [provider]: false },
-      };
-      setDraft(nextDraft);
-      draftRef.current = nextDraft;
-      onSaveAI(nextDraft);
-      setSaveNotice(`Removed ${PROVIDER_CATALOG[provider].shortLabel} key from secure storage.`);
-    } catch (err) {
-      setTestResult({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Unable to remove API key.',
-      });
-    }
-  };
-
-  const handleConnectOpenRouter = async () => {
+  const handleOpenRouterConnect = async () => {
     setOauthBusy(true);
     setOauthNotice(null);
-    setTestResult(null);
     try {
       const res = await connectOpenRouterOAuth();
-      const nextDraft: AIProviderSettings = {
-        ...draftRef.current,
-        activeProvider: 'openrouter',
-        openrouterConnected: true,
-        openrouterLabel: res.accountLabel,
-        keychainStatus: { ...(draftRef.current.keychainStatus || {}), openrouter: true },
-      };
-      await persistAIDraft(nextDraft);
-      setOauthNotice({
-        ok: true,
-        text: `Connected OpenRouter (${res.accountLabel}) — key stored securely in OS Keychain.`,
-      });
+      const updated = await persistAIDraft(
+        {
+          ...draftRef.current,
+          activeProvider: 'openrouter',
+          openrouterConnected: true,
+          openrouterLabel: res.accountLabel || 'OpenRouter OAuth',
+          keychainStatus: { ...(draftRef.current.keychainStatus || {}), openrouter: true },
+        },
+        'OpenRouter connected'
+      );
+      setOauthNotice({ ok: true, text: `Connected (${updated.openrouterLabel || 'OpenRouter'}).` });
+      setSwitcherOpen(false);
+      void loadLiveModels('openrouter', true);
     } catch (err) {
       setOauthNotice({
         ok: false,
-        text: err instanceof Error ? err.message : String(err),
+        text: err instanceof Error ? err.message : 'OpenRouter sign-in cancelled.',
       });
     } finally {
       setOauthBusy(false);
     }
   };
 
-  const handleDisconnectOpenRouter = async () => {
+  const handleOpenRouterDisconnect = async () => {
     setOauthBusy(true);
-    setOauthNotice(null);
     try {
       await disconnectOpenRouterOAuth();
-      const nextDraft: AIProviderSettings = {
-        ...draftRef.current,
-        openrouterConnected: false,
-        openrouterLabel: undefined,
-        keys: { ...draftRef.current.keys, openrouter: '' },
-        keychainStatus: { ...(draftRef.current.keychainStatus || {}), openrouter: false },
-      };
-      await persistAIDraft(nextDraft);
-      setOauthNotice({
-        ok: true,
-        text: 'Disconnected OpenRouter and removed key from OS Keychain.',
-      });
-    } catch (err) {
-      setOauthNotice({
-        ok: false,
-        text: err instanceof Error ? err.message : String(err),
-      });
+      await persistAIDraft(
+        {
+          ...draftRef.current,
+          openrouterConnected: false,
+          openrouterLabel: undefined,
+          keys: { ...draftRef.current.keys, openrouter: '' },
+          keychainStatus: { ...(draftRef.current.keychainStatus || {}), openrouter: false },
+        },
+        'Disconnected'
+      );
     } finally {
       setOauthBusy(false);
     }
+  };
+
+  const handleClearApiKey = async () => {
+    await deleteAiApiKey(active);
+    await persistAIDraft(
+      {
+        ...draftRef.current,
+        keys: { ...draftRef.current.keys, [active]: '' },
+        keychainStatus: { ...(draftRef.current.keychainStatus || {}), [active]: false },
+      },
+      'Key removed'
+    );
   };
 
   const handleTest = async () => {
     setTesting(true);
     setTestResult(null);
     try {
-      const current = aiDirtyRef.current ? await persistAIDraft(draftRef.current) : draftRef.current;
-      const res = await runAICompletion(
-        current,
+      const saved = await persistAIDraft(draftRef.current);
+      const reply = await runAICompletion(
+        saved,
         'Reply with the single word: Ready.',
-        'Ping.',
-        512
+        'Ping',
+        256
       );
-      setTestResult({
-        ok: true,
-        text: `Connected to ${catalog.shortLabel} (${res.model}) — "${res.text.trim().slice(0, 60)}"`,
-      });
+      const clean = (reply.text || '').trim().slice(0, 48);
+      setTestResult({ ok: true, text: `Connected (${reply.model}) — ${clean || 'Ready.'}` });
     } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : typeof err === 'string' && err.trim()
-            ? err.trim()
-            : 'Connection failed.';
       setTestResult({
         ok: false,
-        text: message,
+        text: err instanceof Error ? err.message : 'Connection failed.',
       });
     } finally {
       setTesting(false);
     }
   };
 
+  const handleCheckUpdates = async () => {
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const info = await checkLatestRelease();
+      setReleaseInfo(info);
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : 'Could not check for updates.');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const navItems: Array<{
+    id: SettingsTabId;
+    label: string;
+    icon: React.ReactNode;
+    dot?: boolean;
+  }> = [
+    { id: 'general', label: 'Writing', icon: <PenLine size={14} strokeWidth={1.6} /> },
+    { id: 'ai', label: 'AI Co-Editor', icon: <Sparkles size={14} strokeWidth={1.6} />, dot: isProviderReady },
+    { id: 'connections', label: 'Publishing', icon: <Link2 size={14} strokeWidth={1.6} /> },
+    { id: 'backup', label: 'Backups', icon: <Cloud size={14} strokeWidth={1.6} /> },
+    { id: 'remote', label: 'Companion', icon: <Wifi size={14} strokeWidth={1.6} />, dot: remoteConfig.enabled },
+    { id: 'mcp', label: 'Agents (MCP)', icon: <Bot size={14} strokeWidth={1.6} /> },
+    { id: 'about', label: 'Updates', icon: <Info size={14} strokeWidth={1.6} />, dot: Boolean(releaseInfo?.hasUpdate) },
+  ];
+
+  const integrationTools = useMemo(
+    () =>
+      INTEGRATION_TOOL_IDS.map((id) => toolsReport?.tools.find((t) => t.id === id)).filter(
+        (t): t is LocalToolStatus => Boolean(t)
+      ),
+    [toolsReport]
+  );
+
   return (
-    <div className="modal-backdrop" onClick={() => void handleCloseModal()}>
+    <div
+      className="modal-backdrop"
+      onClick={() => void handleCloseModal()}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Cadence Settings"
+    >
       <div
-        className="modal-panel"
-        style={{ maxWidth: 780 }}
+        className="modal-card settings-shell"
         onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-label="Cadence Settings"
       >
-        <div className="modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <h2 className="modal-title">Cadence Studio Settings</h2>
-            {aiDirty && (
-              <span className="diff-badge" style={{ fontSize: 10.5 }}>
-                Unsaved AI edits
+        {/* Left Navigation Rail */}
+        <aside className="settings-rail" aria-label="Settings sections">
+          <div className="settings-rail-brand">Settings</div>
+          <nav className="settings-rail-nav">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`settings-rail-btn ${activeTab === item.id ? 'is-active' : ''}`}
+                onClick={() => setActiveTab(item.id)}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+                {item.dot && <span className="settings-rail-dot" aria-hidden="true" />}
+              </button>
+            ))}
+          </nav>
+          <div className="settings-rail-footer">
+            {saveNotice ? (
+              <span className="settings-saved-pill">
+                <Check size={11} />
+                {saveNotice}
               </span>
+            ) : (
+              <span className="settings-version-tag">Cadence v2.1.0</span>
             )}
           </div>
-          <button
-            type="button"
-            className="icon-btn icon-only"
-            onClick={() => void handleCloseModal()}
-            aria-label="Close"
-          >
-            <X size={16} />
-          </button>
-        </div>
+        </aside>
 
-        {/* Quiet 4-tab navigation bar */}
-        <div
-          className="inspector-tabs"
-          style={{ padding: '4px 20px 0', background: 'var(--bg-surface)' }}
-        >
-          <button
-            id="tab-settings-general"
-            type="button"
-            className={`inspector-tab ${activeTab === 'general' ? 'is-active' : ''}`}
-            onClick={() => handleSwitchTab('general')}
-          >
-            <SlidersHorizontal size={13} />
-            <span>AI &amp; Editor</span>
-          </button>
-          <button
-            id="tab-settings-connections"
-            type="button"
-            className={`inspector-tab ${activeTab === 'connections' ? 'is-active' : ''}`}
-            onClick={() => handleSwitchTab('connections')}
-          >
-            <Link2 size={13} />
-            <span>Connections</span>
-          </button>
-          <button
-            id="tab-settings-backup"
-            type="button"
-            className={`inspector-tab ${activeTab === 'backup' ? 'is-active' : ''}`}
-            onClick={() => handleSwitchTab('backup')}
-          >
-            <Cloud size={13} />
-            <span>Backup</span>
-          </button>
-          <button
-            id="tab-settings-remote"
-            type="button"
-            className={`inspector-tab ${activeTab === 'remote' ? 'is-active' : ''}`}
-            onClick={() => handleSwitchTab('remote')}
-          >
-            <Wifi size={13} />
-            <span>Remote Access</span>
-          </button>
-        </div>
+        {/* Focused Right Pane */}
+        <div className="settings-main">
+          <div className="settings-main-close">
+            <button
+              type="button"
+              className="icon-btn icon-only"
+              onClick={() => void handleCloseModal()}
+              aria-label="Close Settings"
+            >
+              <X size={15} />
+            </button>
+          </div>
 
-        <div className="modal-body">
-          {activeTab === 'general' && (
-            <>
-              {saveNotice && (
-                <div className="ai-notice" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-                  <CheckCircle2 size={14} style={{ color: 'var(--diff-add-ink)', flexShrink: 0 }} />
-                  <span>{saveNotice}</span>
-                </div>
-              )}
-
-              {/* 1. Zero-Key Local CLIs & Model Servers */}
-              <div className="field-group">
-                <div className="ai-section-header">
-                  <label className="field-label" style={{ margin: 0 }}>
-                    Local CLIs &amp; Models{' '}
-                    {readyCount > 0 ? `(${readyCount} ready on this machine)` : '(Zero API Keys)'}
-                  </label>
-                  <button
-                    id="btn-rescan-local-tools"
-                    type="button"
-                    className="text-link-btn"
-                    disabled={scanning}
-                    onClick={() => void runScan()}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                  >
-                    <RefreshCw size={11} />
-                    <span>{scanning ? 'Scanning…' : 'Rescan'}</span>
-                  </button>
+          <div className="settings-main-body">
+            {/* 1. WRITING & THEME */}
+            {activeTab === 'general' && (
+              <div className="settings-section-stack">
+                <div className="settings-pane-header">
+                  <div>
+                    <h3 className="settings-pane-title">Writing &amp; Appearance</h3>
+                    <p className="settings-pane-desc">
+                      Typography, paper tone, and distraction-free canvas defaults. Changes apply
+                      immediately.
+                    </p>
+                  </div>
                 </div>
 
-                {(() => {
-                  const visibleLocalTools = showMissingLocalTools
-                    ? localAiTools
-                    : localAiTools.filter(
-                        (t) => t.installed || t.ready || active === (t.id as AIProviderId)
-                      );
-                  const hiddenCount = localAiTools.length - visibleLocalTools.length;
-                  return (
-                    <>
-                      {visibleLocalTools.length > 0 && (
-                        <div className="local-tool-grid">
-                          {visibleLocalTools.map((tool) => {
-                            const id = tool.id as AIProviderId;
-                            const isSelected = active === id;
-                            const isServer = tool.kind === 'ai-server';
-                            return (
-                              <button
-                                key={id}
-                                id={`btn-provider-${id}`}
-                                type="button"
-                                className={`local-tool-card ${isSelected ? 'is-active' : ''} ${
-                                  !tool.installed ? 'is-missing' : ''
-                                }`}
-                                onClick={() => selectProvider(id, tool.models)}
-                              >
-                                <div className="local-tool-top">
-                                  <span className="local-tool-name">
-                                    {isServer ? <Cpu size={13} /> : <Terminal size={13} />}
-                                    <span>{tool.label}</span>
-                                  </span>
-                                  <span
-                                    className={`local-tool-badge ${
-                                      tool.ready
-                                        ? 'is-ready'
-                                        : tool.installed
-                                          ? 'is-installed'
-                                          : 'is-missing'
-                                    }`}
-                                  >
-                                    {tool.ready && <span className="local-tool-dot" />}
-                                    <span>
-                                      {tool.ready
-                                        ? 'Ready'
-                                        : tool.installed
-                                          ? 'Installed'
-                                          : 'Not found'}
-                                    </span>
-                                  </span>
-                                </div>
-                                <span className="local-tool-sub">
-                                  {tool.ready && tool.models.length > 0 && isServer
-                                    ? `${tool.models.length} model${tool.models.length === 1 ? '' : 's'}: ${tool.models
-                                        .slice(0, 2)
-                                        .join(', ')}`
-                                    : tool.hint}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                      {hiddenCount > 0 && (
-                        <div className="local-tools-collapsed-row">
-                          <span>
-                            {hiddenCount} local CLI{hiddenCount === 1 ? '' : 's'} / server
-                            {hiddenCount === 1 ? '' : 's'} not detected on this machine (Claude,
-                            Codex, Gemini, Ollama, LM Studio)
+                <div className="settings-card">
+                  <div className="field-group">
+                    <label className="field-label">Theme</label>
+                    <div className="theme-swatch-grid">
+                      {THEME_OPTIONS.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          className={`theme-swatch-btn ${prefs.theme === t.id ? 'is-selected' : ''}`}
+                          onClick={() => onUpdatePrefs({ theme: t.id })}
+                        >
+                          <span
+                            className="theme-swatch-chip"
+                            style={{ background: t.bg, color: t.ink }}
+                          >
+                            Aa
                           </span>
-                          <button
-                            type="button"
-                            className="text-link-btn"
-                            onClick={() => setShowMissingLocalTools(true)}
-                          >
-                            Show all
-                          </button>
-                        </div>
-                      )}
-                      {showMissingLocalTools && readyCount < localAiTools.length && (
-                        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                          <button
-                            type="button"
-                            className="text-link-btn"
-                            onClick={() => setShowMissingLocalTools(false)}
-                          >
-                            Hide undetected
-                          </button>
-                        </div>
-                      )}
-                    </>
-                  );
-                })()}
-
-                {/* Detected Export & Workspace CLI Tools (pandoc, typst, git, gh) */}
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    flexWrap: 'wrap',
-                    paddingTop: 6,
-                  }}
-                >
-                  <span
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5,
-                      fontSize: 11,
-                      fontWeight: 500,
-                      color: 'var(--ink-muted)',
-                    }}
-                  >
-                    <Wrench size={11} />
-                    <span>System Tools:</span>
-                  </span>
-                  {integrationTools.map((tool) => (
-                    <span
-                      key={tool.id}
-                      title={tool.path ? `${tool.label}: ${tool.path}` : tool.hint}
-                      className={`local-tool-badge ${
-                        tool.ready ? 'is-ready' : tool.installed ? 'is-installed' : 'is-missing'
-                      }`}
-                    >
-                      {tool.ready && <span className="local-tool-dot" />}
-                      <span>
-                        {tool.label}
-                        {tool.version ? ` ${tool.version.split(' ')[0]}` : ''}
-                      </span>
-                    </span>
-                  ))}
-                </div>
-
-                <span className="field-help">
-                  {inTauri
-                    ? 'CLIs run in an isolated read-only scratch directory with file tools disabled, preserving Cadence’s diff-first promise.'
-                    : 'Launch the Cadence desktop app to auto-detect agy, Claude Code, Codex, Gemini CLI, Ollama, LM Studio, Pandoc, Typst, and Git.'}
-                </span>
-              </div>
-
-              {/* 2. 1-Click Cloud OAuth (OpenRouter PKCE) */}
-              <div className="field-group">
-                <label className="field-label">One-Click Cloud Login (OAuth)</label>
-                <div className={`oauth-connect-card ${active === 'openrouter' ? 'is-active' : ''}`}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <strong
-                        style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-primary)' }}
-                      >
-                        OpenRouter
-                      </strong>
-                      {draft.openrouterConnected ? (
-                        <span className="local-tool-badge is-ready">
-                          <span className="local-tool-dot" />
-                          <span>{draft.openrouterLabel || 'Connected via OAuth'}</span>
-                        </span>
-                      ) : (
-                        <span className="local-tool-badge is-missing">Claude · Gemini · GPT</span>
-                      )}
-                    </div>
-                    <span className="local-tool-sub">
-                      Sign in once in your browser (PKCE) — no API key copying required.
-                    </span>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                    {draft.openrouterConnected ? (
-                      <>
-                        <button
-                          id="btn-provider-openrouter"
-                          type="button"
-                          className={active === 'openrouter' ? 'primary-btn' : 'secondary-btn'}
-                          onClick={() => selectProvider('openrouter')}
-                        >
-                          {active === 'openrouter' ? 'Active' : 'Use OpenRouter'}
-                        </button>
-                        <button
-                          type="button"
-                          className="secondary-btn"
-                          disabled={oauthBusy}
-                          onClick={() => void handleDisconnectOpenRouter()}
-                          title="Disconnect OpenRouter"
-                        >
-                          <Unlink size={13} />
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        id="btn-connect-openrouter"
-                        type="button"
-                        className="primary-btn"
-                        disabled={oauthBusy}
-                        onClick={() => void handleConnectOpenRouter()}
-                      >
-                        <ExternalLink size={13} />
-                        <span>{oauthBusy ? 'Waiting for browser…' : 'Sign in with OpenRouter'}</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-                {oauthNotice && (
-                  <div className={oauthNotice.ok ? 'ai-notice' : 'ai-error'}>{oauthNotice.text}</div>
-                )}
-              </div>
-
-              {/* 3. Direct API Keys & OpenAI-Compatible Endpoints (Collapsible BYOK) */}
-              <div className="field-group">
-                <button
-                  type="button"
-                  className="disclosure-toggle"
-                  onClick={() => setShowByok((v) => !v)}
-                >
-                  {showByok ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                  <KeyRound size={12} />
-                  <span>Direct API Keys &amp; Custom Endpoints (Gemini, Claude, OpenAI, Custom API)</span>
-                </button>
-
-                {showByok && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
-                    <div className="provider-pills">
-                      {BYOK_PROVIDERS.map((id) => (
-                        <button
-                          key={id}
-                          id={`btn-provider-${id}`}
-                          type="button"
-                          className={`provider-pill ${active === id ? 'is-active' : ''}`}
-                          onClick={() => selectProvider(id)}
-                        >
-                          <span>{PROVIDER_CATALOG[id].shortLabel}</span>
-                          {draft.keychainStatus?.[id] && (
-                            <Lock
-                              size={10}
-                              style={{ marginLeft: 5, opacity: 0.75, verticalAlign: '-1px' }}
-                            />
-                          )}
+                          <span className="theme-swatch-name">{t.label}</span>
                         </button>
                       ))}
                     </div>
+                  </div>
 
-                    {active === 'openai-compat' && (
-                      <div className="modal-form-grid-2">
-                        <div className="field-group">
-                          <label className="field-label" htmlFor="input-custom-base-url">
-                            Custom Base URL
-                          </label>
-                          <input
-                            id="input-custom-base-url"
-                            type="url"
-                            className="studio-input"
-                            placeholder="https://api.deepseek.com/v1"
-                            value={draft.customBaseUrl || ''}
-                            onChange={(e) =>
-                              updateDraft((prev) => ({
-                                ...prev,
-                                customBaseUrl: e.target.value,
-                              }))
-                            }
-                          />
-                        </div>
+                  <div className="field-group" style={{ marginTop: 14 }}>
+                    <label className="field-label">Editor Typeface</label>
+                    <div className="provider-pills">
+                      {FONT_OPTIONS.map((f) => (
+                        <button
+                          key={f.id}
+                          id={`btn-settings-font-${f.id}`}
+                          type="button"
+                          className={`provider-pill ${prefs.font === f.id ? 'is-active' : ''}`}
+                          onClick={() => onUpdatePrefs({ font: f.id })}
+                          title={f.sample}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-                        <div className="field-group">
-                          <label className="field-label" htmlFor="input-compat-model-id">
-                            Model ID
-                          </label>
-                          <input
-                            id="input-compat-model-id"
-                            type="text"
-                            list="compat-model-presets"
-                            className="studio-input"
-                            placeholder="deepseek-chat, llama-3.3-70b-versatile…"
-                            value={draft.customModel ?? draft.models['openai-compat'] ?? ''}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              updateDraft((prev) => ({
-                                ...prev,
-                                customModel: val,
-                                models: { ...prev.models, 'openai-compat': val },
-                              }));
-                            }}
-                          />
-                          <datalist id="compat-model-presets">
-                            {PROVIDER_CATALOG['openai-compat'].models.map((m) => (
-                              <option key={m} value={m} />
-                            ))}
-                          </datalist>
+                  <div className="modal-form-grid-2" style={{ marginTop: 14 }}>
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="input-editor-font-size">
+                        Font Size ({prefs.fontSize}px)
+                      </label>
+                      <input
+                        id="input-editor-font-size"
+                        type="range"
+                        min={13}
+                        max={22}
+                        step={1}
+                        value={Math.min(22, Math.max(13, prefs.fontSize))}
+                        onChange={(e) => onUpdatePrefs({ fontSize: parseInt(e.target.value, 10) })}
+                      />
+                    </div>
+
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="input-speaking-wpm">
+                        AV Speaking Pace ({prefs.speakingWpm} WPM)
+                      </label>
+                      <input
+                        id="input-speaking-wpm"
+                        type="range"
+                        min={110}
+                        max={185}
+                        step={5}
+                        value={prefs.speakingWpm}
+                        onChange={(e) =>
+                          onUpdatePrefs({ speakingWpm: parseInt(e.target.value, 10) })
+                        }
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="settings-card">
+                  <div className="field-label" style={{ marginBottom: 10 }}>
+                    Editor Craft
+                  </div>
+                  <div className="settings-toggle-grid">
+                    <label className="settings-toggle-row">
+                      <input
+                        id="chk-live-fountain-layout"
+                        type="checkbox"
+                        checked={prefs.liveFountainLayout ?? true}
+                        onChange={(e) => onUpdatePrefs({ liveFountainLayout: e.target.checked })}
+                      />
+                      <div>
+                        <div className="settings-toggle-title">Live Screenplay Margins</div>
+                        <div className="settings-toggle-sub">
+                          Indent Fountain dialogue &amp; characters directly in the editor
                         </div>
                       </div>
-                    )}
+                    </label>
 
-                    {BYOK_PROVIDERS.includes(active) && (
-                      <div className="field-group">
-                        <div className="ai-section-header">
-                          <label className="field-label" htmlFor="input-api-key" style={{ margin: 0 }}>
-                            {catalog.label} Key
-                            {active === 'openai-compat' ? ' (optional for local servers)' : ''}
-                          </label>
-                          {activeKeyInKeychain && (
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 6,
-                              }}
-                            >
-                              <span className="local-tool-badge is-ready">
-                                <Lock size={10} />
-                                <span>
-                                  {inTauri ? 'Stored in OS Keychain' : 'Saved in Session'}
-                                </span>
-                              </span>
-                              <button
-                                type="button"
-                                className="text-link-btn"
-                                onClick={() => void handleDeleteByokKey(active)}
-                                title="Remove stored API key"
-                                style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}
-                              >
-                                <Trash2 size={11} />
-                                <span>Remove</span>
-                              </button>
-                            </span>
-                          )}
+                    <label className="settings-toggle-row">
+                      <input
+                        id="chk-smart-typography"
+                        type="checkbox"
+                        checked={Boolean(prefs.smartTypography)}
+                        onChange={(e) => onUpdatePrefs({ smartTypography: e.target.checked })}
+                      />
+                      <div>
+                        <div className="settings-toggle-title">Smart Typography (—, …)</div>
+                        <div className="settings-toggle-sub">
+                          Convert -- to em-dash and ... to ellipsis as you type
                         </div>
+                      </div>
+                    </label>
+
+                    <label className="settings-toggle-row">
+                      <input
+                        id="chk-inline-ai-trigger"
+                        type="checkbox"
+                        checked={prefs.inlineAiTrigger !== false}
+                        onChange={(e) => onUpdatePrefs({ inlineAiTrigger: e.target.checked })}
+                      />
+                      <div>
+                        <div className="settings-toggle-title">Inline /ai &amp; +++ Canvas Prompt</div>
+                        <div className="settings-toggle-sub">
+                          Type /ai or +++ on a blank line to open a quick Co-Editor bar
+                        </div>
+                      </div>
+                    </label>
+
+                    <label className="settings-toggle-row">
+                      <input
+                        id="chk-include-nonprinting-fountain"
+                        type="checkbox"
+                        checked={Boolean(prefs.includeNonPrintingFountain)}
+                        onChange={(e) =>
+                          onUpdatePrefs({ includeNonPrintingFountain: e.target.checked })
+                        }
+                      />
+                      <div>
+                        <div className="settings-toggle-title">Show Fountain Notes in Export</div>
+                        <div className="settings-toggle-sub">
+                          Include # sections, = synopses, and [[notes]] in preview &amp; PDF
+                        </div>
+                      </div>
+                    </label>
+
+                    <label className="settings-toggle-row">
+                      <input
+                        type="checkbox"
+                        checked={prefs.showAuthorship}
+                        onChange={(e) => onUpdatePrefs({ showAuthorship: e.target.checked })}
+                      />
+                      <div>
+                        <div className="settings-toggle-title">AI &amp; Paste Authorship Marks</div>
+                        <div className="settings-toggle-sub">
+                          Subtle gutter indicator distinguishing AI or pasted passages
+                        </div>
+                      </div>
+                    </label>
+
+                    <label className="settings-toggle-row">
+                      <input
+                        type="checkbox"
+                        checked={prefs.autoFadeChrome}
+                        onChange={(e) => onUpdatePrefs({ autoFadeChrome: e.target.checked })}
+                      />
+                      <div>
+                        <div className="settings-toggle-title">Fade Toolbars While Typing</div>
+                        <div className="settings-toggle-sub">
+                          Quietly dim surrounding chrome until your pointer moves
+                        </div>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 2. AI CO-EDITOR (PROGRESSIVE DISCLOSURE) */}
+            {activeTab === 'ai' && (
+              <div className="settings-section-stack">
+                <div className="settings-pane-header">
+                  <div>
+                    <h3 className="settings-pane-title">AI Co-Editor</h3>
+                    <p className="settings-pane-desc">
+                      Connect one provider—cloud OAuth, your own API key, or a local CLI/LLM.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Single Calm Active Provider Card */}
+                <div className="settings-card">
+                  <div className="settings-card-row">
+                    <div className="settings-card-info">
+                      <div className="settings-card-title">
+                        <span>{activeMeta.label}</span>
+                        <span
+                          className={`settings-status-pill ${isProviderReady ? 'is-live' : ''}`}
+                        >
+                          {isProviderReady ? 'Connected' : 'Setup Needed'}
+                        </span>
+                      </div>
+                      <div className="settings-card-sub">
+                        Model: <code>{currentModelValue || 'Default'}</code>
+                        {isOpenRouter && draft.openrouterLabel ? ` · ${draft.openrouterLabel}` : ''}
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        onClick={() => void handleTest()}
+                        disabled={testing}
+                      >
+                        {testing ? 'Testing…' : 'Test'}
+                      </button>
+                      <button
+                        id="btn-switch-ai-provider"
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => setSwitcherOpen((v) => !v)}
+                      >
+                        {switcherOpen ? 'Close Picker' : 'Switch Provider'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {testResult && (
+                    <div
+                      className={`settings-inline-banner ${testResult.ok ? 'is-ok' : 'is-warn'}`}
+                    >
+                      {testResult.ok && <CheckCircle2 size={13} />}
+                      <span>{testResult.text}</span>
+                    </div>
+                  )}
+
+                  {/* Collapsible 3-Group Provider Switcher */}
+                  {switcherOpen && (
+                    <div className="ai-switcher-drawer">
+                      <div className="provider-pills" style={{ marginBottom: 10 }}>
+                        <button
+                          type="button"
+                          className={`provider-pill ${pickerGroup === 'cloud' ? 'is-active' : ''}`}
+                          onClick={() => setPickerGroup('cloud')}
+                        >
+                          <ExternalLink size={11} />
+                          <span>One-Click Cloud</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`provider-pill ${pickerGroup === 'key' ? 'is-active' : ''}`}
+                          onClick={() => setPickerGroup('key')}
+                        >
+                          <KeyRound size={11} />
+                          <span>API Key (BYOK)</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`provider-pill ${pickerGroup === 'local' ? 'is-active' : ''}`}
+                          onClick={() => setPickerGroup('local')}
+                        >
+                          <Terminal size={11} />
+                          <span>Local CLI / LLM</span>
+                        </button>
+                      </div>
+
+                      {pickerGroup === 'cloud' && (
+                        <div className="settings-card-row">
+                          <div className="settings-card-info">
+                            <div className="settings-card-title">OpenRouter (100+ Models)</div>
+                            <div className="settings-card-sub">
+                              One-click browser login for Claude, GPT, Gemini, and DeepSeek.
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            disabled={oauthBusy}
+                            onClick={() =>
+                              inTauri
+                                ? void handleOpenRouterConnect()
+                                : selectProvider('openrouter')
+                            }
+                          >
+                            {oauthBusy ? 'Signing in…' : 'Use OpenRouter'}
+                          </button>
+                        </div>
+                      )}
+
+                      {pickerGroup === 'key' && (
+                        <div className="provider-pills">
+                          {BYOK_PROVIDERS.map((pid) => (
+                            <button
+                              key={pid}
+                              type="button"
+                              className={`provider-pill ${active === pid ? 'is-active' : ''}`}
+                              onClick={() => selectProvider(pid)}
+                            >
+                              {PROVIDER_CATALOG[pid].label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {pickerGroup === 'local' && (
+                        <div>
+                          <div className="local-tools-compact-grid">
+                            {LOCAL_AI_IDS.map((pid) => {
+                              const tool = toolsReport?.tools.find((t) => t.id === pid);
+                              const ready = Boolean(tool?.ready || tool?.installed);
+                              return (
+                                <button
+                                  key={pid}
+                                  type="button"
+                                  className={`local-tool-mini ${active === pid ? 'is-active' : ''} ${ready ? 'is-ready' : ''}`}
+                                  onClick={() => selectProvider(pid)}
+                                >
+                                  <span className="local-tool-mini-name">
+                                    {PROVIDER_CATALOG[pid].label}
+                                  </span>
+                                  <span className="local-tool-mini-status">
+                                    {tool?.ready
+                                      ? 'Ready'
+                                      : tool?.installed
+                                        ? 'Installed'
+                                        : 'Not found'}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <button
+                            type="button"
+                            className="text-link-btn"
+                            style={{ marginTop: 8, fontSize: 11.5 }}
+                            onClick={() => void runScan()}
+                            disabled={scanning}
+                          >
+                            {scanning ? 'Scanning local tools…' : 'Rescan local CLIs & servers'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Credential Setup (only for active provider) */}
+                {isOpenRouter && (
+                  <div className="settings-card">
+                    <div className="settings-card-row">
+                      <div className="settings-card-info">
+                        <div className="settings-card-title">
+                          <Lock size={13} />
+                          <span>OpenRouter Sign-In</span>
+                        </div>
+                        <div className="settings-card-sub">
+                          {draft.openrouterConnected
+                            ? `Signed in via browser OAuth (${draft.openrouterLabel || 'Keychain'}).`
+                            : 'Sign in with one click or paste an OpenRouter key below.'}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        {draft.openrouterConnected ? (
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            disabled={oauthBusy}
+                            onClick={() => void handleOpenRouterDisconnect()}
+                          >
+                            <Unlink size={12} />
+                            <span>Disconnect</span>
+                          </button>
+                        ) : (
+                          inTauri && (
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              disabled={oauthBusy}
+                              onClick={() => void handleOpenRouterConnect()}
+                            >
+                              {oauthBusy ? 'Waiting…' : 'Sign in with OpenRouter'}
+                            </button>
+                          )
+                        )}
+                      </div>
+                    </div>
+                    {oauthNotice && (
+                      <div
+                        className={`settings-inline-banner ${oauthNotice.ok ? 'is-ok' : 'is-warn'}`}
+                      >
+                        {oauthNotice.text}
+                      </div>
+                    )}
+                    {!draft.openrouterConnected && (
+                      <div className="field-group" style={{ marginTop: 10 }}>
+                        <label className="field-label" htmlFor="input-api-key">
+                          Or paste OpenRouter API Key
+                        </label>
                         <input
                           id="input-api-key"
-                          type="password"
                           className="studio-input"
-                          placeholder={
-                            activeKeyInKeychain
-                              ? inTauri
-                                ? 'Stored in OS Keychain — paste new key to replace'
-                                : 'Saved — paste new key to replace'
-                              : catalog.placeholder
-                          }
-                          value={draft.keys[active] || ''}
+                          type="password"
+                          placeholder={activeMeta.placeholder}
+                          value={draft.keys.openrouter || ''}
                           onChange={(e) =>
                             updateDraft((prev) => ({
                               ...prev,
-                              keys: { ...prev.keys, [active]: e.target.value },
+                              keys: { ...prev.keys, openrouter: e.target.value },
                             }))
                           }
+                          onBlur={() => void persistAIDraft(draftRef.current, 'Key saved')}
                         />
-                        <span className="field-help">
-                          {inTauri
-                            ? 'API keys are encrypted in your OS Keychain and never written to plain localStorage.'
-                            : 'Browser preview keeps keys in session storage; use the desktop app for OS Keychain encryption.'}
-                        </span>
                       </div>
                     )}
                   </div>
                 )}
-              </div>
 
-              {/* 4. Active Provider Config + Test Connection */}
-              <div className="active-ai-bar">
-                <div className="ai-section-header">
-                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-primary)' }}>
-                    Active Co-Editor: {catalog.label}
-                    {resolvedActiveModel && resolvedActiveModel !== 'default'
-                      ? ` · ${resolvedActiveModel}`
-                      : ''}
-                  </span>
-                  {(catalog.kind === 'cli' || catalog.kind === 'local-server') && (
-                    <button
-                      type="button"
-                      className="text-link-btn"
-                      onClick={() => setShowAdvancedLocal((v) => !v)}
-                    >
-                      {showAdvancedLocal ? 'Hide path/endpoint' : 'Custom path/endpoint'}
-                    </button>
-                  )}
-                </div>
-
-                {supportsLiveCatalog ? (
-                  <div className="live-model-picker">
-                    <div className="live-model-header">
-                      <div className="live-model-header-left">
-                        <span className="field-label" style={{ margin: 0 }}>
-                          Model
-                        </span>
-                        <span className="live-model-meta">
-                          {loadingModels
-                            ? 'Refreshing live catalog…'
-                            : liveCatalogForActive.length > 0
-                              ? `${liveCatalogForActive.length} live models`
-                              : 'Curated presets'}
-                        </span>
+                {isApiKeyProvider && !isOpenRouter && (
+                  <div className="settings-card">
+                    {isCustomCompat && (
+                      <div className="field-group" style={{ marginBottom: 10 }}>
+                        <label className="field-label" htmlFor="input-custom-base-url">
+                          Base URL (OpenAI-Compatible)
+                        </label>
+                        <input
+                          id="input-custom-base-url"
+                          className="studio-input"
+                          type="text"
+                          placeholder="https://api.groq.com/openai/v1"
+                          value={draft.customBaseUrl || ''}
+                          onChange={(e) =>
+                            updateDraft((prev) => ({ ...prev, customBaseUrl: e.target.value }))
+                          }
+                          onBlur={() => void persistAIDraft(draftRef.current, 'Saved')}
+                        />
                       </div>
-                      <div className="live-model-header-actions">
-                        <button
-                          type="button"
-                          className="text-link-btn"
-                          onClick={() => setShowCustomModelInput((v) => !v)}
-                        >
-                          {showCustomModelInput ? 'Hide custom ID' : 'Custom ID'}
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          style={{ height: 24, padding: '0 8px', fontSize: 11 }}
-                          disabled={loadingModels}
-                          onClick={() => void loadLiveModels(active, true)}
-                          title="Refresh live model list from provider"
-                        >
-                          <RefreshCw
-                            size={11}
-                            className={loadingModels ? 'spin-icon' : ''}
-                          />
-                          <span>Refresh</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {modelsError && (
-                      <div className="live-model-error">{modelsError}</div>
                     )}
-
-                    {/* Search + family pills for browsing live models without ever copy-pasting */}
-                    <div className="live-model-search-row">
-                      <Search size={13} className="live-model-search-icon" />
-                      <input
-                        id="input-filter-provider-models"
-                        type="text"
-                        className="live-model-search-input"
-                        placeholder={
-                          active === 'openrouter'
-                            ? 'Search models… e.g. claude, gemini, gpt, deepseek'
-                            : 'Filter models…'
-                        }
-                        value={modelQuery}
-                        onChange={(e) => setModelQuery(e.target.value)}
-                      />
-                      {modelQuery && (
-                        <button
-                          type="button"
-                          className="icon-btn icon-only"
-                          style={{ width: 22, height: 22 }}
-                          onClick={() => setModelQuery('')}
-                          aria-label="Clear model search"
-                        >
-                          <X size={12} />
-                        </button>
-                      )}
-                    </div>
-
-                    {active === 'openrouter' && (
-                      <div className="live-model-family-pills" role="group" aria-label="Filter by provider family">
-                        {(
-                          [
-                            ['all', 'All'],
-                            ['anthropic/', 'Claude'],
-                            ['google/', 'Gemini'],
-                            ['openai/', 'OpenAI'],
-                            ['deepseek/', 'DeepSeek'],
-                            [':free', 'Free'],
-                          ] as const
-                        ).map(([key, label]) => (
+                    <div className="field-group">
+                      <div className="settings-card-row" style={{ marginBottom: 4 }}>
+                        <label className="field-label" htmlFor="input-api-key" style={{ margin: 0 }}>
+                          {activeMeta.label} API Key{' '}
+                          {activeKeyInKeychain && inTauri ? '· Stored in Keychain' : ''}
+                        </label>
+                        {(activeKeyInKeychain || activeHasLocalKey) && (
                           <button
-                            key={key}
                             type="button"
-                            className={`smart-view-pill ${modelFamilyFilter === key ? 'is-active' : ''}`}
-                            onClick={() => setModelFamilyFilter(key)}
+                            className="mini-action"
+                            onClick={() => void handleClearApiKey()}
+                            title="Remove saved API key"
                           >
-                            {label}
+                            <Trash2 size={11} />
                           </button>
-                        ))}
+                        )}
                       </div>
-                    )}
+                      <input
+                        id="input-api-key"
+                        className="studio-input"
+                        type="password"
+                        placeholder={
+                          activeKeyInKeychain
+                            ? '•••••••••••• (saved in OS Keychain — type to replace)'
+                            : activeMeta.placeholder
+                        }
+                        value={draft.keys[active] || ''}
+                        onChange={(e) =>
+                          updateDraft((prev) => ({
+                            ...prev,
+                            keys: { ...prev.keys, [active]: e.target.value },
+                          }))
+                        }
+                        onBlur={() => void persistAIDraft(draftRef.current, 'Key saved')}
+                      />
+                    </div>
+                  </div>
+                )}
 
-                    <div className="live-model-list" role="listbox" aria-label="Available models">
-                      {filteredLiveModels.length === 0 ? (
-                        <div className="live-model-empty">
-                          No matching models. Try clearing the filter or use Custom ID.
+                {/* Model Selector */}
+                <div className="settings-card">
+                  <div className="settings-card-row" style={{ marginBottom: 8 }}>
+                    <label className="field-label" style={{ margin: 0 }}>
+                      Model
+                    </label>
+                    {supportsLiveCatalog && (
+                      <button
+                        type="button"
+                        className="mini-action"
+                        onClick={() => void loadLiveModels(active, true)}
+                        disabled={loadingModels}
+                        title="Refresh live model catalog"
+                      >
+                        <RefreshCw size={12} className={loadingModels ? 'spin' : ''} />
+                      </button>
+                    )}
+                  </div>
+
+                  {supportsLiveCatalog ? (
+                    <>
+                      <div className="live-model-search-row">
+                        <Search size={12} />
+                        <input
+                          id="input-live-model-search"
+                          type="text"
+                          className="live-model-search-input"
+                          placeholder={`Search ${availableModels.length} models…`}
+                          value={modelQuery}
+                          onChange={(e) => setModelQuery(e.target.value)}
+                        />
+                      </div>
+
+                      {modelFamilies.length > 1 && (
+                        <div className="live-model-family-pills" style={{ marginTop: 6 }}>
+                          {modelFamilies.map((fam) => (
+                            <button
+                              key={fam}
+                              type="button"
+                              className={`smart-view-pill ${modelFamilyFilter === fam ? 'is-active' : ''}`}
+                              onClick={() => setModelFamilyFilter(fam)}
+                            >
+                              {fam === 'all' ? 'All' : fam}
+                            </button>
+                          ))}
                         </div>
-                      ) : (
-                        filteredLiveModels.slice(0, 120).map((m) => {
-                          const isSelected = resolvedActiveModel === m.id;
-                          const ctxLabel =
-                            m.contextLength && m.contextLength >= 1_000_000
-                              ? `${(m.contextLength / 1_000_000).toFixed(
-                                  m.contextLength % 1_000_000 === 0 ? 0 : 1
-                                )}M`
-                              : m.contextLength && m.contextLength >= 1000
-                                ? `${Math.round(m.contextLength / 1000)}K`
-                                : null;
+                      )}
+
+                      <div
+                        className="live-model-list"
+                        role="listbox"
+                        aria-label="Available models"
+                        style={{ marginTop: 6, maxHeight: 190 }}
+                      >
+                        {filteredModels.map((m) => {
+                          const isSelected = currentModelValue === m.id;
                           return (
                             <button
                               key={m.id}
                               type="button"
                               role="option"
                               aria-selected={isSelected}
-                              className={`live-model-row ${isSelected ? 'is-selected' : ''}`}
-                              onClick={() => {
-                                setTestResult(null);
-                                updateDraft((prev) => ({
-                                  ...prev,
-                                  customModel:
-                                    active === 'openai-compat' ? m.id : prev.customModel,
-                                  models: { ...prev.models, [active]: m.id },
-                                }));
-                              }}
+                              className={`live-model-option ${isSelected ? 'is-selected' : ''}`}
+                              onClick={() =>
+                                updateDraft(
+                                  (prev) => ({
+                                    ...prev,
+                                    models: { ...prev.models, [active]: m.id },
+                                    ...(isCustomCompat ? { customModel: m.id } : {}),
+                                  }),
+                                  true
+                                )
+                              }
                             >
-                              <div className="live-model-row-main">
-                                <span className="live-model-row-name">{m.name}</span>
-                                {m.name !== m.id && (
-                                  <span className="live-model-row-id">{m.id}</span>
-                                )}
-                              </div>
-                              <div className="live-model-row-right">
-                                {ctxLabel && (
-                                  <span className="live-model-ctx">{ctxLabel}</span>
-                                )}
-                                {isSelected && <Check size={13} />}
-                              </div>
+                              <span className="live-model-option-main">
+                                <span className="live-model-option-label">{m.name}</span>
+                                <span className="live-model-option-id">{m.id}</span>
+                              </span>
+                              {isSelected && <Check size={12} />}
                             </button>
                           );
-                        })
+                        })}
+                      </div>
+                      {modelsError && <div className="settings-inline-error">{modelsError}</div>}
+                    </>
+                  ) : (
+                    <select
+                      id="select-provider-model"
+                      className="studio-select"
+                      value={currentModelValue}
+                      onChange={(e) =>
+                        updateDraft(
+                          (prev) => ({
+                            ...prev,
+                            models: { ...prev.models, [active]: e.target.value },
+                          }),
+                          true
+                        )
+                      }
+                    >
+                      {availableModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                {/* Collapsed Advanced AI Disclosure */}
+                <div className="settings-disclosure">
+                  <button
+                    type="button"
+                    className="settings-disclosure-trigger"
+                    onClick={() => setShowAdvancedAI((v) => !v)}
+                    aria-expanded={showAdvancedAI}
+                  >
+                    {showAdvancedAI ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                    <span>Advanced AI Options (Temperature, Custom Model ID, Local Paths)</span>
+                  </button>
+
+                  {showAdvancedAI && (
+                    <div className="settings-disclosure-body">
+                      <div className="modal-form-grid-2">
+                        <div className="field-group">
+                          <label className="field-label" htmlFor="input-temp">
+                            Creativity / Temperature ({draft.temperature.toFixed(2)})
+                          </label>
+                          <input
+                            id="input-temp"
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            value={draft.temperature}
+                            onChange={(e) =>
+                              updateDraft(
+                                (prev) => ({ ...prev, temperature: parseFloat(e.target.value) }),
+                                true
+                              )
+                            }
+                          />
+                        </div>
+
+                        <div className="field-group">
+                          <label className="field-label" htmlFor="input-custom-model-override">
+                            Custom Model ID Override
+                          </label>
+                          <input
+                            id="input-custom-model-override"
+                            className="studio-input"
+                            type="text"
+                            placeholder="e.g. anthropic/claude-sonnet-4.6"
+                            value={draft.models[active] || ''}
+                            onChange={(e) =>
+                              updateDraft((prev) => ({
+                                ...prev,
+                                models: { ...prev.models, [active]: e.target.value },
+                              }))
+                            }
+                            onBlur={() => void persistAIDraft(draftRef.current, 'Saved')}
+                          />
+                        </div>
+                      </div>
+
+                      {isLocalCli && (
+                        <div className="field-group" style={{ marginTop: 10 }}>
+                          <label className="field-label" htmlFor="input-cli-path">
+                            CLI Binary Path Override
+                          </label>
+                          <input
+                            id="input-cli-path"
+                            className="studio-input"
+                            type="text"
+                            placeholder={activeLocalTool?.path || activeMeta.shortLabel}
+                            value={draft.cliPaths?.[active] || ''}
+                            onChange={(e) =>
+                              updateDraft((prev) => ({
+                                ...prev,
+                                cliPaths: { ...(prev.cliPaths || {}), [active]: e.target.value },
+                              }))
+                            }
+                            onBlur={() => void persistAIDraft(draftRef.current, 'Saved')}
+                          />
+                        </div>
+                      )}
+
+                      {isLocalServer && (
+                        <div className="field-group" style={{ marginTop: 10 }}>
+                          <label className="field-label" htmlFor="input-local-endpoint">
+                            Local Server Endpoint URL
+                          </label>
+                          <input
+                            id="input-local-endpoint"
+                            className="studio-input"
+                            type="text"
+                            placeholder={
+                              active === 'ollama'
+                                ? 'http://127.0.0.1:11434'
+                                : 'http://127.0.0.1:1234'
+                            }
+                            value={
+                              active === 'ollama'
+                                ? draft.localEndpoints?.ollama || ''
+                                : draft.localEndpoints?.lmstudio || ''
+                            }
+                            onChange={(e) =>
+                              updateDraft((prev) => ({
+                                ...prev,
+                                localEndpoints: {
+                                  ...(prev.localEndpoints || {}),
+                                  ...(active === 'ollama'
+                                    ? { ollama: e.target.value }
+                                    : { lmstudio: e.target.value }),
+                                },
+                              }))
+                            }
+                            onBlur={() => void persistAIDraft(draftRef.current, 'Saved')}
+                          />
+                        </div>
                       )}
                     </div>
-
-                    {showCustomModelInput && (
-                      <div className="field-group" style={{ marginTop: 8 }}>
-                        <label className="field-label" htmlFor="input-custom-model-override">
-                          Custom Model ID
-                        </label>
-                        <input
-                          id="input-custom-model-override"
-                          type="text"
-                          className="studio-input"
-                          placeholder={`e.g. ${modelOptions[0] || 'anthropic/claude-sonnet-5.6'}`}
-                          value={
-                            active === 'openai-compat'
-                              ? draft.customModel ?? draft.models['openai-compat'] ?? ''
-                              : draft.models[active] || ''
-                          }
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            setTestResult(null);
-                            updateDraft((prev) => ({
-                              ...prev,
-                              customModel:
-                                active === 'openai-compat' ? raw : prev.customModel,
-                              models: {
-                                ...prev.models,
-                                [active]: raw.trim()
-                                  ? raw
-                                  : allProviderModelEntries[0]?.id ||
-                                    catalog.models[0] ||
-                                    'default',
-                              },
-                            }));
-                          }}
-                        />
-                      </div>
-                    )}
-
-                    <div className="field-group" style={{ marginTop: 10 }}>
-                      <label className="field-label" htmlFor="input-temp">
-                        Temperature ({draft.temperature.toFixed(2)})
-                      </label>
-                      <input
-                        id="input-temp"
-                        type="range"
-                        min={0.1}
-                        max={1.0}
-                        step={0.05}
-                        value={draft.temperature}
-                        onChange={(e) =>
-                          updateDraft((prev) => ({
-                            ...prev,
-                            temperature: parseFloat(e.target.value),
-                          }))
-                        }
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    <div className="modal-form-grid-2">
-                      <div className="field-group">
-                        <label className="field-label" htmlFor="select-provider-model">
-                          Model Preset
-                        </label>
-                        <select
-                          id="select-provider-model"
-                          className="studio-select"
-                          value={draft.models[active] || modelOptions[0] || 'default'}
-                          onChange={(e) => {
-                            setTestResult(null);
-                            updateDraft((prev) => ({
-                              ...prev,
-                              models: { ...prev.models, [active]: e.target.value },
-                            }));
-                          }}
-                        >
-                          {modelOptions.map((m) => (
-                            <option key={m} value={m}>
-                              {m === 'default' ? 'CLI default model' : m}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div className="field-group">
-                        <label className="field-label" htmlFor="input-temp">
-                          Temperature ({draft.temperature.toFixed(2)})
-                        </label>
-                        <input
-                          id="input-temp"
-                          type="range"
-                          min={0.1}
-                          max={1.0}
-                          step={0.05}
-                          value={draft.temperature}
-                          onChange={(e) =>
-                            updateDraft((prev) => ({
-                              ...prev,
-                              temperature: parseFloat(e.target.value),
-                            }))
-                          }
-                        />
-                      </div>
-                    </div>
-
-                    {supportsCustomModel && (
-                      <div className="field-group">
-                        <label className="field-label" htmlFor="input-custom-model-override">
-                          Custom Model ID{' '}
-                          <span style={{ color: 'var(--ink-muted)', fontWeight: 400 }}>
-                            (optional override)
-                          </span>
-                        </label>
-                        <input
-                          id="input-custom-model-override"
-                          type="text"
-                          className="studio-input"
-                          placeholder={`e.g. ${modelOptions[0] || 'llama3.3'}`}
-                          value={
-                            catalog.models.includes(draft.models[active] || '') &&
-                            !(detectedToolForActive?.models || []).includes(
-                              draft.models[active] || ''
-                            )
-                              ? ''
-                              : modelOptions.includes(draft.models[active] || '') &&
-                                  (catalog.models.includes(draft.models[active] || '') ||
-                                    (detectedToolForActive?.models || []).includes(
-                                      draft.models[active] || ''
-                                    ))
-                                ? ''
-                                : draft.models[active] || ''
-                          }
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            updateDraft((prev) => ({
-                              ...prev,
-                              models: {
-                                ...prev.models,
-                                [active]: raw.trim()
-                                  ? raw
-                                  : detectedToolForActive?.models?.[0] ||
-                                    catalog.models[0] ||
-                                    'default',
-                              },
-                            }));
-                          }}
-                        />
-                      </div>
-                    )}
-                  </>
-                )}
-
-                {showAdvancedLocal && catalog.kind === 'cli' && (
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="input-cli-path">
-                      Custom Executable Path (optional override)
-                    </label>
-                    <input
-                      id="input-cli-path"
-                      type="text"
-                      className="studio-input"
-                      placeholder={detectedToolForActive?.path || '/opt/homebrew/bin/...'}
-                      value={draft.cliPaths?.[active] || ''}
-                      onChange={(e) =>
-                        updateDraft((prev) => ({
-                          ...prev,
-                          cliPaths: { ...(prev.cliPaths || {}), [active]: e.target.value },
-                        }))
-                      }
-                    />
-                  </div>
-                )}
-
-                {showAdvancedLocal && catalog.kind === 'local-server' && (
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="input-local-endpoint">
-                      Local Server URL
-                    </label>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <input
-                        id="input-local-endpoint"
-                        type="text"
-                        className="studio-input"
-                        placeholder={
-                          active === 'ollama'
-                            ? 'http://127.0.0.1:11434'
-                            : 'http://127.0.0.1:1234'
-                        }
-                        value={
-                          active === 'ollama'
-                            ? draft.localEndpoints?.ollama || 'http://127.0.0.1:11434'
-                            : draft.localEndpoints?.lmstudio || 'http://127.0.0.1:1234'
-                        }
-                        onChange={(e) =>
-                          updateDraft((prev) => ({
-                            ...prev,
-                            localEndpoints: {
-                              ...(prev.localEndpoints || {}),
-                              [active === 'ollama' ? 'ollama' : 'lmstudio']: e.target.value,
-                            },
-                          }))
-                        }
-                      />
-                      <button
-                        type="button"
-                        className="secondary-btn"
-                        disabled={scanning}
-                        onClick={() => void runScan()}
-                        style={{ flexShrink: 0 }}
-                      >
-                        <RefreshCw size={12} />
-                        <span>Probe</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                  <button
-                    id="btn-test-ai"
-                    type="button"
-                    className="secondary-btn"
-                    disabled={testing || savingAI}
-                    onClick={() => void handleTest()}
-                  >
-                    <KeyRound size={13} />
-                    <span>{testing ? 'Testing…' : 'Test Connection'}</span>
-                  </button>
-                  {testResult && (
-                    <span
-                      style={{
-                        fontSize: 12,
-                        color: testResult.ok ? 'var(--diff-add-ink)' : 'var(--diff-del-ink)',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 5,
-                      }}
-                    >
-                      {testResult.ok && <CheckCircle2 size={14} />}
-                      {testResult.text}
-                    </span>
                   )}
                 </div>
               </div>
+            )}
 
-              <hr
-                style={{
-                  border: 'none',
-                  borderTop: '1px solid var(--border-hairline)',
-                  margin: '4px 0',
-                }}
-              />
+            {/* 3. PUBLISHING (CONNECTIONS) */}
+            {activeTab === 'connections' && (
+              <div className="settings-section-stack">
+                <div className="settings-pane-header">
+                  <div>
+                    <h3 className="settings-pane-title">Publishing Destinations</h3>
+                    <p className="settings-pane-desc">
+                      Connect Ghost, WordPress, GitHub, or Google Docs for one-click publishing.
+                    </p>
+                  </div>
+                </div>
+                <ConnectionsTab
+                  connections={connections}
+                  onUpdateConnections={onUpdateConnections}
+                  ghTool={toolsReport?.tools.find((t) => t.id === 'gh')}
+                  onRescanTools={() => void runScan()}
+                />
+              </div>
+            )}
 
-              {/* 5. Theme & Typography */}
-              <div className="field-group">
-                <label className="field-label">Minimal Theme</label>
-                <div className="theme-swatch-grid">
-                  {(
-                    [
-                      { id: 'paper', label: 'Paper', bg: '#faf9f6', ink: '#1a1a18' },
-                      { id: 'light', label: 'Light', bg: '#ffffff', ink: '#141414' },
-                      { id: 'graphite', label: 'Graphite', bg: '#1a1a1a', ink: '#e8e8e5' },
-                      { id: 'midnight', label: 'Midnight', bg: '#0d0d0d', ink: '#e0e0dc' },
-                    ] as const
-                  ).map((t) => (
+            {/* 4. BACKUPS */}
+            {activeTab === 'backup' && (
+              <div className="settings-section-stack">
+                <div className="settings-pane-header">
+                  <div>
+                    <h3 className="settings-pane-title">Backups &amp; Snapshots</h3>
+                    <p className="settings-pane-desc">
+                      Automatic local revision snapshots and optional encrypted cloud vaults.
+                    </p>
+                  </div>
+                </div>
+                <BackupSettingsPanel
+                  rootPath={rootPath}
+                  backupConfig={backupConfig}
+                  connections={connections}
+                  gitStatus={gitStatus}
+                  onUpdateBackupConfig={onUpdateBackupConfig}
+                  onOpenConnections={() => setActiveTab('connections')}
+                  onOpenHistory={onOpenHistory}
+                />
+              </div>
+            )}
+
+            {/* 5. MOBILE COMPANION */}
+            {activeTab === 'remote' && (
+              <div className="settings-section-stack">
+                <div className="settings-pane-header">
+                  <div>
+                    <h3 className="settings-pane-title">Mobile Companion</h3>
+                    <p className="settings-pane-desc">
+                      Pair your phone over Wi-Fi or Tailscale for remote writing and Phone-as-Prompter.
+                    </p>
+                  </div>
+                </div>
+                <RemoteAccessTab
+                  rootPath={rootPath}
+                  config={remoteConfig}
+                  onUpdateConfig={onUpdateRemoteConfig}
+                />
+              </div>
+            )}
+
+            {/* 6. AGENTS (MCP) */}
+            {activeTab === 'mcp' && <McpSettingsPanel rootPath={rootPath} />}
+
+            {/* 7. ABOUT & UPDATES */}
+            {activeTab === 'about' && (
+              <div className="settings-section-stack">
+                <div className="settings-pane-header">
+                  <div>
+                    <h3 className="settings-pane-title">About &amp; Updates</h3>
+                    <p className="settings-pane-desc">
+                      Local-first studio for prose, screenplays, and spoken video scripts.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="settings-card">
+                  <div className="settings-card-row">
+                    <div className="settings-card-info">
+                      <div className="settings-card-title">
+                        <span>Cadence Studio</span>
+                        <span className="settings-status-pill is-live">
+                          v{releaseInfo?.currentVersion || '2.1.0'}
+                        </span>
+                      </div>
+                      <div className="settings-card-sub">
+                        Workspace: <code>{rootPath || 'Browser local storage'}</code>
+                      </div>
+                    </div>
+
                     <button
-                      key={t.id}
+                      id="btn-check-updates"
                       type="button"
-                      className={`theme-swatch-btn ${prefs.theme === t.id ? 'is-selected' : ''}`}
-                      onClick={() => onUpdatePrefs({ theme: t.id })}
+                      className="btn btn-primary"
+                      disabled={checkingUpdate}
+                      onClick={() => void handleCheckUpdates()}
                     >
-                      <span className="theme-swatch-chip" style={{ background: t.bg, color: t.ink }}>
-                        Aa
+                      <RefreshCw size={12} className={checkingUpdate ? 'spin' : ''} />
+                      <span>{checkingUpdate ? 'Checking…' : 'Check for Updates'}</span>
+                    </button>
+                  </div>
+
+                  {updateError && <div className="settings-inline-error">{updateError}</div>}
+
+                  {releaseInfo && (
+                    <div
+                      className={`settings-inline-banner ${releaseInfo.hasUpdate ? 'is-warn' : 'is-ok'}`}
+                      style={{ marginTop: 10, justifyContent: 'space-between' }}
+                    >
+                      <span>
+                        {releaseInfo.hasUpdate
+                          ? `Cadence v${releaseInfo.latestVersion} is available!`
+                          : `You're up to date (latest: v${releaseInfo.latestVersion}).`}
                       </span>
-                      <span className="theme-swatch-name">{t.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="field-group">
-                <label className="field-label">Editor Typeface</label>
-                <div className="provider-pills">
-                  {FONT_OPTIONS.map((f) => (
-                    <button
-                      key={f.id}
-                      id={`btn-settings-font-${f.id}`}
-                      type="button"
-                      className={`provider-pill ${prefs.font === f.id ? 'is-active' : ''}`}
-                      onClick={() => onUpdatePrefs({ font: f.id })}
-                      title={f.sample}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="modal-form-grid-2">
-                <div className="field-group">
-                  <label className="field-label" htmlFor="input-editor-font-size">
-                    Editor Font Size ({prefs.fontSize}px)
-                  </label>
-                  <input
-                    id="input-editor-font-size"
-                    type="range"
-                    min={13}
-                    max={22}
-                    step={1}
-                    value={Math.min(22, Math.max(13, prefs.fontSize))}
-                    onChange={(e) => onUpdatePrefs({ fontSize: parseInt(e.target.value, 10) })}
-                  />
+                      <a
+                        href={releaseInfo.releaseUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn btn-ghost"
+                        style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                      >
+                        <Download size={11} />
+                        <span>{releaseInfo.hasUpdate ? 'Download Release' : 'Release Notes'}</span>
+                      </a>
+                    </div>
+                  )}
                 </div>
 
-                <div className="field-group">
-                  <label className="field-label" htmlFor="input-speaking-wpm">
-                    AV Speaking Pace ({prefs.speakingWpm} WPM)
-                  </label>
-                  <input
-                    id="input-speaking-wpm"
-                    type="range"
-                    min={110}
-                    max={185}
-                    step={5}
-                    value={prefs.speakingWpm}
-                    onChange={(e) => onUpdatePrefs({ speakingWpm: parseInt(e.target.value, 10) })}
-                  />
-                </div>
+                {integrationTools.length > 0 && (
+                  <div className="settings-card">
+                    <div className="settings-card-title" style={{ marginBottom: 8 }}>
+                      <Cpu size={13} />
+                      <span>Detected Local Export &amp; Git Tools</span>
+                    </div>
+                    <div className="local-tools-compact-grid">
+                      {integrationTools.map((t) => (
+                        <div
+                          key={t.id}
+                          className={`local-tool-mini ${t.installed ? 'is-ready' : ''}`}
+                        >
+                          <span className="local-tool-mini-name">{t.label}</span>
+                          <span className="local-tool-mini-status">
+                            {t.installed ? t.version || 'Installed' : 'Optional'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
-
-              {/* Editor & Screenplay Craft Toggles */}
-              <div
-                className="modal-form-grid-2"
-                style={{ fontSize: 12.5, rowGap: 10, paddingTop: 2 }}
-              >
-                <label
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}
-                >
-                  <input
-                    id="chk-live-fountain-layout"
-                    type="checkbox"
-                    checked={prefs.liveFountainLayout ?? true}
-                    onChange={(e) => onUpdatePrefs({ liveFountainLayout: e.target.checked })}
-                  />
-                  <span>Live Screenplay Margins</span>
-                </label>
-
-                <label
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}
-                >
-                  <input
-                    id="chk-smart-typography"
-                    type="checkbox"
-                    checked={Boolean(prefs.smartTypography)}
-                    onChange={(e) => onUpdatePrefs({ smartTypography: e.target.checked })}
-                  />
-                  <span>Smart Typography (—, …)</span>
-                </label>
-
-                <label
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}
-                >
-                  <input
-                    id="chk-include-nonprinting-fountain"
-                    type="checkbox"
-                    checked={Boolean(prefs.includeNonPrintingFountain)}
-                    onChange={(e) =>
-                      onUpdatePrefs({ includeNonPrintingFountain: e.target.checked })
-                    }
-                  />
-                  <span>Include Non-Printing Fountain Notes in Preview/Export</span>
-                </label>
-
-                <label
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={prefs.showAuthorship}
-                    onChange={(e) => onUpdatePrefs({ showAuthorship: e.target.checked })}
-                  />
-                  <span>Show AI Authorship gutter marks</span>
-                </label>
-
-                <label
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={prefs.autoFadeChrome}
-                    onChange={(e) => onUpdatePrefs({ autoFadeChrome: e.target.checked })}
-                  />
-                  <span>Fade toolbars while typing</span>
-                </label>
-              </div>
-            </>
-          )}
-
-          {activeTab === 'connections' && (
-            <ConnectionsTab
-              connections={connections}
-              onUpdateConnections={onUpdateConnections}
-              ghTool={toolsReport?.tools.find((t) => t.id === 'gh')}
-              onRescanTools={() => void runScan()}
-            />
-          )}
-
-          {activeTab === 'backup' && (
-            <BackupSettingsPanel
-              rootPath={rootPath}
-              backupConfig={backupConfig}
-              connections={connections}
-              gitStatus={gitStatus}
-              onUpdateBackupConfig={onUpdateBackupConfig}
-              onOpenConnections={() => handleSwitchTab('connections')}
-              onOpenHistory={onOpenHistory}
-            />
-          )}
-
-          {activeTab === 'remote' && (
-            <RemoteAccessTab
-              rootPath={rootPath}
-              config={remoteConfig}
-              onUpdateConfig={onUpdateRemoteConfig}
-            />
-          )}
-        </div>
-
-        <div className="modal-footer" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-            {aiDirty
-              ? 'Changes save automatically when switching tabs or closing.'
-              : inTauri
-                ? 'BYOK keys are stored in OS Keychain.'
-                : 'Settings sync locally.'}
-          </span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <button
-              type="button"
-              className="secondary-btn"
-              disabled={savingAI}
-              onClick={() => void handleCloseModal()}
-            >
-              Close
-            </button>
-            {(activeTab === 'general' || aiDirty) && (
-              <button
-                id="btn-save-settings"
-                type="button"
-                className="primary-btn"
-                disabled={savingAI}
-                onClick={() => {
-                  void (async () => {
-                    await persistAIDraft(draftRef.current);
-                    onClose();
-                  })();
-                }}
-              >
-                {savingAI ? 'Saving…' : 'Save Settings'}
-              </button>
             )}
           </div>
         </div>

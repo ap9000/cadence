@@ -80,6 +80,8 @@ interface TauriSnapshot {
 
 interface BrowserTrashRecord extends TrashedEntry {
   content: string;
+  childDocs?: Array<{ path: string; content: string }>;
+  childFolders?: string[];
 }
 
 interface BrowserAssetRecord extends ReadAssetResult {}
@@ -604,6 +606,149 @@ export async function deleteDocumentOnDisk(
   return documents;
 }
 
+export async function renameFolderOnDisk(
+  rootPath: string,
+  oldFolder: string,
+  newFolder: string,
+  allDocs: WorkspaceDocument[],
+  allFolders: string[],
+  meta?: SidecarMetadata
+): Promise<{ documents: WorkspaceDocument[]; folders: string[]; meta?: SidecarMetadata }> {
+  const cleanOld = oldFolder.trim().replace(/^\/+|\/+$/g, '');
+  const cleanNew = newFolder.trim().replace(/^\/+|\/+$/g, '');
+  if (!cleanOld || !cleanNew || cleanOld === cleanNew) {
+    return { documents: allDocs, folders: allFolders, meta };
+  }
+  if (cleanNew.startsWith(`${cleanOld}/`)) {
+    throw new Error('Cannot move a folder inside itself.');
+  }
+  const conflict = allFolders.some(
+    (f) => f === cleanNew && !f.toLowerCase().startsWith(`${cleanOld.toLowerCase()}/`)
+  );
+  if (conflict && cleanOld.toLowerCase() !== cleanNew.toLowerCase()) {
+    throw new Error(`A folder named "${cleanNew}" already exists.`);
+  }
+
+  if (isRemoteCompanionCached()) {
+    await remoteRenameDoc(cleanOld, cleanNew);
+  } else if (isTauriRuntime()) {
+    await tauriInvoke('rename_entry', { root: rootPath, oldRel: cleanOld, newRel: cleanNew });
+  }
+
+  const prefix = `${cleanOld}/`;
+  const remapPath = (p: string): string => {
+    if (p === cleanOld) return cleanNew;
+    if (p.startsWith(prefix)) return `${cleanNew}/${p.slice(prefix.length)}`;
+    return p;
+  };
+
+  const documents = allDocs.map((d) => {
+    if (!d.path.startsWith(prefix)) return d;
+    const nextPath = remapPath(d.path);
+    return {
+      ...d,
+      path: nextPath,
+      name: getNameFromPath(nextPath),
+      folder: getFolderFromPath(nextPath),
+      updatedAt: new Date().toISOString(),
+    };
+  });
+
+  const folderSet = new Set<string>(allFolders.map(remapPath));
+  folderSet.add(cleanNew);
+  const folders = Array.from(folderSet).sort();
+
+  let nextMeta = meta;
+  if (meta) {
+    let changed = false;
+    const nextDocsMeta: SidecarMetadata['docs'] = {};
+    for (const [k, v] of Object.entries(meta.docs)) {
+      const remapped = remapPath(k);
+      if (remapped !== k) changed = true;
+      nextDocsMeta[remapped] = v;
+    }
+    if (changed) {
+      nextMeta = { ...meta, docs: nextDocsMeta };
+    }
+  }
+
+  if (!isTauriRuntime() && !isRemoteCompanionCached()) {
+    safeLocalStorageSet(LS_DOCS, JSON.stringify(documents));
+    safeLocalStorageSet(LS_FOLDERS, JSON.stringify(folders));
+    if (nextMeta) {
+      safeLocalStorageSet(LS_META, JSON.stringify(nextMeta, null, 2));
+    }
+  } else if (nextMeta && nextMeta !== meta) {
+    await saveSidecarMeta(rootPath, nextMeta).catch(() => {});
+  }
+
+  return { documents, folders, meta: nextMeta };
+}
+
+export async function trashFolderOnDisk(
+  rootPath: string,
+  folderPath: string,
+  allDocs: WorkspaceDocument[],
+  allFolders: string[]
+): Promise<{ documents: WorkspaceDocument[]; folders: string[]; trashed: TrashedEntry }> {
+  const cleanFolder = folderPath.trim().replace(/^\/+|\/+$/g, '');
+  const prefix = `${cleanFolder}/`;
+  const matchingDocs = allDocs.filter((d) => d.path.startsWith(prefix));
+  const matchingFolders = allFolders.filter((f) => f === cleanFolder || f.startsWith(prefix));
+  const totalBytes = matchingDocs.reduce((sum, d) => sum + d.content.length, 0);
+
+  let trashed: TrashedEntry;
+
+  if (isRemoteCompanionCached()) {
+    const remoteTrashed = await remoteDeleteEntry(cleanFolder);
+    trashed = remoteTrashed || {
+      id: `remote-trash-${Date.now()}`,
+      originalPath: cleanFolder,
+      name: getNameFromPath(cleanFolder),
+      isDir: true,
+      deletedAt: new Date().toISOString(),
+      size: totalBytes,
+    };
+  } else if (isTauriRuntime()) {
+    trashed = await tauriInvoke<TrashedEntry>('delete_entry', {
+      root: rootPath,
+      relPath: cleanFolder,
+    });
+  } else {
+    const record: BrowserTrashRecord = {
+      id: `trash-dir-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      originalPath: cleanFolder,
+      name: getNameFromPath(cleanFolder),
+      isDir: true,
+      deletedAt: new Date().toISOString(),
+      size: totalBytes,
+      content: '',
+      childDocs: matchingDocs.map((d) => ({ path: d.path, content: d.content })),
+      childFolders: matchingFolders,
+    };
+    const existing = readBrowserTrash();
+    writeBrowserTrash([record, ...existing]);
+    trashed = {
+      id: record.id,
+      originalPath: record.originalPath,
+      name: record.name,
+      isDir: true,
+      deletedAt: record.deletedAt,
+      size: record.size,
+    };
+  }
+
+  const remainingDocs = allDocs.filter((d) => !d.path.startsWith(prefix));
+  const remainingFolders = allFolders.filter((f) => f !== cleanFolder && !f.startsWith(prefix));
+
+  if (!isTauriRuntime() && !isRemoteCompanionCached()) {
+    safeLocalStorageSet(LS_DOCS, JSON.stringify(remainingDocs));
+    safeLocalStorageSet(LS_FOLDERS, JSON.stringify(remainingFolders));
+  }
+
+  return { documents: remainingDocs, folders: remainingFolders, trashed };
+}
+
 export async function listTrash(rootPath: string): Promise<TrashedEntry[]> {
   if (isRemoteCompanionCached()) {
     return remoteListTrash();
@@ -612,7 +757,9 @@ export async function listTrash(rootPath: string): Promise<TrashedEntry[]> {
     const entries = await tauriInvoke<TrashedEntry[]>('list_trash', { root: rootPath });
     return Array.isArray(entries) ? entries : [];
   }
-  return readBrowserTrash().map(({ content: _content, ...entry }) => entry);
+  return readBrowserTrash().map(
+    ({ content: _content, childDocs: _cd, childFolders: _cf, ...entry }) => entry
+  );
 }
 
 export async function restoreTrashedEntry(
@@ -639,7 +786,35 @@ export async function restoreTrashedEntry(
   const item = trash[idx];
   const restoredPath = (targetRelPath || item.originalPath).trim();
   const docs = safeJsonParse<WorkspaceDocument[]>(localStorage.getItem(LS_DOCS), []);
-  const filtered = Array.isArray(docs) ? docs.filter((d) => d.path !== restoredPath) : [];
+  const existingDocs = Array.isArray(docs) ? docs : [];
+
+  if (item.isDir) {
+    const existingFolders = safeJsonParse<string[]>(localStorage.getItem(LS_FOLDERS), []);
+    const folderSet = new Set<string>(Array.isArray(existingFolders) ? existingFolders : []);
+    folderSet.add(restoredPath);
+    for (const f of item.childFolders || []) {
+      folderSet.add(f);
+    }
+    const restoredDocs: WorkspaceDocument[] = (item.childDocs || []).map((cd) => ({
+      path: cd.path,
+      name: getNameFromPath(cd.path),
+      folder: getFolderFromPath(cd.path),
+      kind: detectDocKind(cd.path),
+      content: cd.content,
+      updatedAt: new Date().toISOString(),
+    }));
+    const restoredSet = new Set(restoredDocs.map((d) => d.path));
+    const mergedDocs = [
+      ...existingDocs.filter((d) => !restoredSet.has(d.path)),
+      ...restoredDocs,
+    ];
+    safeLocalStorageSet(LS_DOCS, JSON.stringify(mergedDocs));
+    safeLocalStorageSet(LS_FOLDERS, JSON.stringify(Array.from(folderSet).sort()));
+    writeBrowserTrash(trash.filter((t) => t.id !== trashId));
+    return restoredPath;
+  }
+
+  const filtered = existingDocs.filter((d) => d.path !== restoredPath);
   const restoredDoc: WorkspaceDocument = {
     path: restoredPath,
     name: getNameFromPath(restoredPath),

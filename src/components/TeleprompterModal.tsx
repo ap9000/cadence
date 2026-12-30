@@ -5,6 +5,8 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   Gauge,
+  Mic,
+  MicOff,
   Minus,
   Pause,
   Pencil,
@@ -491,6 +493,8 @@ function TeleprompterStage({
   const [scrollProgressPct, setScrollProgressPct] = useState(0);
   const [lastRemoteTs, setLastRemoteTs] = useState(0);
   const [pendingRemoteScrollRatio, setPendingRemoteScrollRatio] = useState<number | null>(null);
+  const [voiceFollow, setVoiceFollow] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState<string | null>(null);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
@@ -504,6 +508,8 @@ function TeleprompterStage({
   const lastBroadcastTsRef = useRef(0);
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
   const wasProtectedRef = useRef(false);
+  const speechRecRef = useRef<{ stop: () => void; abort?: () => void } | null>(null);
+  const voiceBlockIdxRef = useRef(0);
 
   const effectiveSync = syncEnabled && Boolean(onBroadcastState);
 
@@ -1051,11 +1057,224 @@ function TeleprompterStage({
     const vp = viewportRef.current;
     if (!vp) return;
     scrollFloatRef.current = 0;
+    voiceBlockIdxRef.current = 0;
     vp.scrollTo({ top: 0, behavior: 'smooth' });
     setActiveBeatIndex(0);
     setScrollProgressPct(0);
     emitSyncState({ scrollRatio: 0, activeBeatIndex: 0 }, true);
   }, [emitSyncState]);
+
+  // Normalized word tokens per block for fast Voice-Tracked Auto-Scroll
+  const voiceBlockTokens = useMemo(() => {
+    return script.blocks.map((block) => {
+      const raw =
+        block.plainText ||
+        (block.html ? block.html.replace(/<[^>]+>/g, ' ') : '');
+      return raw
+        .toLowerCase()
+        .replace(/[^a-z0-9'\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length > 0);
+    });
+  }, [script.blocks]);
+
+  const toggleVoiceFollow = useCallback(() => {
+    if (voiceFollow) {
+      setVoiceFollow(false);
+      setVoiceStatus(null);
+      return;
+    }
+    const win = window as unknown as {
+      SpeechRecognition?: new () => unknown;
+      webkitSpeechRecognition?: new () => unknown;
+    };
+    if (!win.SpeechRecognition && !win.webkitSpeechRecognition) {
+      setVoiceStatus('Voice Follow requires Web Speech API (unavailable here — use WPM scroll)');
+      return;
+    }
+    clearCountdown();
+    setPlaying(false);
+    setVoiceStatus('Listening… speak to advance');
+    setVoiceFollow(true);
+  }, [voiceFollow, clearCountdown]);
+
+  // Web Speech API live tracking effect
+  useEffect(() => {
+    if (!voiceFollow) {
+      if (speechRecRef.current) {
+        try {
+          speechRecRef.current.stop();
+        } catch {
+          // ignore
+        }
+        speechRecRef.current = null;
+      }
+      return;
+    }
+
+    const win = window as unknown as {
+      SpeechRecognition?: new () => {
+        continuous: boolean;
+        interimResults: boolean;
+        lang: string;
+        onresult: ((e: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
+        onerror: ((e: { error?: string }) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        continuous: boolean;
+        interimResults: boolean;
+        lang: string;
+        onresult: ((e: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
+        onerror: ((e: { error?: string }) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+    };
+
+    const SpeechCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SpeechCtor) return;
+
+    // Seed starting block index from current scroll position
+    const vpInit = viewportRef.current;
+    if (vpInit) {
+      const eyeY = vpInit.scrollTop + (vpInit.clientHeight * eyeLinePct) / 100;
+      let nearest = 0;
+      for (let i = 0; i < script.blocks.length; i++) {
+        const el = blockRefs.current.get(script.blocks[i].id);
+        if (el && el.offsetTop <= eyeY + 24) nearest = i;
+      }
+      voiceBlockIdxRef.current = nearest;
+    }
+
+    let active = true;
+    const rec = new SpeechCtor();
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang = navigator.language || 'en-US';
+
+    rec.onresult = (event) => {
+      if (!active) return;
+      const vp = viewportRef.current;
+      if (!vp) return;
+
+      // Concatenate last 2 speech results to get a crisp sliding window of spoken words
+      const total = event.results.length;
+      const pieces: string[] = [];
+      for (let i = Math.max(0, total - 2); i < total; i++) {
+        const t = event.results[i]?.[0]?.transcript;
+        if (t) pieces.push(t);
+      }
+      const spokenTokens = pieces
+        .join(' ')
+        .toLowerCase()
+        .replace(/[^a-z0-9'\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 2);
+      if (spokenTokens.length === 0) return;
+
+      const tail = spokenTokens.slice(-6);
+      const startIdx = Math.max(0, voiceBlockIdxRef.current);
+      const endIdx = Math.min(script.blocks.length - 1, startIdx + 7);
+
+      let bestIdx = -1;
+      let bestScore = 0;
+      let bestFrac = 0;
+
+      for (let bi = startIdx; bi <= endIdx; bi++) {
+        const tokens = voiceBlockTokens[bi];
+        if (!tokens || tokens.length === 0) continue;
+
+        let hits = 0;
+        let lastMatchedWordIdx = 0;
+        for (const sw of tail) {
+          const idxInBlock = tokens.findIndex(
+            (bw) => bw === sw || (sw.length >= 4 && bw.startsWith(sw))
+          );
+          if (idxInBlock !== -1) {
+            hits += sw.length >= 4 ? 1.5 : 1;
+            if (idxInBlock > lastMatchedWordIdx) lastMatchedWordIdx = idxInBlock;
+          }
+        }
+
+        // Favor closer upcoming blocks slightly to prevent false far jumps
+        const distancePenalty = (bi - startIdx) * 0.25;
+        const score = hits - distancePenalty;
+        if (hits >= 2 && score > bestScore) {
+          bestScore = score;
+          bestIdx = bi;
+          bestFrac = tokens.length > 1 ? lastMatchedWordIdx / tokens.length : 0;
+        }
+      }
+
+      if (bestIdx !== -1) {
+        voiceBlockIdxRef.current = bestIdx;
+        const block = script.blocks[bestIdx];
+        const el = blockRefs.current.get(block.id);
+        if (el) {
+          const eyeLineOffset = (vp.clientHeight * eyeLinePct) / 100;
+          const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight);
+          const targetTop = Math.max(
+            0,
+            Math.min(maxScroll, el.offsetTop + el.offsetHeight * bestFrac - eyeLineOffset)
+          );
+          if (targetTop >= scrollFloatRef.current - 24) {
+            scrollFloatRef.current = targetTop;
+            vp.scrollTo({ top: targetTop, behavior: 'smooth' });
+            syncActiveBeatFromScroll();
+            if (maxScroll > 0) {
+              emitSyncState({ scrollRatio: targetTop / maxScroll }, false);
+            }
+          }
+        }
+        setVoiceStatus(`Tracking · "${tail.slice(-3).join(' ')}"`);
+      }
+    };
+
+    rec.onerror = (err) => {
+      if (!active) return;
+      if (err.error === 'not-allowed' || err.error === 'service-not-allowed') {
+        setVoiceStatus('Microphone permission denied');
+        setVoiceFollow(false);
+      } else if (err.error !== 'no-speech') {
+        setVoiceStatus(`Voice paused (${err.error || 'mic error'})`);
+      }
+    };
+
+    rec.onend = () => {
+      if (active) {
+        try {
+          rec.start();
+        } catch {
+          // ignore restart errors
+        }
+      }
+    };
+
+    speechRecRef.current = rec;
+    try {
+      rec.start();
+    } catch {
+      queueMicrotask(() => {
+        if (!active) return;
+        setVoiceStatus('Could not start microphone');
+        setVoiceFollow(false);
+      });
+    }
+
+    return () => {
+      active = false;
+      try {
+        rec.stop();
+      } catch {
+        // ignore
+      }
+      speechRecRef.current = null;
+    };
+  }, [voiceFollow, script.blocks, voiceBlockTokens, eyeLinePct, syncActiveBeatFromScroll, emitSyncState]);
 
   const effectiveHudDimmed = playing && !controlsOpen && hudDimmed;
 
@@ -1091,17 +1310,35 @@ function TeleprompterStage({
               Awake
             </span>
           )}
+          {voiceStatus && (
+            <span className={`tp-status-pill ${voiceFollow ? 'is-voice-live' : ''}`} title="Voice-Tracked Auto-Scroll status">
+              {voiceStatus}
+            </span>
+          )}
         </div>
 
         <div className="tp-topbar-center">
           <button
             type="button"
             className={`tp-btn tp-btn-primary ${playing ? 'is-rolling' : ''}`}
-            onClick={togglePlayPause}
+            onClick={() => {
+              if (voiceFollow) setVoiceFollow(false);
+              togglePlayPause();
+            }}
             title="Play / Pause (Space)"
           >
             {playing ? <Pause size={14} /> : <Play size={14} />}
             <span>{playing ? 'Pause' : 'Roll'}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`tp-btn ${voiceFollow ? 'is-active' : ''}`}
+            onClick={toggleVoiceFollow}
+            title="Voice-Tracked Auto-Scroll: scrolls automatically as you speak and pauses when you ad-lib"
+          >
+            {voiceFollow ? <Mic size={13} /> : <MicOff size={13} />}
+            <span>{voiceFollow ? 'Voice On' : 'Voice'}</span>
           </button>
 
           <button

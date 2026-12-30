@@ -211,6 +211,7 @@ export interface AppPreferences {
   posToggles?: PosToggles;
   writingGoalWords?: number;
   targetRuntimeSec?: number;
+  inlineAiTrigger?: boolean;
 }
 export type EditorPrefs = AppPreferences;
 
@@ -406,4 +407,27 @@ export interface RemoteServerConfig {
   enabled: boolean;
   bindMode: 'loopback' | 'lan';
   port: number;
+}
+
+export type McpSafetyMode = 'propose_only' | 'direct_with_snapshots';
+
+export interface McpServerStatus {
+  running: boolean;
+  port: number;
+  url: string;
+  token: string;
+  safetyMode: McpSafetyMode | string;
+  workspaceRoot: string;
+  binaryPath: string;
+  requestCount: number;
+  lastActivityAt: string | null;
+}
+
+export interface LatestReleaseInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  notes: string;
+  publishedAt: string;
 }

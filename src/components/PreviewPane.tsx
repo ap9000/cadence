@@ -13,8 +13,8 @@ import {
   StickyNote,
   UserCheck,
 } from 'lucide-react';
-import type { DocKind, ExportFormat } from '../types';
-import { renderMarkdownHtml } from '../services/markdown';
+import type { DocKind, ExportFormat, WorkspaceDocument } from '../types';
+import { renderMarkdownHtml, resolveContentBlocks } from '../services/markdown';
 import { parseFountain, renderFountainHtml } from '../services/fountain';
 import { formatDuration, getAvCueSpec, parseAvScript } from '../services/avScript';
 import {
@@ -27,6 +27,8 @@ export interface PreviewPaneProps {
   docKind: DocKind;
   content: string;
   speakingWpm: number;
+  docPath?: string;
+  workspaceDocuments?: WorkspaceDocument[];
   onOpenPublish?: () => void;
   includeNonPrintingFountain?: boolean;
   onToggleNonPrintingFountain?: () => void;
@@ -167,6 +169,8 @@ export function PreviewPane({
   docKind,
   content,
   speakingWpm,
+  docPath = '',
+  workspaceDocuments,
   onOpenPublish,
   includeNonPrintingFountain,
   onToggleNonPrintingFountain,
@@ -190,6 +194,7 @@ export function PreviewPane({
   const [localHighlightChar, setLocalHighlightChar] = useState<string | null>(null);
   const [watermarkEnabled, setWatermarkEnabled] = useState(false);
   const [watermarkText, setWatermarkText] = useState('CONFIDENTIAL');
+  const [expandContentBlocks, setExpandContentBlocks] = useState(true);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
@@ -216,9 +221,21 @@ export function PreviewPane({
     }
   };
 
+  const contentBlockResolution = useMemo(() => {
+    if (docKind !== 'markdown' || !workspaceDocuments || workspaceDocuments.length === 0) {
+      return { resolvedContent: deferredContent, includedPaths: [] as string[], unresolvedRefs: [] as string[] };
+    }
+    return resolveContentBlocks(deferredContent, workspaceDocuments, docPath);
+  }, [docKind, deferredContent, workspaceDocuments, docPath]);
+
+  const effectiveMdContent =
+    expandContentBlocks && contentBlockResolution.includedPaths.length > 0
+      ? contentBlockResolution.resolvedContent
+      : deferredContent;
+
   const renderedMd = useMemo(
-    () => (docKind === 'markdown' ? renderMarkdownHtml(deferredContent) : ''),
-    [docKind, deferredContent]
+    () => (docKind === 'markdown' ? renderMarkdownHtml(effectiveMdContent) : ''),
+    [docKind, effectiveMdContent]
   );
 
   const parsedFountain = useMemo(
@@ -520,6 +537,30 @@ export function PreviewPane({
           )}
         </div>
       </div>
+
+      {/* Markdown Content Blocks (/chapter.md) indicator bar */}
+      {docKind === 'markdown' && contentBlockResolution.includedPaths.length > 0 && (
+        <div className="preview-subbar" role="toolbar" aria-label="Content block transclusion">
+          <div className="preview-subbar-group">
+            <button
+              type="button"
+              className={`preview-pill-btn ${expandContentBlocks ? 'is-active' : ''}`}
+              onClick={() => setExpandContentBlocks((v) => !v)}
+              title="Toggle expanding /file.md Content Blocks in preview"
+            >
+              <FileText size={11} />
+              <span>
+                {expandContentBlocks ? 'Expanded' : 'Expand'}{' '}
+                {contentBlockResolution.includedPaths.length}{' '}
+                {contentBlockResolution.includedPaths.length === 1 ? 'block' : 'blocks'}
+              </span>
+            </button>
+            <span className="muted-caption" style={{ fontSize: 11 }}>
+              {contentBlockResolution.includedPaths.map((p) => p.split('/').pop()).join(' · ')}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Fountain Compact Preview Controls */}
       {docKind === 'fountain' && parsedFountain && (

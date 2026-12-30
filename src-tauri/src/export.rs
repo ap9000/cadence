@@ -1566,6 +1566,74 @@ async fn try_export_pdf_cli(
         ));
     }
 
+    // 3. Fallback to headless Chrome / Chromium / Edge / Brave (preserves full Cadence HTML & Fountain CSS!)
+    let browser_candidates: Vec<PathBuf> = {
+        #[allow(unused_mut)]
+        let mut c = Vec::new();
+        #[cfg(target_os = "macos")]
+        {
+            c.push(PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"));
+            c.push(PathBuf::from("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"));
+            c.push(PathBuf::from("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"));
+            c.push(PathBuf::from("/Applications/Chromium.app/Contents/MacOS/Chromium"));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            c.push(PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
+            c.push(PathBuf::from(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"));
+            c.push(PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"));
+            c.push(PathBuf::from(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"));
+        }
+        c
+    };
+
+    let mut headless_bin: Option<String> = browser_candidates
+        .into_iter()
+        .find(|p| p.exists())
+        .map(|p| p.to_string_lossy().into_owned());
+
+    if headless_bin.is_none() {
+        for bin_name in ["google-chrome", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"] {
+            if let Some(found) = resolve_binary(bin_name, None).await {
+                headless_bin = Some(found.to_string_lossy().into_owned());
+                break;
+            }
+        }
+    }
+
+    if let Some(browser_bin) = headless_bin {
+        let html_str = generate_standalone_html(
+            &req.title,
+            &req.content,
+            req.doc_kind.as_deref(),
+            req.html.as_deref(),
+        );
+        let html_in = tmp_dir.join("cadence-export.html");
+        if std::fs::write(&html_in, html_str.as_bytes()).is_ok() {
+            let file_url = format!(
+                "file://{}",
+                html_in.to_string_lossy().replace('\\', "/")
+            );
+            let mut cmd = Command::new(&browser_bin);
+            cmd.arg("--headless=new")
+                .arg("--disable-gpu")
+                .arg("--no-sandbox")
+                .arg("--no-pdf-header-footer")
+                .arg(format!("--print-to-pdf={}", out_pdf_path.to_string_lossy()))
+                .arg(&file_url)
+                .stdin(std::process::Stdio::null());
+
+            if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(30), cmd.output()).await {
+                if out.status.success() && out_pdf_path.exists() {
+                    if let Ok(bytes) = std::fs::read(out_pdf_path) {
+                        let _ = std::fs::remove_dir_all(&tmp_dir);
+                        return Ok(("headless-chromium".into(), bytes));
+                    }
+                }
+            }
+        }
+    }
+
     let _ = std::fs::remove_dir_all(&tmp_dir);
     Err("NO_PDF_CLI".into())
 }

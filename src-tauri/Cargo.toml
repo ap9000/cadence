@@ -1,6 +1,6 @@
 [package]
 name = "cadence"
-version = "2.0.1"
+version = "2.1.0"
 description = "A calm, local-first studio for prose, scripts, and voice"
 authors = ["Cadence Studio"]
 edition = "2021"

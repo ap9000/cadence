@@ -3,18 +3,25 @@ mod backup;
 mod export;
 mod git_ops;
 mod local_tools;
+mod mcp;
 mod oauth;
 mod publish;
 mod remote_server;
 mod secrets;
 mod workspace;
 
+use mcp::McpServerManager;
 use remote_server::RemoteServerManager;
+
+pub fn run_mcp_stdio(args: &[String]) {
+    mcp::run_stdio_cli(args);
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(RemoteServerManager::new())
+        .manage(McpServerManager::new())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
@@ -77,6 +84,13 @@ pub fn run() {
             remote_server::remote_notify_desktop_save,
             remote_server::broadcast_teleprompter_state,
             remote_server::set_window_content_protected,
+            mcp::mcp_get_status,
+            mcp::mcp_start_server,
+            mcp::mcp_stop_server,
+            mcp::mcp_set_safety_mode,
+            mcp::mcp_regenerate_token,
+            mcp::mcp_sync_active_context,
+            mcp::check_latest_release,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Cadence");

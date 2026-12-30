@@ -61,6 +61,7 @@ import {
   loadWorkspace,
   pickLocalFolder,
   renameDocumentOnDisk,
+  renameFolderOnDisk,
   restoreTrashedEntry,
   saveAISettings,
   saveDocumentContent,
@@ -68,6 +69,7 @@ import {
   saveSidecarMeta,
   saveWorkspaceAsset,
   trashDocument,
+  trashFolderOnDisk,
 } from './services/storage';
 import { loadConnections, saveConnections } from './services/publishing';
 import {
@@ -106,10 +108,18 @@ import {
   remapAuthorshipSpans,
 } from './services/diffEngine';
 import {
+  compileFolderDocuments,
   extractMarkdownOutline,
   extractWikiLinks,
   reorderMarkdownSection,
+  resolveContentBlocks,
 } from './services/markdown';
+import {
+  loadMcpPreferences,
+  startMcpServer,
+  subscribeMcpEvents,
+  syncMcpActiveContext,
+} from './services/mcpClient';
 import {
   globalRenameCharacter,
   parseFountain,
@@ -1491,8 +1501,15 @@ export default function App() {
       try {
         const restoredPath = await restoreTrashedEntry(rootPathRef.current, entry.id);
         await hydrateWorkspace(rootPathRef.current);
-        if (restoredPath) {
+        if (restoredPath && !entry.isDir) {
           handleSelectDoc(restoredPath);
+        } else if (restoredPath && entry.isDir) {
+          const restoredChild = documentsRef.current.find((d) =>
+            d.path.startsWith(`${restoredPath}/`)
+          );
+          if (restoredChild && !documentsRef.current.some((d) => d.path === activePathRef.current)) {
+            handleSelectDoc(restoredChild.path);
+          }
         }
         showToast(`Restored "${entry.name}"`);
       } catch (err) {
@@ -1543,6 +1560,103 @@ export default function App() {
       }
     },
     [handleRestoreTrashEntry, refreshTrash, scheduleGitRefresh, showToast]
+  );
+
+  const handleRenameFolder = useCallback(
+    async (oldFolder: string, newFolder: string) => {
+      const cleanOld = oldFolder.trim().replace(/^\/+|\/+$/g, '');
+      const cleanNew = newFolder.trim().replace(/^\/+|\/+$/g, '');
+      if (!cleanOld || !cleanNew || cleanOld === cleanNew) return;
+
+      const prefix = `${cleanOld}/`;
+      const affectedDocs = documentsRef.current.filter((d) => d.path.startsWith(prefix));
+      for (const d of affectedDocs) {
+        await flushPendingSave(d.path);
+      }
+
+      try {
+        const res = await renameFolderOnDisk(
+          rootPathRef.current,
+          cleanOld,
+          cleanNew,
+          documentsRef.current,
+          folders,
+          metaRef.current
+        );
+        documentsRef.current = res.documents;
+        setDocuments(res.documents);
+        setFolders(res.folders);
+        if (res.meta) {
+          metaRef.current = res.meta;
+          setMeta(res.meta);
+        }
+        const remap = (p: string) =>
+          p.startsWith(prefix) ? `${cleanNew}/${p.slice(prefix.length)}` : p;
+        if (activePathRef.current.startsWith(prefix)) {
+          const nextActive = remap(activePathRef.current);
+          activePathRef.current = nextActive;
+          setActivePath(nextActive);
+        }
+        setSplitDocPath((prev) => (prev && prev.startsWith(prefix) ? remap(prev) : prev));
+        scheduleGitRefresh();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not rename folder.', {
+          tone: 'warning',
+        });
+      }
+    },
+    [flushPendingSave, folders, scheduleGitRefresh, showToast]
+  );
+
+  const handleTrashFolder = useCallback(
+    async (folderPath: string) => {
+      const cleanFolder = folderPath.trim().replace(/^\/+|\/+$/g, '');
+      if (!cleanFolder) return;
+      const prefix = `${cleanFolder}/`;
+      for (const [docPath, pending] of Array.from(pendingSavesRef.current.entries())) {
+        if (docPath.startsWith(prefix)) {
+          window.clearTimeout(pending.timer);
+          pendingSavesRef.current.delete(docPath);
+        }
+      }
+      try {
+        const {
+          documents: remaining,
+          folders: remainingFolders,
+          trashed,
+        } = await trashFolderOnDisk(
+          rootPathRef.current,
+          cleanFolder,
+          documentsRef.current,
+          folders
+        );
+        documentsRef.current = remaining;
+        setDocuments(remaining);
+        setFolders(remainingFolders);
+        if (activePathRef.current.startsWith(prefix)) {
+          const fallback = remaining[0]?.path || '';
+          activePathRef.current = fallback;
+          setActivePath(fallback);
+          setPendingDiff(null);
+          setMarginNotes([]);
+        }
+        setSplitDocPath((prev) => (prev && prev.startsWith(prefix) ? null : prev));
+        void refreshTrash();
+        scheduleGitRefresh();
+        showToast(`Moved folder "${trashed.name}" to Trash`, {
+          durationMs: 8000,
+          undoLabel: 'Undo',
+          onUndo: () => {
+            void handleRestoreTrashEntry(trashed);
+          },
+        });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not move folder to Trash.', {
+          tone: 'warning',
+        });
+      }
+    },
+    [folders, handleRestoreTrashEntry, refreshTrash, scheduleGitRefresh, showToast]
   );
 
   const handleToggleMaterial = useCallback(
@@ -1696,13 +1810,24 @@ export default function App() {
     [handleCreateDoc, showToast]
   );
 
-  // Export document in any supported format
+  // Export document in any supported format (resolving Markdown /file.md Content Blocks)
   const handleExportFormat = useCallback(
     async (format: ExportFormat) => {
       if (!activeDoc) return;
       try {
+        const exportDoc =
+          activeDoc.kind === 'markdown'
+            ? {
+                ...activeDoc,
+                content: resolveContentBlocks(
+                  activeDoc.content,
+                  documentsRef.current,
+                  activeDoc.path
+                ).resolvedContent,
+              }
+            : activeDoc;
         const res = await exportDocument({
-          doc: activeDoc,
+          doc: exportDoc,
           format,
           speakingWpm: prefsRef.current.speakingWpm,
           includeNonPrinting: prefsRef.current.includeNonPrintingFountain,
@@ -1718,6 +1843,124 @@ export default function App() {
     },
     [activeDoc, showToast]
   );
+
+  // Compile all non-Material documents in a folder into a unified manuscript
+  const handleCompileFolder = useCallback(
+    async (folderPath: string) => {
+      const compiled = compileFolderDocuments(
+        folderPath,
+        documentsRef.current,
+        metaRef.current.docs
+      );
+      if (compiled.includedDocs.length === 0) {
+        showToast(`No non-Material documents found inside "${folderPath}".`, { tone: 'warning' });
+        return;
+      }
+      await handleCreateDoc('markdown', '', `${compiled.title} (Compiled)`, compiled.content);
+      setShowPreview(true);
+      showToast(
+        `Compiled ${compiled.includedDocs.length} ${compiled.includedDocs.length === 1 ? 'document' : 'documents'} from "${folderPath}"`
+      );
+    },
+    [handleCreateDoc, showToast]
+  );
+
+  // Auto-start local MCP server when enabled in preferences & subscribe to live MCP agent events
+  useEffect(() => {
+    if (!isTauriRuntime() || !rootPath) return;
+    const mcpPrefs = loadMcpPreferences();
+    if (mcpPrefs.enabled) {
+      void startMcpServer(rootPath, mcpPrefs.port, mcpPrefs.safetyMode).catch(() => {});
+    }
+  }, [rootPath]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let dispose: (() => void) | null = null;
+    void subscribeMcpEvents({
+      onProposeEdit: (payload) => {
+        if (!payload?.path) return;
+        const target = documentsRef.current.find((d) => d.path === payload.path);
+        const orig = target?.content ?? payload.original ?? '';
+        handleSelectDoc(payload.path);
+        const hunks = computeDiffHunks(orig, payload.proposed);
+        setPendingDiff({
+          id: `mcp-diff-${Date.now()}`,
+          docPath: payload.path,
+          action: 'custom',
+          label: `MCP · ${payload.agentName || 'Agent'}`,
+          startOffset: 0,
+          endOffset: orig.length,
+          originalText: orig,
+          proposedText: payload.proposed,
+          rationale: payload.summary,
+          provider: aiSettings.activeProvider,
+          model: payload.agentName || 'MCP',
+          baseContentHash: fnv1aHash(orig),
+          hunks,
+        });
+        showToast(`Review proposed edit from ${payload.agentName || 'MCP Agent'}`);
+      },
+      onMarginComment: (payload) => {
+        if (!payload?.path || !payload?.comment) return;
+        persistMeta((prev) => {
+          const existing = prev.docs[payload.path]?.marginComments || [];
+          if (existing.some((c) => c.id === payload.comment.id)) return prev;
+          return {
+            ...prev,
+            docs: {
+              ...prev.docs,
+              [payload.path]: {
+                ...prev.docs[payload.path],
+                marginComments: [payload.comment, ...existing],
+              },
+            },
+          };
+        });
+        showToast(`New MCP margin comment on ${payload.path.split('/').pop()}`);
+      },
+      onStashShelf: (payload) => {
+        if (!payload?.path || !payload?.item) return;
+        persistMeta((prev) => {
+          const existing = prev.docs[payload.path]?.shelf || [];
+          if (existing.some((s) => s.id === payload.item.id)) return prev;
+          return {
+            ...prev,
+            docs: {
+              ...prev.docs,
+              [payload.path]: {
+                ...prev.docs[payload.path],
+                shelf: [payload.item, ...existing],
+              },
+            },
+          };
+        });
+        showToast(`Stashed "${payload.item.title}" to Shelf via MCP`);
+      },
+      onWorkspaceChanged: () => {
+        void hydrateWorkspace(rootPathRef.current);
+        scheduleGitRefresh();
+      },
+    }).then((unsub) => {
+      dispose = unsub;
+    });
+
+    return () => {
+      if (dispose) dispose();
+    };
+  }, [aiSettings.activeProvider, handleSelectDoc, hydrateWorkspace, persistMeta, scheduleGitRefresh, showToast]);
+
+  // Sync active document & selection to local MCP server for `cadence://active`
+  useEffect(() => {
+    if (!isTauriRuntime() || !rootPath) return;
+    const cursorLine = activeDoc
+      ? activeDoc.content.slice(0, Math.max(0, selection.start)).split('\n').length
+      : 1;
+    const timer = window.setTimeout(() => {
+      void syncMcpActiveContext(rootPath, activeDoc?.path || '', selection.text || '', cursorLine);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [rootPath, activeDoc, selection.start, selection.text]);
 
   // Drag-and-drop image asset into editor
   const handleDropAsset = useCallback(
@@ -2738,6 +2981,13 @@ export default function App() {
         keywords: 'settings preferences ai keys remote backup',
         run: () => openSettingsAt('general'),
       },
+      {
+        id: 'open-mcp-settings',
+        label: 'Configure Agents (MCP Server)',
+        category: 'Workspace',
+        keywords: 'mcp agent claude cursor codex antigravity server',
+        run: () => openSettingsAt('mcp'),
+      },
       ...(runtimeMode === 'remote'
         ? [
             {
@@ -2958,6 +3208,9 @@ export default function App() {
           onOpenSplitDoc={handleOpenSplitDoc}
           onCreateDoc={(kind, folder) => void handleCreateDoc(kind, folder)}
           onCreateFolder={(name) => void handleCreateFolder(name)}
+          onRenameFolder={(oldPath, newPath) => void handleRenameFolder(oldPath, newPath)}
+          onTrashFolder={(folderPath) => void handleTrashFolder(folderPath)}
+          onCompileFolder={(folderPath) => void handleCompileFolder(folderPath)}
           onRenameDoc={(oldPath, newPath) => void handleRenameDoc(oldPath, newPath)}
           onDuplicateDoc={(path) => void handleDuplicateDoc(path)}
           onMoveDoc={(oldPath, targetFolder) => void handleMoveDoc(oldPath, targetFolder)}
@@ -3237,6 +3490,7 @@ export default function App() {
                       if (isNarrowScreen()) setShowSidebar(false);
                     }
                   }}
+                  onInlineAiPrompt={(prompt) => void handleRunEditorial('custom', prompt)}
                 />
 
                 {/* Calm 2-Pane Split Editor */}
@@ -3340,6 +3594,8 @@ export default function App() {
                   <PreviewPane
                     docKind={activeDoc.kind}
                     content={activeDoc.content}
+                    docPath={activeDoc.path}
+                    workspaceDocuments={documents}
                     speakingWpm={prefs.speakingWpm}
                     includeNonPrintingFountain={prefs.includeNonPrintingFountain}
                     onToggleNonPrintingFountain={() =>
@@ -3468,7 +3724,7 @@ export default function App() {
                 }))
               }
               onOpenVoiceStudio={() => setShowVoiceModal(true)}
-              onOpenSettings={() => openSettingsAt('general')}
+              onOpenSettings={() => openSettingsAt('ai')}
               onRunEditorial={(action, customPrompt) => void handleRunEditorial(action, customPrompt)}
               onJumpToLine={(line) => setJumpRequest({ line, seq: Date.now() })}
               onUnpinContext={(path) =>

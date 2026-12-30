@@ -58,6 +58,9 @@ export interface SidebarProps {
   gitStatus?: GitRepoStatus | null;
   onOpenSplitDoc?: (path: string) => void;
   onRenameDoc?: (oldPath: string, newPath: string) => void;
+  onRenameFolder?: (oldPath: string, newPath: string) => void;
+  onTrashFolder?: (folderPath: string) => void;
+  onCompileFolder?: (folderPath: string) => void;
   onDuplicateDoc?: (path: string) => void;
   onMoveDoc?: (oldPath: string, targetFolder: string) => void;
   onToggleMaterial?: (path: string) => void;
@@ -169,6 +172,9 @@ export function Sidebar({
   gitStatus,
   onOpenSplitDoc,
   onRenameDoc,
+  onRenameFolder,
+  onTrashFolder,
+  onCompileFolder,
   onDuplicateDoc,
   onMoveDoc,
   onToggleMaterial,
@@ -191,16 +197,27 @@ export function Sidebar({
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
 
-  // Inline rename state
+  // Inline rename state (documents & folders)
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [renamingFolderPath, setRenamingFolderPath] = useState<string | null>(null);
+  const [renameFolderValue, setRenameFolderValue] = useState('');
+  const folderRenameDoneRef = useRef(false);
+
+  // Inline nested subfolder creation
+  const [creatingSubfolderIn, setCreatingSubfolderIn] = useState<string | null>(null);
+  const [newSubfolderName, setNewSubfolderName] = useState('');
 
   // Per-row action / context menu
   const [openMenuPath, setOpenMenuPath] = useState<string | null>(null);
   const [moveSubmenuOpen, setMoveSubmenuOpen] = useState(false);
 
-  // Per-folder quick-create menu
+  // Per-folder quick-create menu & folder context menu
   const [folderCreateTarget, setFolderCreateTarget] = useState<string | null>(null);
+  const [openFolderMenuPath, setOpenFolderMenuPath] = useState<string | null>(null);
+
+  // Empty sidebar background right-click menu
+  const [bgContextMenu, setBgContextMenu] = useState<{ x: number; y: number } | null>(null);
 
   // Drag-and-drop state
   const [draggingPath, setDraggingPath] = useState<string | null>(null);
@@ -217,11 +234,21 @@ export function Sidebar({
 
   const menuRef = useRef<HTMLDivElement | null>(null);
   const folderCreateRef = useRef<HTMLDivElement | null>(null);
+  const folderMenuRef = useRef<HTMLDivElement | null>(null);
+  const bgMenuRef = useRef<HTMLDivElement | null>(null);
   const gitRef = useRef<HTMLDivElement | null>(null);
 
   // Close menus on outside click / Escape
   useEffect(() => {
-    if (!openMenuPath && !folderCreateTarget && !gitPopoverOpen) return;
+    if (
+      !openMenuPath &&
+      !folderCreateTarget &&
+      !openFolderMenuPath &&
+      !bgContextMenu &&
+      !gitPopoverOpen
+    ) {
+      return;
+    }
     const onDocClick = (e: MouseEvent) => {
       const target = e.target as Node;
       if (openMenuPath && menuRef.current && !menuRef.current.contains(target)) {
@@ -230,6 +257,12 @@ export function Sidebar({
       }
       if (folderCreateTarget && folderCreateRef.current && !folderCreateRef.current.contains(target)) {
         setFolderCreateTarget(null);
+      }
+      if (openFolderMenuPath && folderMenuRef.current && !folderMenuRef.current.contains(target)) {
+        setOpenFolderMenuPath(null);
+      }
+      if (bgContextMenu && bgMenuRef.current && !bgMenuRef.current.contains(target)) {
+        setBgContextMenu(null);
       }
       if (gitPopoverOpen && gitRef.current && !gitRef.current.contains(target)) {
         setGitPopoverOpen(false);
@@ -240,6 +273,8 @@ export function Sidebar({
         setOpenMenuPath(null);
         setMoveSubmenuOpen(false);
         setFolderCreateTarget(null);
+        setOpenFolderMenuPath(null);
+        setBgContextMenu(null);
         setGitPopoverOpen(false);
       }
     };
@@ -249,7 +284,7 @@ export function Sidebar({
       document.removeEventListener('mousedown', onDocClick);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [openMenuPath, folderCreateTarget, gitPopoverOpen]);
+  }, [openMenuPath, folderCreateTarget, openFolderMenuPath, bgContextMenu, gitPopoverOpen]);
 
   // Combine metadata tags + inline #nested/tags for every document
   const docTagsMap = useMemo(() => {
@@ -503,6 +538,54 @@ export function Sidebar({
     setRenameValue('');
   };
 
+  const startRenameFolder = (node: FolderNode) => {
+    folderRenameDoneRef.current = false;
+    setRenamingFolderPath(node.path);
+    setRenameFolderValue(node.name);
+    setOpenFolderMenuPath(null);
+    setFolderCreateTarget(null);
+    setBgContextMenu(null);
+  };
+
+  const commitRenameFolder = (node: FolderNode) => {
+    if (folderRenameDoneRef.current) return;
+    folderRenameDoneRef.current = true;
+    const trimmed = renameFolderValue.trim().replace(/[\\/]/g, '-');
+    setRenamingFolderPath(null);
+    if (!trimmed) return;
+    const slashIdx = node.path.lastIndexOf('/');
+    const parent = slashIdx >= 0 ? node.path.slice(0, slashIdx) : '';
+    const nextPath = parent ? `${parent}/${trimmed}` : trimmed;
+    if (nextPath !== node.path) {
+      onRenameFolder?.(node.path, nextPath);
+    }
+  };
+
+  const cancelRenameFolder = () => {
+    folderRenameDoneRef.current = true;
+    setRenamingFolderPath(null);
+    setRenameFolderValue('');
+  };
+
+  const startCreateSubfolder = (folderPath: string) => {
+    setOpenFolderMenuPath(null);
+    setFolderCreateTarget(null);
+    setBgContextMenu(null);
+    setCollapsed((prev) => ({ ...prev, [folderPath]: false }));
+    setCreatingSubfolderIn(folderPath);
+    setNewSubfolderName('');
+  };
+
+  const handleSubfolderSubmit = (e: React.FormEvent, parentPath: string) => {
+    e.preventDefault();
+    const trimmed = newSubfolderName.trim().replace(/^\/+|\/+$/g, '');
+    if (trimmed) {
+      onCreateFolder(`${parentPath}/${trimmed}`);
+    }
+    setNewSubfolderName('');
+    setCreatingSubfolderIn(null);
+  };
+
   const handleTrashAction = (path: string) => {
     setOpenMenuPath(null);
     setMoveSubmenuOpen(false);
@@ -628,6 +711,10 @@ export function Sidebar({
           }}
           onContextMenu={(e) => {
             e.preventDefault();
+            e.stopPropagation();
+            setOpenFolderMenuPath(null);
+            setFolderCreateTarget(null);
+            setBgContextMenu(null);
             setOpenMenuPath(doc.path);
             setMoveSubmenuOpen(false);
           }}
@@ -704,6 +791,9 @@ export function Sidebar({
                 onClick={(e) => {
                   e.stopPropagation();
                   setMoveSubmenuOpen(false);
+                  setOpenFolderMenuPath(null);
+                  setFolderCreateTarget(null);
+                  setBgContextMenu(null);
                   setOpenMenuPath((cur) => (cur === doc.path ? null : doc.path));
                 }}
                 title="Document actions"
@@ -875,12 +965,24 @@ export function Sidebar({
     const totalCount = countFolderTreeDocs(node);
     const isDropTarget = dropTargetFolder === node.path;
     const isCreateOpen = folderCreateTarget === node.path;
+    const isFolderMenuOpen = openFolderMenuPath === node.path;
+    const isRenamingFolder = renamingFolderPath === node.path;
+    const isCreatingSubfolder = creatingSubfolderIn === node.path;
 
     return (
       <div key={node.path} className="folder-tree-branch" style={{ marginTop: node.depth === 0 ? 6 : 2 }}>
         <div
-          className={`folder-header-row ${isDropTarget ? 'is-drop-target' : ''}`}
+          className={`folder-header-row ${isDropTarget ? 'is-drop-target' : ''} ${isCreateOpen || isFolderMenuOpen ? 'has-open-menu' : ''}`}
           style={{ paddingLeft: node.depth * 12 }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setOpenMenuPath(null);
+            setMoveSubmenuOpen(false);
+            setFolderCreateTarget(null);
+            setBgContextMenu(null);
+            setOpenFolderMenuPath(node.path);
+          }}
           onDragOver={(e) => {
             if (!onMoveDoc) return;
             e.preventDefault();
@@ -892,81 +994,256 @@ export function Sidebar({
           }}
           onDrop={(e) => handleDropOnFolder(node.path, e)}
         >
-          <button
-            className="folder-header"
-            onClick={() => toggleFolder(node.path)}
-            aria-expanded={!isCollapsed}
-          >
-            <span className="folder-header-left">
-              {isCollapsed ? (
-                <ChevronRight size={12} strokeWidth={1.6} />
-              ) : (
-                <ChevronDown size={12} strokeWidth={1.6} />
-              )}
-              <Folder size={12} strokeWidth={1.5} />
-              <span className="folder-header-name">{node.name}</span>
-            </span>
-            <span className="folder-count">{totalCount}</span>
-          </button>
-
-          <div className="folder-header-actions" ref={isCreateOpen ? folderCreateRef : undefined}>
+          {isRenamingFolder ? (
+            <div className="folder-header" onClick={(e) => e.stopPropagation()}>
+              <span className="folder-header-left" style={{ flex: 1, minWidth: 0 }}>
+                {isCollapsed ? (
+                  <ChevronRight size={12} strokeWidth={1.6} />
+                ) : (
+                  <ChevronDown size={12} strokeWidth={1.6} />
+                )}
+                <Folder size={12} strokeWidth={1.5} />
+                <input
+                  autoFocus
+                  className="folder-rename-input"
+                  value={renameFolderValue}
+                  aria-label={`Rename folder ${node.name}`}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => setRenameFolderValue(e.target.value)}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onBlur={() => commitRenameFolder(node)}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitRenameFolder(node);
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      cancelRenameFolder();
+                    }
+                  }}
+                />
+              </span>
+            </div>
+          ) : (
             <button
-              className={`mini-action folder-add-btn ${isCreateOpen ? 'is-active' : ''}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                setFolderCreateTarget((cur) => (cur === node.path ? null : node.path));
-              }}
-              title={`New document in ${node.path}`}
-              aria-label={`New document in ${node.name}`}
+              className="folder-header"
+              onClick={() => toggleFolder(node.path)}
+              aria-expanded={!isCollapsed}
             >
-              <Plus size={12} strokeWidth={1.7} />
+              <span className="folder-header-left">
+                {isCollapsed ? (
+                  <ChevronRight size={12} strokeWidth={1.6} />
+                ) : (
+                  <ChevronDown size={12} strokeWidth={1.6} />
+                )}
+                <Folder size={12} strokeWidth={1.5} />
+                <span className="folder-header-name">{node.name}</span>
+              </span>
+              <span className="folder-count">{totalCount}</span>
             </button>
+          )}
 
-            {isCreateOpen && (
-              <div className="folder-create-menu" role="menu">
+          {!isRenamingFolder && (
+            <div className="folder-header-actions" ref={isCreateOpen ? folderCreateRef : undefined}>
+              <button
+                className={`mini-action folder-add-btn ${isCreateOpen ? 'is-active' : ''}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpenMenuPath(null);
+                  setOpenFolderMenuPath(null);
+                  setBgContextMenu(null);
+                  setFolderCreateTarget((cur) => (cur === node.path ? null : node.path));
+                }}
+                title={`New document in ${node.path}`}
+                aria-label={`New document in ${node.name}`}
+              >
+                <Plus size={12} strokeWidth={1.7} />
+              </button>
+
+              <button
+                className={`mini-action folder-add-btn ${isFolderMenuOpen ? 'is-active' : ''}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpenMenuPath(null);
+                  setFolderCreateTarget(null);
+                  setBgContextMenu(null);
+                  setOpenFolderMenuPath((cur) => (cur === node.path ? null : node.path));
+                }}
+                title={`Folder actions for ${node.name}`}
+                aria-label={`Folder actions for ${node.name}`}
+                aria-expanded={isFolderMenuOpen}
+              >
+                <MoreHorizontal size={12} strokeWidth={1.6} />
+              </button>
+
+              {isCreateOpen && (
+                <div className="folder-create-menu" role="menu">
+                  <button
+                    className="doc-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setFolderCreateTarget(null);
+                      onCreateDoc('markdown', node.path);
+                    }}
+                  >
+                    <FileText size={12} strokeWidth={1.5} />
+                    <span>Prose (.md)</span>
+                  </button>
+                  <button
+                    className="doc-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setFolderCreateTarget(null);
+                      onCreateDoc('fountain', node.path);
+                    }}
+                  >
+                    <Clapperboard size={12} strokeWidth={1.5} />
+                    <span>Script (.fountain)</span>
+                  </button>
+                  <button
+                    className="doc-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setFolderCreateTarget(null);
+                      onCreateDoc('av', node.path);
+                    }}
+                  >
+                    <Mic size={12} strokeWidth={1.5} />
+                    <span>AV Script (.av.md)</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {isFolderMenuOpen && (
+            <div
+              ref={folderMenuRef}
+              className="doc-context-menu"
+              role="menu"
+              aria-label={`Actions for folder ${node.name}`}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                className="doc-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setOpenFolderMenuPath(null);
+                  onCreateDoc('markdown', node.path);
+                }}
+              >
+                <FileText size={12} strokeWidth={1.5} />
+                <span>New Prose (.md)</span>
+              </button>
+              <button
+                className="doc-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setOpenFolderMenuPath(null);
+                  onCreateDoc('fountain', node.path);
+                }}
+              >
+                <Clapperboard size={12} strokeWidth={1.5} />
+                <span>New Script (.fountain)</span>
+              </button>
+              <button
+                className="doc-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setOpenFolderMenuPath(null);
+                  onCreateDoc('av', node.path);
+                }}
+              >
+                <Mic size={12} strokeWidth={1.5} />
+                <span>New AV Script (.av.md)</span>
+              </button>
+              <button
+                className="doc-menu-item"
+                role="menuitem"
+                onClick={() => startCreateSubfolder(node.path)}
+              >
+                <FolderPlus size={12} strokeWidth={1.5} />
+                <span>New Subfolder…</span>
+              </button>
+
+              {(onCompileFolder || onRenameFolder || onTrashFolder) && (
+                <div className="doc-menu-divider" />
+              )}
+
+              {onCompileFolder && (
                 <button
                   className="doc-menu-item"
                   role="menuitem"
                   onClick={() => {
-                    setFolderCreateTarget(null);
-                    onCreateDoc('markdown', node.path);
+                    setOpenFolderMenuPath(null);
+                    onCompileFolder(node.path);
                   }}
                 >
-                  <FileText size={12} strokeWidth={1.5} />
-                  <span>Prose (.md)</span>
+                  <Layers size={12} strokeWidth={1.5} />
+                  <span>Compile Folder…</span>
                 </button>
+              )}
+
+              {onRenameFolder && (
                 <button
                   className="doc-menu-item"
                   role="menuitem"
-                  onClick={() => {
-                    setFolderCreateTarget(null);
-                    onCreateDoc('fountain', node.path);
-                  }}
+                  onClick={() => startRenameFolder(node)}
                 >
-                  <Clapperboard size={12} strokeWidth={1.5} />
-                  <span>Script (.fountain)</span>
+                  <Edit3 size={12} strokeWidth={1.5} />
+                  <span>Rename Folder</span>
                 </button>
+              )}
+
+              {onTrashFolder && (
                 <button
-                  className="doc-menu-item"
+                  className="doc-menu-item is-danger"
                   role="menuitem"
                   onClick={() => {
-                    setFolderCreateTarget(null);
-                    onCreateDoc('av', node.path);
+                    setOpenFolderMenuPath(null);
+                    onTrashFolder(node.path);
                   }}
                 >
-                  <Mic size={12} strokeWidth={1.5} />
-                  <span>AV Script (.av.md)</span>
+                  <Trash2 size={12} strokeWidth={1.5} />
+                  <span>Move Folder to Trash</span>
                 </button>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </div>
 
         {!isCollapsed && (
           <div className="folder-children">
+            {isCreatingSubfolder && (
+              <form
+                className="subfolder-create-row"
+                style={{ paddingLeft: 18 + node.depth * 12 }}
+                onSubmit={(e) => handleSubfolderSubmit(e, node.path)}
+              >
+                <input
+                  autoFocus
+                  className="studio-input"
+                  placeholder="Subfolder name, Enter…"
+                  aria-label={`New subfolder in ${node.name}`}
+                  value={newSubfolderName}
+                  onChange={(e) => setNewSubfolderName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setNewSubfolderName('');
+                      setCreatingSubfolderIn(null);
+                    }
+                  }}
+                  onBlur={() => {
+                    if (!newSubfolderName.trim()) setCreatingSubfolderIn(null);
+                  }}
+                />
+              </form>
+            )}
             {node.docs.map((doc) => renderDocRow(doc, node.depth, false))}
             {node.children.map((child) => renderFolderNode(child))}
-            {node.docs.length === 0 && node.children.length === 0 && (
+            {node.docs.length === 0 && node.children.length === 0 && !isCreatingSubfolder && (
               <div
                 className="folder-empty-hint"
                 style={{ paddingLeft: 20 + node.depth * 12 }}
@@ -1135,7 +1412,20 @@ export function Sidebar({
         </form>
       )}
 
-      <div className="sidebar-scroll">
+      <div
+        className="sidebar-scroll"
+        onContextMenu={(e) => {
+          if ((e.target as HTMLElement)?.closest('[role="menu"]')) return;
+          e.preventDefault();
+          setOpenMenuPath(null);
+          setMoveSubmenuOpen(false);
+          setOpenFolderMenuPath(null);
+          setFolderCreateTarget(null);
+          const x = Math.max(8, Math.min(e.clientX, window.innerWidth - 208));
+          const y = Math.max(8, Math.min(e.clientY, window.innerHeight - 196));
+          setBgContextMenu({ x, y });
+        }}
+      >
         {/* Drop zone to move nested docs back to workspace root */}
         {draggingDoc && draggingDoc.folder !== '' && onMoveDoc && (
           <div
@@ -1172,6 +1462,63 @@ export function Sidebar({
                 Reset filters
               </button>
             )}
+          </div>
+        )}
+
+        {bgContextMenu && (
+          <div
+            ref={bgMenuRef}
+            className="sidebar-bg-menu"
+            role="menu"
+            aria-label="Library actions"
+            style={{ left: bgContextMenu.x, top: bgContextMenu.y }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              className="doc-menu-item"
+              role="menuitem"
+              onClick={() => {
+                setBgContextMenu(null);
+                onCreateDoc('markdown');
+              }}
+            >
+              <FileText size={12} strokeWidth={1.5} />
+              <span>New Prose (.md)</span>
+            </button>
+            <button
+              className="doc-menu-item"
+              role="menuitem"
+              onClick={() => {
+                setBgContextMenu(null);
+                onCreateDoc('fountain');
+              }}
+            >
+              <Clapperboard size={12} strokeWidth={1.5} />
+              <span>New Script (.fountain)</span>
+            </button>
+            <button
+              className="doc-menu-item"
+              role="menuitem"
+              onClick={() => {
+                setBgContextMenu(null);
+                onCreateDoc('av');
+              }}
+            >
+              <Mic size={12} strokeWidth={1.5} />
+              <span>New AV Script (.av.md)</span>
+            </button>
+            <div className="doc-menu-divider" />
+            <button
+              className="doc-menu-item"
+              role="menuitem"
+              onClick={() => {
+                setBgContextMenu(null);
+                setCreatingFolder(true);
+              }}
+            >
+              <FolderPlus size={12} strokeWidth={1.5} />
+              <span>New Folder…</span>
+            </button>
           </div>
         )}
       </div>

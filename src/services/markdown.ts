@@ -875,3 +875,152 @@ export function renderMarkdownHtml(content: string): string {
 
   return html.join('\n');
 }
+
+// ── Content Blocks (/chapter.md) Transclusion & Folder Manuscript Compile ────
+
+export interface ContentBlockResolution {
+  resolvedContent: string;
+  includedPaths: string[];
+  unresolvedRefs: string[];
+}
+
+const CONTENT_BLOCK_LINE_RE = /^\/([^\s/][^]*?\.(?:md|fountain|txt))(?:\s+"([^"]*)")?\s*$/i;
+
+function findTransclusionDoc(
+  rawRef: string,
+  documents: Array<{ path: string; name: string; folder: string; content: string }>,
+  currentDocPath: string
+): { path: string; name: string; folder: string; content: string } | undefined {
+  const cleanRef = rawRef.trim().replace(/^\/+/, '');
+  const lowerRef = cleanRef.toLowerCase();
+
+  // 1. Exact workspace-relative path match
+  const exact = documents.find((d) => d.path.toLowerCase() === lowerRef);
+  if (exact) return exact;
+
+  // 2. Sibling match inside current document's folder
+  const slashIdx = currentDocPath.lastIndexOf('/');
+  const curFolder = slashIdx >= 0 ? currentDocPath.slice(0, slashIdx) : '';
+  if (curFolder) {
+    const siblingPath = `${curFolder}/${cleanRef}`.toLowerCase();
+    const sibling = documents.find((d) => d.path.toLowerCase() === siblingPath);
+    if (sibling) return sibling;
+  }
+
+  // 3. Unique filename match anywhere in workspace
+  return documents.find((d) => d.name.toLowerCase() === lowerRef);
+}
+
+/**
+ * Resolves iA Writer-style Content Blocks (standalone lines like `/chapter-01.md`
+ * or `/Essays/On Quiet Software.md`) recursively with cycle protection.
+ */
+export function resolveContentBlocks(
+  content: string,
+  documents: Array<{ path: string; name: string; folder: string; content: string }>,
+  currentDocPath: string,
+  options?: { maxDepth?: number; annotateSources?: boolean }
+): ContentBlockResolution {
+  const maxDepth = options?.maxDepth ?? 5;
+  const annotate = options?.annotateSources ?? false;
+  const includedPaths: string[] = [];
+  const unresolvedRefs: string[] = [];
+
+  const expand = (text: string, curPath: string, stack: Set<string>, depth: number): string => {
+    if (depth > maxDepth) return text;
+    const lines = text.split('\n');
+    const out: string[] = [];
+    let inFence = false;
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (/^(`{3,}|~{3,})/.test(trimmed)) {
+        inFence = !inFence;
+        out.push(line);
+        continue;
+      }
+      if (inFence) {
+        out.push(line);
+        continue;
+      }
+
+      const match = trimmed.match(CONTENT_BLOCK_LINE_RE);
+      if (!match) {
+        out.push(line);
+        continue;
+      }
+
+      const refPath = match[1];
+      const target = findTransclusionDoc(refPath, documents, curPath);
+      if (!target) {
+        unresolvedRefs.push(`/${refPath}`);
+        out.push(`> *Content block not found:* \`/${refPath}\``);
+        continue;
+      }
+      if (stack.has(target.path)) {
+        out.push(`> *Skipped circular content block:* \`/${target.path}\``);
+        continue;
+      }
+
+      if (!includedPaths.includes(target.path)) {
+        includedPaths.push(target.path);
+      }
+
+      const nextStack = new Set(stack);
+      nextStack.add(target.path);
+      const nested = expand(target.content, target.path, nextStack, depth + 1);
+      if (annotate) {
+        out.push(`\n<!-- cadence-block:${target.path} -->\n${nested.trimEnd()}\n`);
+      } else {
+        out.push(`\n${nested.trimEnd()}\n`);
+      }
+    }
+
+    return out.join('\n');
+  };
+
+  const initialStack = new Set<string>();
+  if (currentDocPath) initialStack.add(currentDocPath);
+  const resolvedContent = expand(content, currentDocPath, initialStack, 0);
+  return { resolvedContent, includedPaths, unresolvedRefs };
+}
+
+/**
+ * Compiles all non-Material documents inside a folder (sorted naturally by path)
+ * into a single unified manuscript, resolving any Content Blocks along the way.
+ */
+export function compileFolderDocuments(
+  folderPath: string,
+  documents: Array<{ path: string; name: string; folder: string; content: string }>,
+  metaDocs?: Record<string, { material?: boolean }>
+): { title: string; content: string; includedDocs: string[] } {
+  const cleanFolder = folderPath.trim().replace(/^\/+|\/+$/g, '');
+  const prefix = `${cleanFolder}/`;
+  const matching = documents
+    .filter((d) => d.path.startsWith(prefix) && !metaDocs?.[d.path]?.material)
+    .sort((a, b) =>
+      a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' })
+    );
+
+  const title = cleanFolder.split('/').pop() || 'Compiled Manuscript';
+  const sections: string[] = [];
+  const includedDocs: string[] = [];
+
+  for (const doc of matching) {
+    includedDocs.push(doc.path);
+    const { resolvedContent } = resolveContentBlocks(doc.content, documents, doc.path);
+    const trimmed = resolvedContent.trim();
+    if (!trimmed) continue;
+    const hasHeading = /^#{1,3}\s+/.test(trimmed);
+    const stem = doc.name.replace(/(\.av\.md|\.fountain|\.md|\.txt)$/i, '');
+    sections.push(hasHeading ? trimmed : `# ${stem}\n\n${trimmed}`);
+  }
+
+  const content =
+    sections.length > 0
+      ? sections.join('\n\n---\n\n')
+      : `# ${title}\n\n*(No non-Material documents found in ${cleanFolder}.)*`;
+
+  return { title, content, includedDocs };
+}
+

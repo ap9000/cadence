@@ -8,6 +8,9 @@ import {
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   Archive,
   Bold,
   Check,
@@ -21,10 +24,13 @@ import {
   ListOrdered,
   MessageSquareText,
   Minus,
+  Plus,
   Quote,
   Scissors,
   Sparkles,
   Strikethrough,
+  Table2,
+  Trash2,
   Underline,
   Volume2,
   X,
@@ -81,6 +87,12 @@ import {
   smartTypeExtension,
 } from '../services/cmExtensions';
 import { countWords, splitSentences, stripMarkupForWordCount } from '../services/styleEngine';
+import {
+  applyPipeTableAction,
+  findPipeTableAtLine,
+  type PipeTableBlock,
+  type TableActionKind,
+} from '../services/tableOps';
 
 interface SelectionRange {
   start: number;
@@ -179,6 +191,7 @@ export interface EditorCanvasProps {
   onDropAsset?: (file: File) => void;
   onToggleRawSyntax?: () => void;
   onOpenCraft?: () => void;
+  onInlineAiPrompt?: (prompt: string) => void;
 }
 
 function getPlaceholderText(docKind: DocKind): string {
@@ -226,6 +239,7 @@ export function EditorCanvas({
   onDropAsset,
   onToggleRawSyntax,
   onOpenCraft,
+  onInlineAiPrompt,
 }: EditorCanvasProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -254,6 +268,14 @@ export function EditorCanvas({
   const [isPaneFocused, setIsPaneFocused] = useState(!isSecondaryPane);
   const [isDragOver, setIsDragOver] = useState(false);
   const [statusMetric, setStatusMetric] = useState<StatusMetricMode>('words');
+  const [activeTable, setActiveTable] = useState<PipeTableBlock | null>(null);
+  const [inlineAiOpen, setInlineAiOpen] = useState(false);
+  const [inlineAiPrompt, setInlineAiPrompt] = useState('');
+  const [inlineAiLine, setInlineAiLine] = useState<number | null>(null);
+  const onInlineAiPromptRef = useRef(onInlineAiPrompt);
+  useEffect(() => {
+    onInlineAiPromptRef.current = onInlineAiPrompt;
+  }, [onInlineAiPrompt]);
   const [localRawOverride, setLocalRawOverride] = useState<{
     prefKey: string;
     raw: boolean;
@@ -855,6 +877,38 @@ export function EditorCanvas({
           key: 'Tab',
           run: (view) => {
             const { from, to } = view.state.selection.main;
+            if (docKindRef.current === 'markdown') {
+              const curLine = view.state.doc.lineAt(from);
+              if (curLine.text.includes('|')) {
+                const tbl = findPipeTableAtLine(
+                  view.state.doc.toString(),
+                  curLine.number,
+                  from - curLine.from
+                );
+                if (tbl) {
+                  const res = applyPipeTableAction(tbl, 'tab-next');
+                  if (res) {
+                    const startPos = view.state.doc.line(res.startLine).from;
+                    const endPos = view.state.doc.line(res.endLine).to;
+                    view.dispatch({
+                      changes: { from: startPos, to: endPos, insert: res.replacementText },
+                      userEvent: 'input',
+                    });
+                    const targetLine = view.state.doc.line(
+                      Math.min(res.selectLine, view.state.doc.lines)
+                    );
+                    view.dispatch({
+                      selection: {
+                        anchor: targetLine.from + res.selectFromCol,
+                        head: targetLine.from + res.selectToCol,
+                      },
+                      scrollIntoView: true,
+                    });
+                    return true;
+                  }
+                }
+              }
+            }
             const smart = handleSmartListTab(view.state.doc.toString(), from, to, false);
             if (!smart) return false;
             dispatchFormatEdit(view, smart);
@@ -865,6 +919,38 @@ export function EditorCanvas({
           key: 'Shift-Tab',
           run: (view) => {
             const { from, to } = view.state.selection.main;
+            if (docKindRef.current === 'markdown') {
+              const curLine = view.state.doc.lineAt(from);
+              if (curLine.text.includes('|')) {
+                const tbl = findPipeTableAtLine(
+                  view.state.doc.toString(),
+                  curLine.number,
+                  from - curLine.from
+                );
+                if (tbl) {
+                  const res = applyPipeTableAction(tbl, 'tab-prev');
+                  if (res) {
+                    const startPos = view.state.doc.line(res.startLine).from;
+                    const endPos = view.state.doc.line(res.endLine).to;
+                    view.dispatch({
+                      changes: { from: startPos, to: endPos, insert: res.replacementText },
+                      userEvent: 'input',
+                    });
+                    const targetLine = view.state.doc.line(
+                      Math.min(res.selectLine, view.state.doc.lines)
+                    );
+                    view.dispatch({
+                      selection: {
+                        anchor: targetLine.from + res.selectFromCol,
+                        head: targetLine.from + res.selectToCol,
+                      },
+                      scrollIntoView: true,
+                    });
+                    return true;
+                  }
+                }
+              }
+            }
             const smart = handleSmartListTab(view.state.doc.toString(), from, to, true);
             if (!smart) return false;
             dispatchFormatEdit(view, smart);
@@ -1138,6 +1224,42 @@ export function EditorCanvas({
 
         if (isNonEmpty || pillVisibleRef.current) {
           updateFloatingPillPos(update.view);
+        }
+
+        // Detect Markdown pipe table at caret for the visual Table Bar
+        if (docKindRef.current === 'markdown') {
+          const curLine = update.state.doc.lineAt(main.head);
+          if (curLine.text.includes('|')) {
+            const tbl = findPipeTableAtLine(
+              getDocStr(),
+              curLine.number,
+              main.head - curLine.from
+            );
+            setActiveTable(tbl);
+          } else {
+            setActiveTable((prev) => (prev ? null : prev));
+          }
+        } else {
+          setActiveTable((prev) => (prev ? null : prev));
+        }
+
+        // Optional inline canvas AI trigger (`/ai` or `+++` on its own line)
+        if (
+          update.docChanged &&
+          !isSecondaryPane &&
+          prefsRef.current.inlineAiTrigger !== false &&
+          onInlineAiPromptRef.current
+        ) {
+          const typed = update.transactions.some((tr) => tr.isUserEvent('input.type'));
+          if (typed) {
+            const curLine = update.state.doc.lineAt(main.head);
+            const trimmedLine = curLine.text.trim();
+            if (trimmedLine === '/ai' || trimmedLine === '+++') {
+              setInlineAiLine(curLine.number);
+              setInlineAiPrompt('');
+              setInlineAiOpen(true);
+            }
+          }
         }
       }
     });
@@ -2078,6 +2200,250 @@ export function EditorCanvas({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Visual Keyboard-Navigable Pipe Table Toolbar */}
+      {activeTable && !pendingDiff && !isSecondaryPane && (
+        <div
+          className="table-action-bar"
+          role="toolbar"
+          aria-label="Markdown table editor"
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          <span className="table-bar-badge">
+            <Table2 size={11} />
+            <span>
+              {activeTable.rows.length}×{activeTable.colCount}
+            </span>
+          </span>
+          <button
+            type="button"
+            className="table-bar-btn"
+            onClick={() => {
+              const view = viewRef.current;
+              if (!view) return;
+              const res = applyPipeTableAction(activeTable, 'add-row-below');
+              if (!res) return;
+              const startPos = view.state.doc.line(res.startLine).from;
+              const endPos = view.state.doc.line(res.endLine).to;
+              view.dispatch({
+                changes: { from: startPos, to: endPos, insert: res.replacementText },
+                userEvent: 'input',
+              });
+              const targetLine = view.state.doc.line(Math.min(res.selectLine, view.state.doc.lines));
+              view.dispatch({
+                selection: {
+                  anchor: targetLine.from + res.selectFromCol,
+                  head: targetLine.from + res.selectToCol,
+                },
+                scrollIntoView: true,
+              });
+              view.focus();
+            }}
+            title="Insert row below (or press Tab in last cell)"
+          >
+            <Plus size={11} />
+            <span>Row</span>
+          </button>
+          <button
+            type="button"
+            className="table-bar-btn"
+            onClick={() => {
+              const view = viewRef.current;
+              if (!view) return;
+              const res = applyPipeTableAction(activeTable, 'add-col-right');
+              if (!res) return;
+              const startPos = view.state.doc.line(res.startLine).from;
+              const endPos = view.state.doc.line(res.endLine).to;
+              view.dispatch({
+                changes: { from: startPos, to: endPos, insert: res.replacementText },
+                userEvent: 'input',
+              });
+              const targetLine = view.state.doc.line(Math.min(res.selectLine, view.state.doc.lines));
+              view.dispatch({
+                selection: {
+                  anchor: targetLine.from + res.selectFromCol,
+                  head: targetLine.from + res.selectToCol,
+                },
+                scrollIntoView: true,
+              });
+              view.focus();
+            }}
+            title="Insert column right"
+          >
+            <Plus size={11} />
+            <span>Col</span>
+          </button>
+          <span className="table-bar-sep" />
+          {(
+            [
+              { act: 'align-left' as TableActionKind, align: 'left', icon: <AlignLeft size={11} />, label: 'Align left' },
+              { act: 'align-center' as TableActionKind, align: 'center', icon: <AlignCenter size={11} />, label: 'Align center' },
+              { act: 'align-right' as TableActionKind, align: 'right', icon: <AlignRight size={11} />, label: 'Align right' },
+            ]
+          ).map((item) => (
+            <button
+              key={item.act}
+              type="button"
+              className={`table-bar-btn icon-only ${activeTable.alignments[activeTable.cursorColIndex] === item.align ? 'is-active' : ''}`}
+              title={item.label}
+              aria-label={item.label}
+              onClick={() => {
+                const view = viewRef.current;
+                if (!view) return;
+                const res = applyPipeTableAction(activeTable, item.act);
+                if (!res) return;
+                const startPos = view.state.doc.line(res.startLine).from;
+                const endPos = view.state.doc.line(res.endLine).to;
+                view.dispatch({
+                  changes: { from: startPos, to: endPos, insert: res.replacementText },
+                  userEvent: 'input',
+                });
+                view.focus();
+              }}
+            >
+              {item.icon}
+            </button>
+          ))}
+          <span className="table-bar-sep" />
+          <button
+            type="button"
+            className="table-bar-btn"
+            onClick={() => {
+              const view = viewRef.current;
+              if (!view) return;
+              const res = applyPipeTableAction(activeTable, 'format');
+              if (!res) return;
+              const startPos = view.state.doc.line(res.startLine).from;
+              const endPos = view.state.doc.line(res.endLine).to;
+              view.dispatch({
+                changes: { from: startPos, to: endPos, insert: res.replacementText },
+                userEvent: 'input',
+              });
+              view.focus();
+            }}
+            title="Auto-align pipe widths"
+          >
+            Format
+          </button>
+          {activeTable.cursorRowKind === 'body' && (
+            <button
+              type="button"
+              className="table-bar-btn is-danger"
+              onClick={() => {
+                const view = viewRef.current;
+                if (!view) return;
+                const res = applyPipeTableAction(activeTable, 'delete-row');
+                if (!res) return;
+                const startPos = view.state.doc.line(res.startLine).from;
+                const endPos = view.state.doc.line(res.endLine).to;
+                view.dispatch({
+                  changes: { from: startPos, to: endPos, insert: res.replacementText },
+                  userEvent: 'input',
+                });
+                view.focus();
+              }}
+              title="Delete current row"
+            >
+              <Trash2 size={11} />
+              <span>Row</span>
+            </button>
+          )}
+          {activeTable.colCount > 1 && (
+            <button
+              type="button"
+              className="table-bar-btn is-danger"
+              onClick={() => {
+                const view = viewRef.current;
+                if (!view) return;
+                const res = applyPipeTableAction(activeTable, 'delete-col');
+                if (!res) return;
+                const startPos = view.state.doc.line(res.startLine).from;
+                const endPos = view.state.doc.line(res.endLine).to;
+                view.dispatch({
+                  changes: { from: startPos, to: endPos, insert: res.replacementText },
+                  userEvent: 'input',
+                });
+                view.focus();
+              }}
+              title="Delete current column"
+            >
+              <Trash2 size={11} />
+              <span>Col</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Optional Inline Canvas AI Trigger (/ai or +++) */}
+      {inlineAiOpen && !pendingDiff && !isSecondaryPane && onInlineAiPrompt && (
+        <form
+          className="inline-ai-bar"
+          role="dialog"
+          aria-label="Inline AI Co-Editor"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const prompt = inlineAiPrompt.trim();
+            const view = viewRef.current;
+            if (view && inlineAiLine && inlineAiLine <= view.state.doc.lines) {
+              const lineObj = view.state.doc.line(inlineAiLine);
+              if (lineObj.text.trim() === '/ai' || lineObj.text.trim() === '+++') {
+                view.dispatch({
+                  changes: { from: lineObj.from, to: lineObj.to, insert: '' },
+                  userEvent: 'input',
+                });
+              }
+            }
+            setInlineAiOpen(false);
+            setInlineAiLine(null);
+            setInlineAiPrompt('');
+            if (prompt) {
+              onInlineAiPrompt(prompt);
+            } else {
+              viewRef.current?.focus();
+            }
+          }}
+        >
+          <Sparkles size={13} className="inline-ai-icon" />
+          <input
+            autoFocus
+            type="text"
+            className="inline-ai-input"
+            value={inlineAiPrompt}
+            onChange={(e) => setInlineAiPrompt(e.target.value)}
+            placeholder="Ask Co-Editor to draft, continue, or tighten here… (Enter)"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setInlineAiOpen(false);
+                setInlineAiLine(null);
+                setInlineAiPrompt('');
+                viewRef.current?.focus();
+              }
+            }}
+          />
+          <button
+            type="submit"
+            className="btn btn-primary"
+            style={{ height: 26, padding: '0 10px', fontSize: 11.5 }}
+            disabled={!inlineAiPrompt.trim() || aiBusy}
+          >
+            Run
+          </button>
+          <button
+            type="button"
+            className="mini-action"
+            onClick={() => {
+              setInlineAiOpen(false);
+              setInlineAiLine(null);
+              setInlineAiPrompt('');
+              viewRef.current?.focus();
+            }}
+            aria-label="Cancel inline AI"
+          >
+            <X size={12} />
+          </button>
+        </form>
       )}
 
       {/* Whisper-quiet Corner Status Pill (hidden in secondary split pane) */}
