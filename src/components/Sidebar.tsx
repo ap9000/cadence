@@ -78,6 +78,12 @@ export interface SidebarProps {
   onToggleScratchpad?: () => void;
   scratchpadOpen?: boolean;
   externalTagFilter?: { tag: string; seq: number } | null;
+  updateBanner?: {
+    version: string;
+    installing: boolean;
+    progressLabel?: string;
+    onInstall: () => void;
+  } | null;
 }
 
 type LibraryFilter = 'all' | 'favorites' | 'prose' | 'scripts' | 'av' | 'material' | 'memory';
@@ -198,6 +204,7 @@ export function Sidebar({
   onToggleScratchpad,
   scratchpadOpen = false,
   externalTagFilter,
+  updateBanner,
 }: SidebarProps) {
   const isMac = useMemo(() => detectIsMac(isMacDesktop), [isMacDesktop]);
   const modKey = isMac ? '⌘' : 'Ctrl+';
@@ -1840,6 +1847,29 @@ export function Sidebar({
               <X size={11} />
             </button>
           </div>
+        )}
+
+        {updateBanner && (
+          <button
+            id="btn-sidebar-update"
+            type="button"
+            className="sidebar-update-pill"
+            disabled={updateBanner.installing}
+            onClick={updateBanner.onInstall}
+            title={`Download signed Cadence v${updateBanner.version} and restart`}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+              <span className="sidebar-update-pill-dot" aria-hidden="true" />
+              <span>
+                {updateBanner.installing
+                  ? updateBanner.progressLabel || 'Updating…'
+                  : `Update to v${updateBanner.version}`}
+              </span>
+            </span>
+            {!updateBanner.installing && (
+              <span style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>Restart</span>
+            )}
+          </button>
         )}
 
         <button

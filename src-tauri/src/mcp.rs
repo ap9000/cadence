@@ -2039,9 +2039,13 @@ pub async fn check_latest_release() -> Result<LatestReleaseInfo, String> {
         .build()
         .map_err(|e| format!("HTTP client error: {}", e))?;
 
-    let resp = client
+    let mut req = client
         .get("https://api.github.com/repos/ap9000/cadence/releases/latest")
-        .header(header::ACCEPT, "application/vnd.github+json")
+        .header(header::ACCEPT, "application/vnd.github+json");
+    if let Some(tok) = crate::updater::resolve_github_token() {
+        req = req.header(header::AUTHORIZATION, format!("Bearer {}", tok));
+    }
+    let resp = req
         .send()
         .await
         .map_err(|e| format!("Could not reach GitHub Releases: {}", e))?;

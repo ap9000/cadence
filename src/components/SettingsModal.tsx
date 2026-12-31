@@ -27,7 +27,6 @@ import type {
   BackupConfig,
   ConnectionsState,
   GitRepoStatus,
-  LatestReleaseInfo,
   LocalToolStatus,
   LocalToolsReport,
   RemoteServerConfig,
@@ -42,7 +41,12 @@ import {
   resolveModelForProvider,
   runAICompletion,
 } from '../services/aiClient';
-import { checkLatestRelease } from '../services/mcpClient';
+import {
+  checkSignedUpdate,
+  installSignedUpdateAndRestart,
+  type SignedUpdateStatus,
+  type UpdateProgressEvent,
+} from '../services/mcpClient';
 import {
   deleteAiApiKey,
   isTauriRuntime,
@@ -89,6 +93,8 @@ export interface SettingsModalProps {
   onOpenHistory?: () => void;
   onRefreshWorkspace?: () => void;
   onOpenDoc?: (path: string) => void;
+  initialUpdateStatus?: SignedUpdateStatus | null;
+  onBeforeInstallUpdate?: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -129,6 +135,8 @@ export function SettingsModal({
   onOpenHistory,
   onRefreshWorkspace,
   onOpenDoc,
+  initialUpdateStatus = null,
+  onBeforeInstallUpdate,
   onClose,
 }: SettingsModalProps) {
   const inTauri = isTauriRuntime();
@@ -169,9 +177,11 @@ export function SettingsModal({
   const [modelQuery, setModelQuery] = useState('');
   const [modelFamilyFilter, setModelFamilyFilter] = useState('all');
 
-  // About & Updates checker
+  // Signed Tauri Updater state
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [releaseInfo, setReleaseInfo] = useState<LatestReleaseInfo | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
+  const [releaseInfo, setReleaseInfo] = useState<SignedUpdateStatus | null>(initialUpdateStatus);
   const [updateError, setUpdateError] = useState<string | null>(null);
 
   const draftRef = useRef(draft);
@@ -504,12 +514,34 @@ export function SettingsModal({
     setCheckingUpdate(true);
     setUpdateError(null);
     try {
-      const info = await checkLatestRelease();
+      const info = await checkSignedUpdate();
       setReleaseInfo(info);
+      if (info.authRequired && info.message) {
+        setUpdateError(info.message);
+      }
     } catch (err) {
       setUpdateError(err instanceof Error ? err.message : 'Could not check for updates.');
     } finally {
       setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (installingUpdate) return;
+    setInstallingUpdate(true);
+    setUpdateError(null);
+    setUpdateProgress({ phase: 'downloading', downloaded: 0, total: null, percent: 0 });
+    try {
+      if (onBeforeInstallUpdate) {
+        await onBeforeInstallUpdate();
+      }
+      await installSignedUpdateAndRestart((ev) => {
+        setUpdateProgress(ev);
+      });
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : 'Update install failed.');
+      setInstallingUpdate(false);
+      setUpdateProgress(null);
     }
   };
 
@@ -571,14 +603,14 @@ export function SettingsModal({
             ) : (
               <div className="settings-rail-version-box">
                 <span className="settings-version-tag">
-                  Cadence v{releaseInfo?.currentVersion || '2.4.3'}
+                  Cadence v{releaseInfo?.currentVersion || '2.4.4'}
                 </span>
                 <button
                   id="btn-check-updates"
                   type="button"
                   className="text-link-btn"
                   style={{ fontSize: 11 }}
-                  disabled={checkingUpdate}
+                  disabled={checkingUpdate || installingUpdate}
                   onClick={() => void handleCheckUpdates()}
                 >
                   {checkingUpdate ? 'Checking…' : 'Check updates'}
@@ -586,17 +618,38 @@ export function SettingsModal({
                 {updateError && (
                   <span className="settings-rail-update-msg is-err">{updateError}</span>
                 )}
-                {releaseInfo && (
-                  releaseInfo.hasUpdate ? (
-                    <a
-                      href={releaseInfo.releaseUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="settings-rail-update-link"
-                    >
-                      <Download size={10} />
-                      <span>v{releaseInfo.latestVersion} ready</span>
-                    </a>
+                {releaseInfo && !releaseInfo.authRequired && (
+                  releaseInfo.available ? (
+                    releaseInfo.signedReady && inTauri ? (
+                      <button
+                        id="btn-install-update"
+                        type="button"
+                        className="settings-rail-update-link"
+                        disabled={installingUpdate}
+                        onClick={() => void handleInstallUpdate()}
+                      >
+                        <Download size={10} />
+                        <span>
+                          {installingUpdate
+                            ? updateProgress?.phase === 'installing'
+                              ? 'Installing…'
+                              : updateProgress?.percent != null
+                                ? `Updating ${updateProgress.percent}%…`
+                                : 'Downloading…'
+                            : `Update to v${releaseInfo.version || 'latest'}`}
+                        </span>
+                      </button>
+                    ) : (
+                      <a
+                        href={releaseInfo.releaseUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="settings-rail-update-link"
+                      >
+                        <Download size={10} />
+                        <span>v{releaseInfo.version || 'latest'} ready</span>
+                      </a>
+                    )
                   ) : (
                     <span className="settings-rail-update-msg">Up to date</span>
                   )

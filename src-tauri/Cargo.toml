@@ -1,6 +1,6 @@
 [package]
 name = "cadence"
-version = "2.4.3"
+version = "2.4.4"
 description = "A calm, local-first studio for prose, scripts, and voice"
 authors = ["Cadence Studio"]
 edition = "2021"
@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-updater = "2"
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 notify = "6"
 sha2 = "0.10"

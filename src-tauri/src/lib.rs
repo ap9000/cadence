@@ -12,6 +12,7 @@ mod publish;
 mod remote_server;
 mod secrets;
 mod spellcheck;
+mod updater;
 mod workspace;
 
 use dock_menu::NativeShellState;
@@ -30,6 +31,7 @@ pub fn run() {
         .manage(NativeShellState::new())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             dock_menu::init_native_shell(app.handle());
             Ok(())
@@ -121,6 +123,8 @@ pub fn run() {
             spellcheck::spellcheck_text,
             spellcheck::spellcheck_learn_word,
             spellcheck::spellcheck_ignore_word,
+            updater::updater_check,
+            updater::updater_install_and_restart,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Cadence");

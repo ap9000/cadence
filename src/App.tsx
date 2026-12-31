@@ -115,10 +115,14 @@ import {
   resolveContentBlocks,
 } from './services/markdown';
 import {
+  checkSignedUpdate,
+  installSignedUpdateAndRestart,
   loadMcpPreferences,
   startMcpServer,
   subscribeMcpEvents,
   syncMcpActiveContext,
+  type SignedUpdateStatus,
+  type UpdateProgressEvent,
 } from './services/mcpClient';
 import {
   globalRenameCharacter,
@@ -368,6 +372,9 @@ export default function App() {
   const [manualSavePulse, setManualSavePulse] = useState(0);
   const [isBackingUpRemote, setIsBackingUpRemote] = useState(false);
   const [remoteBackupError, setRemoteBackupError] = useState<string | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<SignedUpdateStatus | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
 
   const [prefs, setPrefs] = useState<AppPreferences>(() => loadPreferences());
   const prefsRef = useRef<AppPreferences>(prefs);
@@ -745,6 +752,45 @@ export default function App() {
     }
     setManualSavePulse((n) => n + 1);
   }, [executeSave, flushPendingSave]);
+
+  // Silent 1-shot signed update check shortly after desktop startup (zero UI noise unless an update is ready)
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void checkSignedUpdate()
+        .then((status) => {
+          if (!cancelled && status.available && status.signedReady) {
+            setAvailableUpdate(status);
+          }
+        })
+        .catch(() => {
+          // Silent background check
+        });
+    }, 4500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  const handleInstallAvailableUpdate = useCallback(async () => {
+    if (installingUpdate) return;
+    setInstallingUpdate(true);
+    setUpdateProgress({ phase: 'downloading', downloaded: 0, total: null, percent: 0 });
+    try {
+      await flushAllPendingSaves();
+      await installSignedUpdateAndRestart((ev) => {
+        setUpdateProgress(ev);
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not install update.', {
+        tone: 'warning',
+      });
+      setInstallingUpdate(false);
+      setUpdateProgress(null);
+    }
+  }, [flushAllPendingSaves, installingUpdate, showToast]);
 
   // Clean meta persistence OUTSIDE React setState updaters
   const persistMeta = useCallback(
@@ -4023,6 +4069,21 @@ export default function App() {
           onToggleScratchpad={() => setShowScratchpad((v) => !v)}
           scratchpadOpen={showScratchpad}
           externalTagFilter={externalTagFilter}
+          updateBanner={
+            availableUpdate?.available && availableUpdate.signedReady && availableUpdate.version
+              ? {
+                  version: availableUpdate.version,
+                  installing: installingUpdate,
+                  progressLabel:
+                    updateProgress?.phase === 'installing'
+                      ? 'Installing…'
+                      : updateProgress?.percent != null
+                        ? `Updating ${updateProgress.percent}%…`
+                        : 'Downloading…',
+                  onInstall: () => void handleInstallAvailableUpdate(),
+                }
+              : null
+          }
         />
       )}
 
@@ -4812,6 +4873,8 @@ export default function App() {
           onUpdateConnections={handleUpdateConnections}
           onUpdateBackupConfig={handleUpdateBackupConfig}
           onUpdateRemoteConfig={handleUpdateRemoteConfig}
+          initialUpdateStatus={availableUpdate}
+          onBeforeInstallUpdate={flushAllPendingSaves}
           onClose={() => setShowSettings(false)}
         />
       )}

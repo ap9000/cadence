@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Cadence",
-  "version": "2.4.3",
+  "version": "2.4.4",
   "identifier": "studio.cadence.writer",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -29,6 +29,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "category": "Productivity",
     "shortDescription": "Local-first studio for prose, screenplays, and AV scripts",
     "longDescription": "Cadence is a calm, distraction-free local-first desktop writing studio for Markdown prose, Fountain screenplays, and spoken AV video scripts, with voice-matched BYOK AI editing, OAuth publishing, local snapshots, and private cloud backup.",
@@ -39,5 +40,13 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDMyNTFCRTgyNzNBRTNENEEKUldSS1BhNXpncjVSTWtBNWdEMllsUE9DRjZIMDcwNnowVmc3b3NLbHorejRYTUdTUHpCRVlIcEYK",
+      "endpoints": [
+        "https://github.com/ap9000/cadence/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

@@ -113,7 +113,7 @@ export async function checkLatestRelease(): Promise<LatestReleaseInfo> {
     body?: string;
     published_at?: string;
   };
-  const current = '2.4.3';
+  const current = '2.4.4';
   const latest = (data.tag_name || current).replace(/^v/i, '');
   const toTuple = (v: string) =>
     v
@@ -134,6 +134,71 @@ export async function checkLatestRelease(): Promise<LatestReleaseInfo> {
     notes: data.body || '',
     publishedAt: data.published_at || '',
   };
+}
+
+export interface SignedUpdateStatus {
+  supported: boolean;
+  currentVersion: string;
+  available: boolean;
+  version?: string | null;
+  notes?: string | null;
+  pubDate?: string | null;
+  releaseUrl: string;
+  signedReady: boolean;
+  authRequired: boolean;
+  message?: string | null;
+}
+
+export interface UpdateProgressEvent {
+  phase: 'downloading' | 'installing' | string;
+  downloaded: number;
+  total?: number | null;
+  percent?: number | null;
+}
+
+export async function checkSignedUpdate(): Promise<SignedUpdateStatus> {
+  if (!isTauriRuntime()) {
+    const info = await checkLatestRelease();
+    return {
+      supported: false,
+      currentVersion: info.currentVersion,
+      available: info.hasUpdate,
+      version: info.latestVersion,
+      notes: info.notes,
+      pubDate: info.publishedAt,
+      releaseUrl: info.releaseUrl,
+      signedReady: false,
+      authRequired: false,
+      message: null,
+    };
+  }
+  return tauriInvoke<SignedUpdateStatus>('updater_check');
+}
+
+export async function installSignedUpdateAndRestart(
+  onProgress?: (event: UpdateProgressEvent) => void
+): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error('In-app signed updates are only available in the desktop app.');
+  }
+  let unlisten: (() => void) | null = null;
+  if (onProgress) {
+    try {
+      const { listen } = await import('@tauri-apps/api/event');
+      unlisten = await listen<UpdateProgressEvent>('cadence-update-progress', (ev) => {
+        onProgress(ev.payload);
+      });
+    } catch {
+      // Progress events are best-effort; install proceeds regardless
+    }
+  }
+  try {
+    await tauriInvoke<void>('updater_install_and_restart');
+  } finally {
+    if (unlisten) {
+      unlisten();
+    }
+  }
 }
 
 export interface McpProposeEditEvent {
