@@ -81,10 +81,11 @@ jobs:
           TEAM: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           if [ -n "$CERT" ]; then
+            CERT_CLEAN=$(printf '%s' "$CERT" | tr -d '[:space:]')
+            DECODED_BYTES=$(printf '%s' "$CERT_CLEAN" | base64 --decode 2>/dev/null | wc -c | tr -d ' ')
+            echo "Apple Developer ID signing enabled (decoded cert size: ${DECODED_BYTES} bytes)"
             {
-              echo "APPLE_CERTIFICATE<<EOF_CERT"
-              echo "$CERT"
-              echo "EOF_CERT"
+              echo "APPLE_CERTIFICATE=$CERT_CLEAN"
               [ -n "$CERT_PW" ] && echo "APPLE_CERTIFICATE_PASSWORD=$CERT_PW"
               [ -n "$SIGN_ID" ] && echo "APPLE_SIGNING_IDENTITY=$SIGN_ID"
               [ -n "$ID" ] && echo "APPLE_ID=$ID"
