@@ -438,6 +438,18 @@ export function TopBar({
                   </label>
                   <label
                     className="craft-toggle-row"
+                    title="Show the bottom rich formatting toolbar (Headings, Highlight, Lists, Checklists, Callouts, Tables, Alignment)"
+                  >
+                    <span>Formatting Bar</span>
+                    <input
+                      id="toggle-format-bar-aa"
+                      type="checkbox"
+                      checked={showFormatBar}
+                      onChange={() => onToggleFormatBar()}
+                    />
+                  </label>
+                  <label
+                    className="craft-toggle-row"
                     title="Show subtle left-margin marks for AI edits and external pastes (ignores internal cut/copy)"
                   >
                     <span>Authorship Marks</span>

@@ -966,9 +966,15 @@ export interface ActiveFormats {
   italic: boolean;
   underline: boolean;
   strike: boolean;
+  highlight: boolean;
   code: boolean;
   headingLevel: 0 | 1 | 2 | 3 | 4 | 5 | 6;
   quote: boolean;
+  callout: boolean;
+  bulletList: boolean;
+  numberedList: boolean;
+  checklist: boolean;
+  align: 'left' | 'center' | 'right';
 }
 
 /**
@@ -985,9 +991,22 @@ export function detectActiveFormats(
   const lineEnd = nextNl === -1 ? docText.length : nextNl;
   const firstLine = docText.slice(lineStart, lineEnd);
 
-  const hMatch = firstLine.match(/^(#{1,6})\s+/);
+  const alignMatch = firstLine.match(
+    /^\s*<(?:p|div)\s+align=["'](left|center|right)["']\s*>([\s\S]*)<\/(?:p|div)>\s*$/i
+  );
+  const align = (
+    alignMatch ? alignMatch[1].toLowerCase() : 'left'
+  ) as 'left' | 'center' | 'right';
+  const effectiveLine = alignMatch ? alignMatch[2] : firstLine;
+
+  const hMatch = effectiveLine.match(/^(#{1,6})\s+/);
   const headingLevel = (hMatch ? hMatch[1].length : 0) as 0 | 1 | 2 | 3 | 4 | 5 | 6;
-  const quote = /^\s*>\s?/.test(firstLine);
+  const callout = /^\s*>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i.test(effectiveLine);
+  const quote = !callout && /^\s*>\s?/.test(effectiveLine);
+  const checklist =
+    /^\s*[-*+]\s+\[[ xX]\](\s+|$)/.test(effectiveLine) || /^\s*\[[ xX]\]\s+/.test(effectiveLine);
+  const bulletList = !checklist && /^\s*[-*+]\s+/.test(effectiveLine);
+  const numberedList = /^\s*\d+\.\s+/.test(effectiveLine);
 
   const prefixLen = getLineBlockPrefixLen(firstLine);
   const body = firstLine.slice(prefixLen);
@@ -997,7 +1016,7 @@ export function detectActiveFormats(
     Math.min(lineEnd, selEnd) - lineStart - prefixLen
   );
 
-  const nodes = parseInlineMarkdown(body);
+  const nodes = parseInlineMarkdown(body, { mode: 'markdown' });
   const atoms: VisibleAtom[] = [];
   flattenNodesToAtoms(
     body,
@@ -1029,14 +1048,23 @@ export function detectActiveFormats(
   const inCode = nodes.some(
     (n) => n.kind === 'code' && relStart >= n.from && relEnd <= n.to
   );
+  const inHighlight = nodes.some(
+    (n) => n.kind === 'highlight' && relStart >= n.from && relEnd <= n.to
+  );
 
   return {
     bold: allFlag('bold'),
     italic: allFlag('italic'),
     underline: allFlag('underline'),
     strike: allFlag('strike'),
+    highlight: inHighlight,
     code: inCode,
     headingLevel,
     quote,
+    callout,
+    bulletList,
+    numberedList,
+    checklist,
+    align,
   };
 }

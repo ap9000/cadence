@@ -1149,6 +1149,7 @@ function buildDecorations(view: EditorView): DecorationSet {
         const lineActive =
           showRawAlways || (!hasNonEmptySelection && selectionTouches(view, line.from, line.to));
         let bodyStartInLine = 0;
+        let bodyEndInLine = text.length;
         let skipInlineAndPos = false;
         const posSkipRanges: Array<[number, number]> = [];
 
@@ -1219,6 +1220,55 @@ function buildDecorations(view: EditorView): DecorationSet {
               entries.push(visibleMarkerDeco.range(line.from, line.to));
             }
             skipInlineAndPos = true;
+          }
+          // 4b. Portable aligned block: <p align="center|right|left">...</p>
+          else if (
+            docKind === 'markdown' &&
+            /^(\s*)(<(?:p|div)\s+align=["'](left|center|right)["']\s*>)(.*)(<\/(?:p|div)>)(\s*)$/i.test(
+              text
+            )
+          ) {
+            const am = text.match(
+              /^(\s*)(<(?:p|div)\s+align=["'](left|center|right)["']\s*>)(.*)(<\/(?:p|div)>)(\s*)$/i
+            )!;
+            const alignDir = am[3].toLowerCase();
+            if (alignDir === 'center') lineClasses.push('cm-md-align-center');
+            else if (alignDir === 'right') lineClasses.push('cm-md-align-right');
+
+            const openFrom = line.from + am[1].length;
+            const openTo = openFrom + am[2].length;
+            const closeFrom = openTo + am[4].length;
+            const closeTo = closeFrom + am[5].length;
+            const openTouched =
+              showRawAlways || (!hasNonEmptySelection && selectionTouches(view, openFrom, openTo));
+            const closeTouched =
+              showRawAlways || (!hasNonEmptySelection && selectionTouches(view, closeFrom, closeTo));
+
+            entries.push((openTouched ? visibleMarkerDeco : hiddenMarkerDeco).range(openFrom, openTo));
+            entries.push(
+              (closeTouched ? visibleMarkerDeco : hiddenMarkerDeco).range(closeFrom, closeTo)
+            );
+
+            bodyStartInLine = am[1].length + am[2].length;
+            bodyEndInLine = bodyStartInLine + am[4].length;
+
+            // Support centered/right-aligned headings too (e.g. <p align="center">## Title</p>)
+            const innerHeading = am[4].match(/^(#{1,6})(\s+)/);
+            if (innerHeading) {
+              const level = innerHeading[1].length;
+              const hFrom = openTo;
+              const hTo = hFrom + innerHeading[0].length;
+              const hTouched =
+                showRawAlways || (!hasNonEmptySelection && selectionTouches(view, hFrom, hTo));
+              lineClasses.push(`cm-md-h${level}`);
+              entries.push(
+                (hTouched ? headingPrefixDecos[level] || visibleMarkerDeco : hiddenMarkerDeco).range(
+                  hFrom,
+                  hTo
+                )
+              );
+              bodyStartInLine += innerHeading[0].length;
+            }
           }
           // 5. Headings: H1–H6
           else {
@@ -1467,8 +1517,8 @@ function buildDecorations(view: EditorView): DecorationSet {
         }
 
         // Inline decorations (Markdown/Fountain inline styles, AV inline cue chips, Fountain notes, POS)
-        if (!skipInlineAndPos && bodyStartInLine < text.length) {
-          const bodySlice = text.slice(bodyStartInLine);
+        if (!skipInlineAndPos && bodyStartInLine < bodyEndInLine) {
+          const bodySlice = text.slice(bodyStartInLine, bodyEndInLine);
           const bodyBase = line.from + bodyStartInLine;
 
           const inlineNodes = parseInlineMarkdown(bodySlice, {

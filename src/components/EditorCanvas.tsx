@@ -15,30 +15,36 @@ import {
   Bold,
   Calendar,
   Check,
+  CheckSquare,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Code,
+  Code2,
   Columns2,
   FilePlus2,
   Heading1,
   Heading2,
   Heading3,
+  Highlighter,
   Italic,
   Link2,
   List,
   ListOrdered,
   Maximize2,
   MessageSquareText,
+  MessageSquareWarning,
   Minimize2,
   Minus,
   Plus,
   Quote,
+  RemoveFormatting,
   Scissors,
   Sparkles,
   Strikethrough,
   Table2,
   Trash2,
+  Type,
   Underline,
   Volume2,
   X,
@@ -187,9 +193,15 @@ const DEFAULT_ACTIVE_FORMATS: ActiveFormats = {
   italic: false,
   underline: false,
   strike: false,
+  highlight: false,
   code: false,
   headingLevel: 0,
   quote: false,
+  callout: false,
+  bulletList: false,
+  numberedList: false,
+  checklist: false,
+  align: 'left',
 };
 
 function actionToAnimSpec(
@@ -345,7 +357,7 @@ export function EditorCanvas({
   const [selection, setSelection] = useState<SelectionRange>({ start: 0, end: 0, text: '' });
   const [activeFormats, setActiveFormats] = useState<ActiveFormats>(DEFAULT_ACTIVE_FORMATS);
   const [pillPos, setPillPos] = useState<FloatingPillPos | null>(null);
-  const [showPillAiMenu, setShowPillAiMenu] = useState(false);
+  const [pillMenu, setPillMenu] = useState<'block' | 'align' | 'ai' | null>(null);
   const [whisperToast, setWhisperToast] = useState<{ id: number; label: string } | null>(null);
   const [isPaneFocused, setIsPaneFocused] = useState(!isSecondaryPane);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -580,7 +592,7 @@ export function EditorCanvas({
       if (pillVisibleRef.current) {
         pillVisibleRef.current = false;
         setPillPos(null);
-        setShowPillAiMenu(false);
+        setPillMenu(null);
       }
       return;
     }
@@ -1111,8 +1123,38 @@ export function EditorCanvas({
               }
             }
             const smart = handleSmartListTab(view.state.doc.toString(), from, to, false);
-            if (!smart) return false;
-            dispatchFormatEdit(view, smart);
+            if (smart) {
+              dispatchFormatEdit(view, smart);
+              return true;
+            }
+            // Fallback: indent line(s) or insert 2 spaces; never let Tab jump focus out of the editor
+            const startLine = view.state.doc.lineAt(from);
+            const endLine = view.state.doc.lineAt(to > from && to === view.state.doc.lineAt(to).from ? to - 1 : to);
+            const beforeCaretOnLine = startLine.text.slice(0, from - startLine.from);
+            if (startLine.number !== endLine.number || /^\s*$/.test(beforeCaretOnLine)) {
+              const changes: { from: number; insert: string }[] = [];
+              for (let ln = startLine.number; ln <= endLine.number; ln++) {
+                const l = view.state.doc.line(ln);
+                changes.push({ from: l.from, insert: '  ' });
+              }
+              const lineCount = endLine.number - startLine.number + 1;
+              view.dispatch({
+                changes,
+                selection: {
+                  anchor: from + 2,
+                  head: to + lineCount * 2,
+                },
+                scrollIntoView: true,
+                userEvent: 'input.indent',
+              });
+            } else {
+              view.dispatch({
+                changes: { from, to, insert: '  ' },
+                selection: { anchor: from + 2 },
+                scrollIntoView: true,
+                userEvent: 'input.indent',
+              });
+            }
             return true;
           },
         },
@@ -1153,8 +1195,39 @@ export function EditorCanvas({
               }
             }
             const smart = handleSmartListTab(view.state.doc.toString(), from, to, true);
-            if (!smart) return false;
-            dispatchFormatEdit(view, smart);
+            if (smart) {
+              dispatchFormatEdit(view, smart);
+              return true;
+            }
+            // Fallback: outdent up to 2 spaces or 1 tab on current/selected lines; never steal editor focus
+            const startLine = view.state.doc.lineAt(from);
+            const endLine = view.state.doc.lineAt(to > from && to === view.state.doc.lineAt(to).from ? to - 1 : to);
+            const changes: { from: number; to: number; insert: string }[] = [];
+            let firstRemoved = 0;
+            let totalRemoved = 0;
+            for (let ln = startLine.number; ln <= endLine.number; ln++) {
+              const l = view.state.doc.line(ln);
+              let removeLen = 0;
+              if (l.text.startsWith('\t')) removeLen = 1;
+              else if (l.text.startsWith('  ')) removeLen = 2;
+              else if (l.text.startsWith(' ')) removeLen = 1;
+              if (removeLen > 0) {
+                changes.push({ from: l.from, to: l.from + removeLen, insert: '' });
+                if (ln === startLine.number) firstRemoved = removeLen;
+                totalRemoved += removeLen;
+              }
+            }
+            if (changes.length > 0) {
+              view.dispatch({
+                changes,
+                selection: {
+                  anchor: Math.max(startLine.from, from - firstRemoved),
+                  head: Math.max(startLine.from, to - totalRemoved),
+                },
+                scrollIntoView: true,
+                userEvent: 'input.dedent',
+              });
+            }
             return true;
           },
         },
@@ -2528,7 +2601,7 @@ export function EditorCanvas({
           </div>
         )}
 
-        {/* Calm 5-Control Floating Selection Pill */}
+        {/* Rich, Balanced Floating Selection Pill */}
         {hasSelection && !pendingDiff && (
           <div
             ref={pillRef}
@@ -2541,6 +2614,160 @@ export function EditorCanvas({
             }
           >
             <div className="pill-format-group">
+              {docKind === 'markdown' && (
+                <div className="pill-ai-anchor">
+                  <button
+                    type="button"
+                    className={`pill-action ${pillMenu === 'block' ? 'is-open' : ''}`}
+                    onMouseDown={keepEditorFocus}
+                    onClick={() => setPillMenu((m) => (m === 'block' ? null : 'block'))}
+                    title="Turn into heading, list, checklist, quote, or block"
+                    aria-label="Block format"
+                    aria-expanded={pillMenu === 'block'}
+                  >
+                    {activeFormats.headingLevel === 1 ? (
+                      <Heading1 size={13} strokeWidth={1.8} />
+                    ) : activeFormats.headingLevel === 2 ? (
+                      <Heading2 size={13} strokeWidth={1.8} />
+                    ) : activeFormats.headingLevel === 3 ? (
+                      <Heading3 size={13} strokeWidth={1.8} />
+                    ) : activeFormats.checklist ? (
+                      <CheckSquare size={12.5} strokeWidth={1.8} />
+                    ) : activeFormats.bulletList ? (
+                      <List size={13} strokeWidth={1.8} />
+                    ) : activeFormats.numberedList ? (
+                      <ListOrdered size={13} strokeWidth={1.8} />
+                    ) : activeFormats.callout ? (
+                      <MessageSquareWarning size={12.5} strokeWidth={1.8} />
+                    ) : activeFormats.quote ? (
+                      <Quote size={12.5} strokeWidth={1.8} />
+                    ) : (
+                      <Type size={12.5} strokeWidth={1.8} />
+                    )}
+                    <ChevronDown size={10} />
+                  </button>
+
+                  {pillMenu === 'block' && (
+                    <div
+                      className={`pill-ai-dropdown is-left ${pillPos?.below ? 'is-below' : ''}`}
+                      role="menu"
+                      onMouseDown={keepEditorFocus}
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={`pill-ai-menu-item ${activeFormats.headingLevel === 1 ? 'is-active' : ''}`}
+                        onClick={() => {
+                          setPillMenu(null);
+                          runFormat('h1');
+                        }}
+                      >
+                        <Heading1 size={13} />
+                        <span>Heading 1</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={`pill-ai-menu-item ${activeFormats.headingLevel === 2 ? 'is-active' : ''}`}
+                        onClick={() => {
+                          setPillMenu(null);
+                          runFormat('h2');
+                        }}
+                      >
+                        <Heading2 size={13} />
+                        <span>Heading 2</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={`pill-ai-menu-item ${activeFormats.headingLevel === 3 ? 'is-active' : ''}`}
+                        onClick={() => {
+                          setPillMenu(null);
+                          runFormat('h3');
+                        }}
+                      >
+                        <Heading3 size={13} />
+                        <span>Heading 3</span>
+                      </button>
+                      <div className="pill-menu-sep" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={`pill-ai-menu-item ${activeFormats.bulletList ? 'is-active' : ''}`}
+                        onClick={() => {
+                          setPillMenu(null);
+                          runFormat('bullet-list');
+                        }}
+                      >
+                        <List size={13} />
+                        <span>Bullet List</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={`pill-ai-menu-item ${activeFormats.numberedList ? 'is-active' : ''}`}
+                        onClick={() => {
+                          setPillMenu(null);
+                          runFormat('numbered-list');
+                        }}
+                      >
+                        <ListOrdered size={13} />
+                        <span>Numbered List</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={`pill-ai-menu-item ${activeFormats.checklist ? 'is-active' : ''}`}
+                        onClick={() => {
+                          setPillMenu(null);
+                          runFormat('checklist');
+                        }}
+                      >
+                        <CheckSquare size={12.5} />
+                        <span>Checklist</span>
+                      </button>
+                      <div className="pill-menu-sep" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={`pill-ai-menu-item ${activeFormats.quote ? 'is-active' : ''}`}
+                        onClick={() => {
+                          setPillMenu(null);
+                          runFormat('quote');
+                        }}
+                      >
+                        <Quote size={12.5} />
+                        <span>Blockquote</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={`pill-ai-menu-item ${activeFormats.callout ? 'is-active' : ''}`}
+                        onClick={() => {
+                          setPillMenu(null);
+                          runFormat('callout');
+                        }}
+                      >
+                        <MessageSquareWarning size={12.5} />
+                        <span>Callout</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="pill-ai-menu-item"
+                        onClick={() => {
+                          setPillMenu(null);
+                          runFormat('code-block');
+                        }}
+                      >
+                        <Code2 size={12.5} />
+                        <span>Code Block</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <button
                 className={`pill-icon-btn ${activeFormats.bold ? 'is-active' : ''}`}
                 onMouseDown={keepEditorFocus}
@@ -2562,15 +2789,137 @@ export function EditorCanvas({
                 <Italic size={13} strokeWidth={1.8} />
               </button>
               {docKind !== 'fountain' ? (
-                <button
-                  className="pill-icon-btn"
-                  onMouseDown={keepEditorFocus}
-                  onClick={() => runFormat('link')}
-                  title="Link (⌘K)"
-                  aria-label="Insert Link"
-                >
-                  <Link2 size={13} strokeWidth={1.7} />
-                </button>
+                <>
+                  <button
+                    className={`pill-icon-btn ${activeFormats.underline ? 'is-active' : ''}`}
+                    onMouseDown={keepEditorFocus}
+                    onClick={() => runFormat('underline')}
+                    title="Underline (⌘U)"
+                    aria-label="Underline"
+                    aria-pressed={activeFormats.underline}
+                  >
+                    <Underline size={13} strokeWidth={1.8} />
+                  </button>
+                  <button
+                    className={`pill-icon-btn ${activeFormats.strike ? 'is-active' : ''}`}
+                    onMouseDown={keepEditorFocus}
+                    onClick={() => runFormat('strike')}
+                    title="Strikethrough (⇧⌘X)"
+                    aria-label="Strikethrough"
+                    aria-pressed={activeFormats.strike}
+                  >
+                    <Strikethrough size={13} strokeWidth={1.7} />
+                  </button>
+                  <button
+                    className={`pill-icon-btn ${activeFormats.highlight ? 'is-active' : ''}`}
+                    onMouseDown={keepEditorFocus}
+                    onClick={() => runFormat('highlight')}
+                    title="Highlight (==text==)"
+                    aria-label="Highlight"
+                    aria-pressed={activeFormats.highlight}
+                  >
+                    <Highlighter size={12.5} strokeWidth={1.8} />
+                  </button>
+                  <button
+                    className={`pill-icon-btn ${activeFormats.code ? 'is-active' : ''}`}
+                    onMouseDown={keepEditorFocus}
+                    onClick={() => runFormat('code')}
+                    title="Inline Code (⇧⌘E)"
+                    aria-label="Inline Code"
+                    aria-pressed={activeFormats.code}
+                  >
+                    <Code size={13} strokeWidth={1.7} />
+                  </button>
+                  <button
+                    className="pill-icon-btn"
+                    onMouseDown={keepEditorFocus}
+                    onClick={() => runFormat('link')}
+                    title="Link (⌘K)"
+                    aria-label="Insert Link"
+                  >
+                    <Link2 size={13} strokeWidth={1.7} />
+                  </button>
+
+                  {docKind === 'markdown' && (
+                    <div className="pill-ai-anchor">
+                      <button
+                        type="button"
+                        className={`pill-icon-btn ${activeFormats.align !== 'left' || pillMenu === 'align' ? 'is-active' : ''}`}
+                        onMouseDown={keepEditorFocus}
+                        onClick={() => setPillMenu((m) => (m === 'align' ? null : 'align'))}
+                        title="Text alignment & clear formatting"
+                        aria-label="Alignment"
+                        aria-expanded={pillMenu === 'align'}
+                      >
+                        {activeFormats.align === 'center' ? (
+                          <AlignCenter size={13} strokeWidth={1.7} />
+                        ) : activeFormats.align === 'right' ? (
+                          <AlignRight size={13} strokeWidth={1.7} />
+                        ) : (
+                          <AlignLeft size={13} strokeWidth={1.7} />
+                        )}
+                      </button>
+
+                      {pillMenu === 'align' && (
+                        <div
+                          className={`pill-ai-dropdown ${pillPos?.below ? 'is-below' : ''}`}
+                          role="menu"
+                          onMouseDown={keepEditorFocus}
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className={`pill-ai-menu-item ${activeFormats.align === 'left' ? 'is-active' : ''}`}
+                            onClick={() => {
+                              setPillMenu(null);
+                              runFormat('align-left');
+                            }}
+                          >
+                            <AlignLeft size={12.5} />
+                            <span>Align Left</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className={`pill-ai-menu-item ${activeFormats.align === 'center' ? 'is-active' : ''}`}
+                            onClick={() => {
+                              setPillMenu(null);
+                              runFormat('align-center');
+                            }}
+                          >
+                            <AlignCenter size={12.5} />
+                            <span>Align Center</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className={`pill-ai-menu-item ${activeFormats.align === 'right' ? 'is-active' : ''}`}
+                            onClick={() => {
+                              setPillMenu(null);
+                              runFormat('align-right');
+                            }}
+                          >
+                            <AlignRight size={12.5} />
+                            <span>Align Right</span>
+                          </button>
+                          <div className="pill-menu-sep" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="pill-ai-menu-item"
+                            onClick={() => {
+                              setPillMenu(null);
+                              runFormat('clear-format');
+                            }}
+                          >
+                            <RemoveFormatting size={12.5} />
+                            <span>Clear Formatting</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
               ) : (
                 <>
                   <button
@@ -2617,19 +2966,19 @@ export function EditorCanvas({
                 <div className="pill-ai-anchor">
                   <button
                     type="button"
-                    className={`pill-action is-primary ${showPillAiMenu ? 'is-open' : ''}`}
+                    className={`pill-action is-primary ${pillMenu === 'ai' ? 'is-open' : ''}`}
                     disabled={aiBusy}
                     onMouseDown={keepEditorFocus}
-                    onClick={() => setShowPillAiMenu((v) => !v)}
+                    onClick={() => setPillMenu((m) => (m === 'ai' ? null : 'ai'))}
                     title="Co-Editor actions for selection"
-                    aria-expanded={showPillAiMenu}
+                    aria-expanded={pillMenu === 'ai'}
                   >
                     <Sparkles size={12} />
                     <span>Co-Editor</span>
                     <ChevronDown size={11} />
                   </button>
 
-                  {showPillAiMenu && (
+                  {pillMenu === 'ai' && (
                     <div
                       className={`pill-ai-dropdown ${pillPos?.below ? 'is-below' : ''}`}
                       role="menu"
@@ -2640,7 +2989,7 @@ export function EditorCanvas({
                         role="menuitem"
                         className="pill-ai-menu-item"
                         onClick={() => {
-                          setShowPillAiMenu(false);
+                          setPillMenu(null);
                           onTriggerEditorial('critique');
                         }}
                       >
@@ -2652,7 +3001,7 @@ export function EditorCanvas({
                         role="menuitem"
                         className="pill-ai-menu-item"
                         onClick={() => {
-                          setShowPillAiMenu(false);
+                          setPillMenu(null);
                           onTriggerEditorial('match-voice');
                         }}
                       >
@@ -2664,7 +3013,7 @@ export function EditorCanvas({
                         role="menuitem"
                         className="pill-ai-menu-item"
                         onClick={() => {
-                          setShowPillAiMenu(false);
+                          setPillMenu(null);
                           onTriggerEditorial('tighten');
                         }}
                       >
@@ -2676,7 +3025,7 @@ export function EditorCanvas({
                         role="menuitem"
                         className="pill-ai-menu-item"
                         onClick={() => {
-                          setShowPillAiMenu(false);
+                          setPillMenu(null);
                           onTriggerEditorial(docKind === 'av' ? 'spoken-flow' : 'punch-dialogue');
                         }}
                       >
@@ -3283,6 +3632,16 @@ export function EditorCanvas({
                   <Strikethrough size={13} strokeWidth={1.7} />
                 </button>
                 <button
+                  className={`fmt-btn ${activeFormats.highlight ? 'is-active' : ''}`}
+                  onMouseDown={keepEditorFocus}
+                  onClick={() => runFormat('highlight')}
+                  title="Highlight (==text==)"
+                  aria-label="Highlight"
+                  aria-pressed={activeFormats.highlight}
+                >
+                  <Highlighter size={13} strokeWidth={1.7} />
+                </button>
+                <button
                   className={`fmt-btn ${activeFormats.code ? 'is-active' : ''}`}
                   onMouseDown={keepEditorFocus}
                   onClick={() => runFormat('code')}
@@ -3291,39 +3650,6 @@ export function EditorCanvas({
                   aria-pressed={activeFormats.code}
                 >
                   <Code size={13} strokeWidth={1.7} />
-                </button>
-
-                <span className="fmt-sep" />
-
-                <button
-                  className={`fmt-btn ${activeFormats.quote ? 'is-active' : ''}`}
-                  onMouseDown={keepEditorFocus}
-                  onClick={() => runFormat('quote')}
-                  title="Blockquote (⇧⌘.)"
-                  aria-label="Blockquote"
-                  aria-pressed={activeFormats.quote}
-                >
-                  <Quote size={12.5} strokeWidth={1.7} />
-                </button>
-                <button
-                  className="fmt-btn"
-                  onMouseDown={keepEditorFocus}
-                  onClick={() => runFormat('bullet-list')}
-                  title="Bullet List (⇧⌘8)"
-                  aria-label="Bullet List"
-                  aria-pressed={false}
-                >
-                  <List size={13.5} strokeWidth={1.7} />
-                </button>
-                <button
-                  className="fmt-btn"
-                  onMouseDown={keepEditorFocus}
-                  onClick={() => runFormat('numbered-list')}
-                  title="Numbered List (⇧⌘7)"
-                  aria-label="Numbered List"
-                  aria-pressed={false}
-                >
-                  <ListOrdered size={13.5} strokeWidth={1.7} />
                 </button>
                 <button
                   className="fmt-btn"
@@ -3335,6 +3661,79 @@ export function EditorCanvas({
                 >
                   <Link2 size={13} strokeWidth={1.7} />
                 </button>
+
+                <span className="fmt-sep" />
+
+                <button
+                  className={`fmt-btn ${activeFormats.bulletList ? 'is-active' : ''}`}
+                  onMouseDown={keepEditorFocus}
+                  onClick={() => runFormat('bullet-list')}
+                  title="Bullet List (⇧⌘8)"
+                  aria-label="Bullet List"
+                  aria-pressed={activeFormats.bulletList}
+                >
+                  <List size={13.5} strokeWidth={1.7} />
+                </button>
+                <button
+                  className={`fmt-btn ${activeFormats.numberedList ? 'is-active' : ''}`}
+                  onMouseDown={keepEditorFocus}
+                  onClick={() => runFormat('numbered-list')}
+                  title="Numbered List (⇧⌘7)"
+                  aria-label="Numbered List"
+                  aria-pressed={activeFormats.numberedList}
+                >
+                  <ListOrdered size={13.5} strokeWidth={1.7} />
+                </button>
+                <button
+                  className={`fmt-btn ${activeFormats.checklist ? 'is-active' : ''}`}
+                  onMouseDown={keepEditorFocus}
+                  onClick={() => runFormat('checklist')}
+                  title="Checklist (- [ ])"
+                  aria-label="Checklist"
+                  aria-pressed={activeFormats.checklist}
+                >
+                  <CheckSquare size={13} strokeWidth={1.7} />
+                </button>
+                <button
+                  className={`fmt-btn ${activeFormats.quote ? 'is-active' : ''}`}
+                  onMouseDown={keepEditorFocus}
+                  onClick={() => runFormat('quote')}
+                  title="Blockquote (⇧⌘.)"
+                  aria-label="Blockquote"
+                  aria-pressed={activeFormats.quote}
+                >
+                  <Quote size={12.5} strokeWidth={1.7} />
+                </button>
+                <button
+                  className={`fmt-btn ${activeFormats.callout ? 'is-active' : ''}`}
+                  onMouseDown={keepEditorFocus}
+                  onClick={() => runFormat('callout')}
+                  title="Callout (> [!NOTE])"
+                  aria-label="Callout"
+                  aria-pressed={activeFormats.callout}
+                >
+                  <MessageSquareWarning size={13} strokeWidth={1.7} />
+                </button>
+                <button
+                  className="fmt-btn"
+                  onMouseDown={keepEditorFocus}
+                  onClick={() => runFormat('code-block')}
+                  title="Fenced Code Block"
+                  aria-label="Code Block"
+                  aria-pressed={false}
+                >
+                  <Code2 size={13} strokeWidth={1.7} />
+                </button>
+                <button
+                  className="fmt-btn"
+                  onMouseDown={keepEditorFocus}
+                  onClick={() => runFormat('table')}
+                  title="Insert Table"
+                  aria-label="Insert Table"
+                  aria-pressed={false}
+                >
+                  <Table2 size={13} strokeWidth={1.7} />
+                </button>
                 <button
                   className="fmt-btn"
                   onMouseDown={keepEditorFocus}
@@ -3344,6 +3743,49 @@ export function EditorCanvas({
                   aria-pressed={false}
                 >
                   <Minus size={13} strokeWidth={1.7} />
+                </button>
+
+                <span className="fmt-sep" />
+
+                <button
+                  className={`fmt-btn ${activeFormats.align === 'left' ? 'is-active' : ''}`}
+                  onMouseDown={keepEditorFocus}
+                  onClick={() => runFormat('align-left')}
+                  title="Align Left"
+                  aria-label="Align Left"
+                  aria-pressed={activeFormats.align === 'left'}
+                >
+                  <AlignLeft size={13} strokeWidth={1.7} />
+                </button>
+                <button
+                  className={`fmt-btn ${activeFormats.align === 'center' ? 'is-active' : ''}`}
+                  onMouseDown={keepEditorFocus}
+                  onClick={() => runFormat('align-center')}
+                  title="Align Center"
+                  aria-label="Align Center"
+                  aria-pressed={activeFormats.align === 'center'}
+                >
+                  <AlignCenter size={13} strokeWidth={1.7} />
+                </button>
+                <button
+                  className={`fmt-btn ${activeFormats.align === 'right' ? 'is-active' : ''}`}
+                  onMouseDown={keepEditorFocus}
+                  onClick={() => runFormat('align-right')}
+                  title="Align Right"
+                  aria-label="Align Right"
+                  aria-pressed={activeFormats.align === 'right'}
+                >
+                  <AlignRight size={13} strokeWidth={1.7} />
+                </button>
+                <button
+                  className="fmt-btn"
+                  onMouseDown={keepEditorFocus}
+                  onClick={() => runFormat('clear-format')}
+                  title="Clear Formatting"
+                  aria-label="Clear Formatting"
+                  aria-pressed={false}
+                >
+                  <RemoveFormatting size={13} strokeWidth={1.7} />
                 </button>
               </>
             )}

@@ -9536,6 +9536,11 @@ button.raw-source-badge:hover {
   top: calc(100% + 7px);
 }
 
+.pill-ai-dropdown.is-left {
+  right: auto;
+  left: 0;
+}
+
 .pill-ai-menu-item {
   display: flex;
   align-items: center;
@@ -9553,6 +9558,26 @@ button.raw-source-badge:hover {
 .pill-ai-menu-item:hover {
   background: var(--bg-hover);
   color: var(--ink-primary);
+}
+
+.pill-ai-menu-item.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.pill-menu-sep {
+  height: 1px;
+  margin: 3px 6px;
+  background: var(--border-hairline);
+}
+
+/* Portable Markdown block alignment in Bear-style Live Preview */
+.cm-line.cm-md-align-center {
+  text-align: center;
+}
+
+.cm-line.cm-md-align-right {
+  text-align: right;
 }
 
 /* Settings Rail Footer Version + Inline Update Checker */

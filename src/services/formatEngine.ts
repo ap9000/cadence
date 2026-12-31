@@ -10,15 +10,24 @@ export type FormatActionId =
   | 'italic'
   | 'underline'
   | 'strike'
+  | 'highlight'
   | 'code'
   | 'link'
   | 'h1'
   | 'h2'
   | 'h3'
   | 'quote'
+  | 'callout'
   | 'bullet-list'
   | 'numbered-list'
+  | 'checklist'
+  | 'code-block'
+  | 'table'
   | 'divider'
+  | 'align-left'
+  | 'align-center'
+  | 'align-right'
+  | 'clear-format'
   // Screenplay (.fountain)
   | 'ft-scene'
   | 'ft-character'
@@ -562,6 +571,8 @@ export function applyFormatAction(
       return toggleRichInlineStyle(value, selStart, selEnd, 'underline');
     case 'strike':
       return toggleRichInlineStyle(value, selStart, selEnd, 'strike');
+    case 'highlight':
+      return toggleInlineWrap(value, selStart, selEnd, '==');
     case 'code':
       return toggleInlineWrap(value, selStart, selEnd, '`');
     case 'link': {
@@ -599,10 +610,153 @@ export function applyFormatAction(
       return toggleHeading(value, selStart, selEnd, 3);
     case 'quote':
       return toggleLinePrefix(value, selStart, selEnd, '> ', /^>\s?/);
+    case 'callout': {
+      const [lineStart, lineEnd] = getLineRange(value, selStart, selEnd);
+      const block = value.slice(lineStart, lineEnd);
+      const lines = block.split('\n');
+      const isCallout = /^\s*>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i.test(lines[0] || '');
+      let nextBlock: string;
+      if (isCallout) {
+        nextBlock = lines
+          .map((l, idx) =>
+            idx === 0
+              ? l.replace(/^\s*>\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i, '')
+              : l.replace(/^\s*>\s?/, '')
+          )
+          .filter((l, idx, arr) => !(idx === 0 && l.trim() === '' && arr.length > 1))
+          .join('\n');
+      } else if (block.trim() === '') {
+        nextBlock = '> [!NOTE]\n> ';
+      } else {
+        const bodyLines = lines.map((l) => `> ${l.replace(/^\s*>\s?/, '')}`).join('\n');
+        nextBlock = `> [!NOTE]\n${bodyLines}`;
+      }
+      const next = value.slice(0, lineStart) + nextBlock + value.slice(lineEnd);
+      const pos = lineStart + nextBlock.length;
+      return { value: next, selStart: pos, selEnd: pos };
+    }
     case 'bullet-list':
-      return toggleLinePrefix(value, selStart, selEnd, '- ', /^[-*+]\s+/);
+      return toggleLinePrefix(
+        value,
+        selStart,
+        selEnd,
+        '- ',
+        /^(?:[-*+]\s+\[[ xX]\]\s+|\d+\.\s+|[-*+]\s+)/
+      );
     case 'numbered-list':
       return toggleNumberedList(value, selStart, selEnd);
+    case 'checklist': {
+      const [lineStart, lineEnd] = getLineRange(value, selStart, selEnd);
+      const block = value.slice(lineStart, lineEnd);
+      const lines = block.split('\n');
+      const taskRe = /^(\s*)(?:[-*+]\s+\[[ xX]\]\s+|\[[ xX]\]\s+)/;
+      const otherListRe = /^(\s*)(?:[-*+]\s+|\d+\.\s+)/;
+      const nonEmpty = lines.filter((l) => l.trim().length > 0);
+      const shouldRemove = nonEmpty.length > 0 && nonEmpty.every((l) => taskRe.test(l));
+      const transformed = lines.map((line) => {
+        if (shouldRemove) return line.replace(taskRe, '$1');
+        if (line.trim().length === 0 && lines.length > 1) return line;
+        if (taskRe.test(line)) return line;
+        if (otherListRe.test(line)) return line.replace(otherListRe, '$1- [ ] ');
+        const indentMatch = line.match(/^(\s*)/);
+        const indent = indentMatch ? indentMatch[1] : '';
+        return `${indent}- [ ] ${line.slice(indent.length)}`;
+      });
+      const nextBlock = transformed.join('\n');
+      const next = value.slice(0, lineStart) + nextBlock + value.slice(lineEnd);
+      const delta = nextBlock.length - block.length;
+      return {
+        value: next,
+        selStart: selStart === selEnd ? Math.max(lineStart, selStart + delta) : lineStart,
+        selEnd:
+          selStart === selEnd ? Math.max(lineStart, selEnd + delta) : lineStart + nextBlock.length,
+      };
+    }
+    case 'code-block': {
+      const [lineStart, lineEnd] = getLineRange(value, selStart, selEnd);
+      const block = value.slice(lineStart, lineEnd);
+      const trimmed = block.trim();
+      let nextBlock: string;
+      let cursorOffset: number;
+      if (trimmed.startsWith('```') && trimmed.endsWith('```') && trimmed.includes('\n')) {
+        const innerLines = trimmed.split('\n').slice(1, -1);
+        nextBlock = innerLines.join('\n');
+        cursorOffset = nextBlock.length;
+      } else {
+        const inner = block.trim().length > 0 ? block : '';
+        nextBlock = `\`\`\`\n${inner}\n\`\`\``;
+        cursorOffset = 4 + inner.length;
+      }
+      const next = value.slice(0, lineStart) + nextBlock + value.slice(lineEnd);
+      return {
+        value: next,
+        selStart: lineStart + cursorOffset,
+        selEnd: lineStart + cursorOffset,
+      };
+    }
+    case 'table': {
+      const lead =
+        selStart > 0 && value[selStart - 1] !== '\n'
+          ? '\n\n'
+          : selStart > 1 && value[selStart - 2] !== '\n'
+            ? '\n'
+            : '';
+      const snippet = `| Column 1 | Column 2 | Column 3 |\n| --- | --- | --- |\n| Cell | Cell | Cell |\n`;
+      const inserted = `${lead}${snippet}`;
+      const next = value.slice(0, selStart) + inserted + value.slice(selEnd);
+      const startCol = selStart + lead.length + 2;
+      return { value: next, selStart: startCol, selEnd: startCol + 8 };
+    }
+    case 'align-left':
+    case 'align-center':
+    case 'align-right': {
+      const targetAlign =
+        action === 'align-center' ? 'center' : action === 'align-right' ? 'right' : 'left';
+      const [lineStart, lineEnd] = getLineRange(value, selStart, selEnd);
+      const block = value.slice(lineStart, lineEnd);
+      const alignWrapRe =
+        /^(\s*)<(?:p|div)\s+align=["'](left|center|right)["']\s*>([\s\S]*)<\/(?:p|div)>(\s*)$/i;
+      const lines = block.split('\n');
+      const transformed = lines.map((line) => {
+        if (line.trim().length === 0) return line;
+        const m = line.match(alignWrapRe);
+        const core = m ? m[3] : line.trim();
+        const existingAlign = m ? m[2].toLowerCase() : 'left';
+        if (targetAlign === 'left' || existingAlign === targetAlign) {
+          return core;
+        }
+        return `<p align="${targetAlign}">${core}</p>`;
+      });
+      const nextBlock = transformed.join('\n');
+      const next = value.slice(0, lineStart) + nextBlock + value.slice(lineEnd);
+      return {
+        value: next,
+        selStart: lineStart,
+        selEnd: lineStart + nextBlock.length,
+      };
+    }
+    case 'clear-format': {
+      const [lineStart, lineEnd] = getLineRange(value, selStart, selEnd);
+      const useBlock = selStart === selEnd;
+      const from = useBlock ? lineStart : selStart;
+      const to = useBlock ? lineEnd : selEnd;
+      const raw = value.slice(from, to);
+      const cleaned = raw
+        .replace(/^(\s*)<(?:p|div)\s+align=["'](?:left|center|right)["']\s*>([\s\S]*)<\/(?:p|div)>(\s*)$/gim, '$1$2$3')
+        .replace(/<u>([\s\S]*?)<\/u>/gi, '$1')
+        .replace(/\*\*\*([\s\S]*?)\*\*\*/g, '$1')
+        .replace(/\*\*([\s\S]*?)\*\*/g, '$1')
+        .replace(/(^|[^*])\*([^*\n]+?)\*(?!\*)/g, '$1$2')
+        .replace(/~~([\s\S]*?)~~/g, '$1')
+        .replace(/==([\s\S]*?)==/g, '$1')
+        .replace(/`([^`\n]+?)`/g, '$1');
+      const next = value.slice(0, from) + cleaned + value.slice(to);
+      return {
+        value: next,
+        selStart: from,
+        selEnd: from + cleaned.length,
+      };
+    }
     case 'divider': {
       const lead =
         selStart > 0 && value[selStart - 1] !== '\n'

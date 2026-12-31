@@ -776,6 +776,30 @@ export function renderMarkdownHtml(content: string): string {
       continue;
     }
 
+    // 4b. Portable aligned blocks: <p align="center|right|left">...</p> or <div align="...">...</div>
+    const alignedBlock = trimmed.match(
+      /^<(?:p|div)\s+align=["'](left|center|right)["']\s*>([\s\S]*)<\/(?:p|div)>$/i
+    );
+    if (alignedBlock) {
+      flushPara();
+      flushQuote();
+      closeAllLists();
+      const alignDir = alignedBlock[1].toLowerCase();
+      const inner = alignedBlock[2].trim();
+      const innerHeading = inner.match(/^(#{1,6})\s+(.+?)\s*#*$/);
+      if (innerHeading) {
+        const lvl = innerHeading[1].length;
+        html.push(
+          `<h${lvl} data-line="${lineNum}" style="text-align:${alignDir}">${renderInline(innerHeading[2], fnCtx)}</h${lvl}>`
+        );
+      } else {
+        html.push(
+          `<p data-line="${lineNum}" style="text-align:${alignDir}">${renderInline(inner, fnCtx)}</p>`
+        );
+      }
+      continue;
+    }
+
     // 5. H1–H6 headings
     const heading = trimmed.match(/^(#{1,6})\s+(.+?)\s*#*$/);
     if (heading) {

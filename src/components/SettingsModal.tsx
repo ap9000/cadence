@@ -571,7 +571,7 @@ export function SettingsModal({
             ) : (
               <div className="settings-rail-version-box">
                 <span className="settings-version-tag">
-                  Cadence v{releaseInfo?.currentVersion || '2.4.0'}
+                  Cadence v{releaseInfo?.currentVersion || '2.4.1'}
                 </span>
                 <button
                   id="btn-check-updates"
