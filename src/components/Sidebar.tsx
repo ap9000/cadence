@@ -10,6 +10,7 @@ import {
   Columns2,
   Copy,
   Edit3,
+  ExternalLink,
   FileText,
   Folder,
   FolderInput,
@@ -36,6 +37,7 @@ import type {
   WorkspaceDocument,
 } from '../types';
 import { extractInlineTags } from '../services/markdown';
+import { revealInFileManager } from '../services/storage';
 import { countWords } from '../services/styleEngine';
 
 export interface SidebarProps {
@@ -199,6 +201,18 @@ export function Sidebar({
 }: SidebarProps) {
   const isMac = useMemo(() => detectIsMac(isMacDesktop), [isMacDesktop]);
   const modKey = isMac ? '⌘' : 'Ctrl+';
+  const revealLabel = isMac ? 'Reveal in Finder' : 'Show in File Manager';
+
+  const handleRevealPath = (relPath?: string) => {
+    if (runtimeMode !== 'tauri') return;
+    void revealInFileManager(rootPath, relPath).catch(() => {});
+  };
+
+  const handleCopyAbsolutePath = (relPath?: string) => {
+    const base = rootPath.replace(/[\\/]+$/, '');
+    const full = relPath ? `${base}/${relPath}` : base;
+    void navigator.clipboard?.writeText(full).catch(() => {});
+  };
   const optKey = isMac ? '⌥' : 'Alt+';
 
   const [filter, setFilter] = useState<LibraryFilter>('all');
@@ -977,6 +991,34 @@ export function Sidebar({
               <span>{docMeta.favorite ? 'Remove Favorite' : 'Favorite'}</span>
             </button>
 
+            <div className="doc-menu-divider" />
+
+            {runtimeMode === 'tauri' && (
+              <button
+                className="doc-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setOpenMenuPath(null);
+                  handleRevealPath(doc.path);
+                }}
+              >
+                <ExternalLink size={12} strokeWidth={1.5} />
+                <span>{revealLabel}</span>
+              </button>
+            )}
+
+            <button
+              className="doc-menu-item"
+              role="menuitem"
+              onClick={() => {
+                setOpenMenuPath(null);
+                handleCopyAbsolutePath(doc.path);
+              }}
+            >
+              <Copy size={12} strokeWidth={1.5} />
+              <span>Copy Path</span>
+            </button>
+
             {(documents.length > 1 || Boolean(onTrashDoc)) && (
               <>
                 <div className="doc-menu-divider" />
@@ -1201,6 +1243,34 @@ export function Sidebar({
               >
                 <FolderPlus size={12} strokeWidth={1.5} />
                 <span>New Subfolder…</span>
+              </button>
+
+              <div className="doc-menu-divider" />
+
+              {runtimeMode === 'tauri' && (
+                <button
+                  className="doc-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenFolderMenuPath(null);
+                    handleRevealPath(node.path);
+                  }}
+                >
+                  <ExternalLink size={12} strokeWidth={1.5} />
+                  <span>{revealLabel}</span>
+                </button>
+              )}
+
+              <button
+                className="doc-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setOpenFolderMenuPath(null);
+                  handleCopyAbsolutePath(node.path);
+                }}
+              >
+                <Copy size={12} strokeWidth={1.5} />
+                <span>Copy Path</span>
               </button>
 
               {(onCompileFolder || onRenameFolder || onTrashFolder) && (
@@ -1458,7 +1528,7 @@ export function Sidebar({
           setOpenFolderMenuPath(null);
           setFolderCreateTarget(null);
           const x = Math.max(8, Math.min(e.clientX, window.innerWidth - 208));
-          const y = Math.max(8, Math.min(e.clientY, window.innerHeight - 196));
+          const y = Math.max(8, Math.min(e.clientY, window.innerHeight - 256));
           setBgContextMenu({ x, y });
         }}
       >
@@ -1555,6 +1625,33 @@ export function Sidebar({
               <FolderPlus size={12} strokeWidth={1.5} />
               <span>New Folder…</span>
             </button>
+            {runtimeMode === 'tauri' && (
+              <>
+                <div className="doc-menu-divider" />
+                <button
+                  className="doc-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setBgContextMenu(null);
+                    handleRevealPath();
+                  }}
+                >
+                  <ExternalLink size={12} strokeWidth={1.5} />
+                  <span>{revealLabel}</span>
+                </button>
+                <button
+                  className="doc-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setBgContextMenu(null);
+                    handleCopyAbsolutePath();
+                  }}
+                >
+                  <Copy size={12} strokeWidth={1.5} />
+                  <span>Copy Workspace Path</span>
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>
@@ -1749,9 +1846,15 @@ export function Sidebar({
           id="btn-open-local-folder"
           className="workspace-path-pill"
           onClick={handleWorkspacePillClick}
+          onContextMenu={(e) => {
+            if (runtimeMode !== 'tauri') return;
+            e.preventDefault();
+            e.stopPropagation();
+            handleRevealPath();
+          }}
           title={
             runtimeMode === 'tauri'
-              ? `Open another local folder (${rootPath})`
+              ? `${rootPath} — Click to switch folder · Right-click to ${revealLabel}`
               : runtimeMode === 'remote'
                 ? `Connected workspace (${rootPath})`
                 : 'Browser storage — desktop app required for local disk folders'

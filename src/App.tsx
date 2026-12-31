@@ -961,19 +961,38 @@ export default function App() {
         return;
       }
 
-      // Active doc changed on disk: verify content hash against our recent local save before alerting
+      // Active doc changed on disk: ignore identical content, auto-reload cleanly when idle,
+      // and only show a conflict banner if the user has unsaved local edits in flight.
       loadWorkspace(rootPath)
         .then((ws) => {
           if (!active) return;
           const freshActive = ws.documents.find((d) => d.path === relPath);
-          if (freshActive && isRecentLocalSave(relPath, freshActive.content)) {
+          if (!freshActive) return;
+          if (isRecentLocalSave(relPath, freshActive.content)) {
             return;
           }
-          setExternalNotice(`"${relPath}" changed on disk.`);
+          const currentActive = documentsRef.current.find((d) => d.path === relPath);
+          if (currentActive && currentActive.content === freshActive.content) {
+            return;
+          }
+          if (!pendingSavesRef.current.has(relPath)) {
+            // No unsaved local typing in flight — silently reload in place like Obsidian / VS Code
+            setFolders(ws.folders);
+            const mergedDocs = ws.documents.map((fresh) => {
+              if (fresh.path === relPath) return freshActive;
+              if (pendingSavesRef.current.has(fresh.path)) {
+                return documentsRef.current.find((p) => p.path === fresh.path) || fresh;
+              }
+              return fresh;
+            });
+            documentsRef.current = mergedDocs;
+            setDocuments(mergedDocs);
+            setExternalNotice(null);
+            return;
+          }
+          setExternalNotice(`"${relPath}" changed on disk while you have unsaved edits.`);
         })
-        .catch(() => {
-          if (active) setExternalNotice(`"${relPath}" changed on disk.`);
-        });
+        .catch(() => {});
     })
       .then((unlisten) => {
         if (active) cleanupWorkspace = unlisten;
@@ -1495,6 +1514,7 @@ export default function App() {
         documentsRef.current,
         folders
       );
+      recordLocalSave(doc.path, doc.content);
       const nextDocs = [...documentsRef.current, doc];
       documentsRef.current = nextDocs;
       lastSnapshotHashRef.current.set(doc.path, fnv1aHash(doc.content));
@@ -1504,7 +1524,7 @@ export default function App() {
       scheduleGitRefresh();
       return doc;
     },
-    [flushPendingSave, folders, handleSelectDoc, scheduleGitRefresh]
+    [flushPendingSave, folders, handleSelectDoc, recordLocalSave, scheduleGitRefresh]
   );
 
   const handleRenameDoc = useCallback(

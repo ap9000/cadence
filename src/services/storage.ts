@@ -1305,3 +1305,11 @@ export async function setWindowContentProtected(protectedFlag: boolean): Promise
     protected: protectedFlag,
   }).catch(() => {});
 }
+
+export async function revealInFileManager(rootPath: string, relPath?: string): Promise<void> {
+  if (!isTauriRuntime() || !rootPath) return;
+  await tauriInvoke<void>('reveal_in_file_manager', {
+    root: rootPath,
+    relPath: relPath && relPath.trim() ? relPath.trim() : null,
+  });
+}

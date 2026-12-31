@@ -46,6 +46,7 @@ pub fn run() {
             workspace::read_workspace_asset,
             workspace::write_sidecar_meta,
             workspace::get_default_workspace_path,
+            workspace::reveal_in_file_manager,
             ai::ai_complete,
             ai::ai_complete_stream,
             ai::ai_cancel,
