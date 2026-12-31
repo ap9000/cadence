@@ -571,7 +571,7 @@ export function SettingsModal({
             ) : (
               <div className="settings-rail-version-box">
                 <span className="settings-version-tag">
-                  Cadence v{releaseInfo?.currentVersion || '2.4.2'}
+                  Cadence v{releaseInfo?.currentVersion || '2.4.3'}
                 </span>
                 <button
                   id="btn-check-updates"
@@ -649,6 +649,21 @@ export function SettingsModal({
                         <div className="settings-toggle-title">Smart Typography (—, …)</div>
                         <div className="settings-toggle-sub">
                           Convert -- to em-dash and ... to ellipsis as you type
+                        </div>
+                      </div>
+                    </label>
+
+                    <label className="settings-toggle-row">
+                      <input
+                        id="chk-autocorrect-suggestions"
+                        type="checkbox"
+                        checked={prefs.autocorrectSuggestions !== false}
+                        onChange={(e) => onUpdatePrefs({ autocorrectSuggestions: e.target.checked })}
+                      />
+                      <div>
+                        <div className="settings-toggle-title">Autocorrect &amp; Spelling</div>
+                        <div className="settings-toggle-sub">
+                          Native macOS spelling underlines and inline autocorrect pill (skips code, links, and tags)
                         </div>
                       </div>
                     </label>

@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  Check,
+  Cloud,
+  CloudOff,
   Columns2,
   Eye,
   Focus,
@@ -13,6 +17,28 @@ import {
   Zap,
 } from 'lucide-react';
 import type { AppPreferences, DocKind, EditorFont, FocusMode, ThemeMode } from '../types';
+import { formatRelativeTimestamp } from '../services/backup';
+
+export interface SaveBackupStatus {
+  isSaved: boolean;
+  lastSavedAt?: string;
+  saveError?: string | null;
+  manualSavePulse?: number;
+  runtimeMode: 'tauri' | 'remote' | 'browser';
+  workspacePath: string;
+  docRelPath?: string;
+  lastSnapshotAt?: string;
+  localAutoSnapshot: boolean;
+  githubEnabled: boolean;
+  githubRepo?: string;
+  lastGithubBackupAt?: string;
+  driveEnabled: boolean;
+  driveFolder?: string;
+  lastDriveBackupAt?: string;
+  isBackingUpRemote: boolean;
+  remoteBackupError?: string | null;
+  intervalMinutes: number;
+}
 
 export interface TopBarProps {
   docName: string;
@@ -41,6 +67,11 @@ export interface TopBarProps {
   onToggleRawSource?: () => void;
   onRenameDoc?: (newName: string) => void | Promise<void>;
   isFullscreen?: boolean;
+  saveStatus?: SaveBackupStatus;
+  onSaveNow?: () => void;
+  onBackupNow?: () => void;
+  onRevealActiveDoc?: () => void;
+  onOpenBackupSettings?: () => void;
 }
 
 const KIND_LABELS: Record<DocKind, string> = {
@@ -77,6 +108,22 @@ function detectIsMac(isMacDesktop: boolean): boolean {
   return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
 }
 
+function detectCloudFolderProvider(workspacePath: string): string | null {
+  const p = workspacePath.toLowerCase();
+  if (p.includes('/library/mobile documents/') || p.includes('icloud')) return 'iCloud Drive';
+  if (p.includes('/dropbox/') || p.endsWith('/dropbox')) return 'Dropbox';
+  if (p.includes('/onedrive')) return 'OneDrive';
+  if (p.includes('google drive') || p.includes('googledrive')) return 'Google Drive';
+  return null;
+}
+
+function formatShortLocation(workspacePath: string, docRelPath?: string): string {
+  if (!workspacePath) return docRelPath || '';
+  const shortened = workspacePath.replace(/^\/Users\/[^/]+/, '~').replace(/^\/home\/[^/]+/, '~');
+  const trimmed = shortened.replace(/[\\/]+$/, '');
+  return docRelPath ? `${trimmed}/${docRelPath}` : trimmed;
+}
+
 export function TopBar({
   docName,
   docKind,
@@ -103,6 +150,11 @@ export function TopBar({
   onToggleRawSource,
   onRenameDoc,
   isFullscreen = false,
+  saveStatus,
+  onSaveNow,
+  onBackupNow,
+  onRevealActiveDoc,
+  onOpenBackupSettings,
 }: TopBarProps) {
   const isMac = useMemo(() => detectIsMac(isMacDesktop), [isMacDesktop]);
   const mod = isMac ? '⌘' : 'Ctrl+';
@@ -110,16 +162,70 @@ export function TopBar({
 
   const [showAppearance, setShowAppearance] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
+  const [saveCardHover, setSaveCardHover] = useState(false);
+  const [saveCardPinned, setSaveCardPinned] = useState(false);
+  const [showSavedWhisper, setShowSavedWhisper] = useState(false);
+  const [, setTimeTick] = useState(0);
   const [renamingForDoc, setRenamingForDoc] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const isRenaming = renamingForDoc === docName;
 
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const mobileMenuRef = useRef<HTMLDivElement | null>(null);
+  const saveCardRef = useRef<HTMLDivElement | null>(null);
+  const saveHoverOpenTimer = useRef<number | null>(null);
+  const saveHoverCloseTimer = useRef<number | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const cancelRenameRef = useRef(false);
 
+  const showSaveCard = saveCardHover || saveCardPinned;
   const displayTitle = useMemo(() => docName.replace(EXT_REGEX, ''), [docName]);
+
+  // Brief quiet "Saved" whisper when user explicitly presses Cmd+S
+  const manualSavePulse = saveStatus?.manualSavePulse ?? 0;
+  useEffect(() => {
+    if (!manualSavePulse) return;
+    setShowSavedWhisper(true);
+    const t = window.setTimeout(() => setShowSavedWhisper(false), 1300);
+    return () => window.clearTimeout(t);
+  }, [manualSavePulse]);
+
+  // Refresh relative timestamps only while the save status card is visible
+  useEffect(() => {
+    if (!showSaveCard) return;
+    const t = window.setInterval(() => setTimeTick((n) => n + 1), 30_000);
+    return () => window.clearInterval(t);
+  }, [showSaveCard]);
+
+  useEffect(() => {
+    return () => {
+      if (saveHoverOpenTimer.current !== null) window.clearTimeout(saveHoverOpenTimer.current);
+      if (saveHoverCloseTimer.current !== null) window.clearTimeout(saveHoverCloseTimer.current);
+    };
+  }, []);
+
+  const handleSaveMouseEnter = () => {
+    if (saveHoverCloseTimer.current !== null) {
+      window.clearTimeout(saveHoverCloseTimer.current);
+      saveHoverCloseTimer.current = null;
+    }
+    if (saveCardHover) return;
+    saveHoverOpenTimer.current = window.setTimeout(() => {
+      saveHoverOpenTimer.current = null;
+      setSaveCardHover(true);
+    }, 90);
+  };
+
+  const handleSaveMouseLeave = () => {
+    if (saveHoverOpenTimer.current !== null) {
+      window.clearTimeout(saveHoverOpenTimer.current);
+      saveHoverOpenTimer.current = null;
+    }
+    saveHoverCloseTimer.current = window.setTimeout(() => {
+      saveHoverCloseTimer.current = null;
+      setSaveCardHover(false);
+    }, 170);
+  };
 
   useEffect(() => {
     if (!isRenaming) return;
@@ -159,7 +265,7 @@ export function TopBar({
   };
 
   useEffect(() => {
-    if (!showAppearance && !showMobileMenu) return;
+    if (!showAppearance && !showMobileMenu && !saveCardPinned) return;
     const onDocClick = (e: MouseEvent) => {
       const target = e.target as Node;
       if (showAppearance && popoverRef.current && !popoverRef.current.contains(target)) {
@@ -168,11 +274,17 @@ export function TopBar({
       if (showMobileMenu && mobileMenuRef.current && !mobileMenuRef.current.contains(target)) {
         setShowMobileMenu(false);
       }
+      if (saveCardPinned && saveCardRef.current && !saveCardRef.current.contains(target)) {
+        setSaveCardPinned(false);
+        setSaveCardHover(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setShowAppearance(false);
         setShowMobileMenu(false);
+        setSaveCardPinned(false);
+        setSaveCardHover(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
@@ -181,7 +293,7 @@ export function TopBar({
       document.removeEventListener('mousedown', onDocClick);
       document.removeEventListener('keydown', onKey);
     };
-  }, [showAppearance, showMobileMenu]);
+  }, [showAppearance, showMobileMenu, saveCardPinned]);
 
   const rawSourceActive = isRawSource ?? prefs.showMarkdownSyntax;
   const handleToggleRawSource = (checked: boolean) => {
@@ -199,7 +311,60 @@ export function TopBar({
 
   // Reserve the 78px macOS traffic-light zone only when windowed and the full-height sidebar is collapsed
   const needsMacInset = isMacDesktop && !isFullscreen && !showSidebar;
-  const anyPopoverOpen = showAppearance || showMobileMenu || isRenaming;
+  const anyPopoverOpen = showAppearance || showMobileMenu || isRenaming || showSaveCard;
+
+  // Derived minimal save & remote backup summary
+  const effectiveSaved = saveStatus ? saveStatus.isSaved : isSaved;
+  const hasSaveError = Boolean(saveStatus?.saveError);
+  const hasRemoteError = Boolean(saveStatus?.remoteBackupError);
+  const hasGithubBackup = Boolean(saveStatus?.githubEnabled);
+  const hasDriveBackup = Boolean(saveStatus?.driveEnabled);
+  const hasRemoteConfigured = hasGithubBackup || hasDriveBackup;
+  const cloudFolderProvider = saveStatus?.workspacePath
+    ? detectCloudFolderProvider(saveStatus.workspacePath)
+    : null;
+
+  const latestRemoteAt = (() => {
+    const times = [
+      hasGithubBackup ? saveStatus?.lastGithubBackupAt : undefined,
+      hasDriveBackup ? saveStatus?.lastDriveBackupAt : undefined,
+    ].filter((t): t is string => Boolean(t));
+    if (times.length === 0) return undefined;
+    return times.sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0];
+  })();
+
+  const remoteIsUpToDate = (() => {
+    if (!hasRemoteConfigured || !latestRemoteAt) return false;
+    if (!saveStatus?.lastSavedAt) return true;
+    return new Date(latestRemoteAt).getTime() + 1500 >= new Date(saveStatus.lastSavedAt).getTime();
+  })();
+
+  const statusTone = hasSaveError || hasRemoteError
+    ? 'is-error'
+    : !effectiveSaved
+      ? 'is-dirty'
+      : saveStatus?.isBackingUpRemote
+        ? 'is-syncing'
+        : hasRemoteConfigured
+          ? remoteIsUpToDate
+            ? 'is-synced'
+            : 'is-pending-remote'
+          : 'is-saved-local';
+
+  const remoteProviderLabel =
+    hasGithubBackup && hasDriveBackup
+      ? 'GitHub & Drive'
+      : hasGithubBackup
+        ? 'GitHub'
+        : hasDriveBackup
+          ? 'Google Drive'
+          : cloudFolderProvider
+            ? cloudFolderProvider
+            : 'Local only';
+
+  const shortLocation = saveStatus
+    ? formatShortLocation(saveStatus.workspacePath, saveStatus.docRelPath)
+    : '';
 
   return (
     <header
@@ -281,11 +446,233 @@ export function TopBar({
               RAW
             </button>
           )}
-          <span
-            className={`save-dot-indicator ${!isSaved ? 'is-dirty' : ''}`}
-            title={isSaved ? 'All changes saved' : 'Saving changes…'}
-            aria-label={isSaved ? 'Saved' : 'Unsaved changes'}
-          />
+
+          {saveStatus ? (
+            <div
+              className="save-status-anchor"
+              ref={saveCardRef}
+              onMouseEnter={handleSaveMouseEnter}
+              onMouseLeave={handleSaveMouseLeave}
+            >
+              <button
+                id="btn-save-status"
+                type="button"
+                className={`save-status-btn ${statusTone} ${showSaveCard ? 'is-open' : ''}`}
+                onClick={() => {
+                  setShowAppearance(false);
+                  setShowMobileMenu(false);
+                  setSaveCardPinned((v) => !v);
+                }}
+                aria-label={
+                  hasSaveError
+                    ? 'Save failed'
+                    : !effectiveSaved
+                      ? 'Saving locally'
+                      : hasRemoteConfigured && remoteIsUpToDate
+                        ? 'Saved locally and backed up remotely'
+                        : 'Saved locally'
+                }
+                aria-expanded={showSaveCard}
+              >
+                {hasSaveError ? (
+                  <AlertCircle size={13} strokeWidth={1.9} />
+                ) : hasRemoteError ? (
+                  <CloudOff size={13} strokeWidth={1.9} />
+                ) : !effectiveSaved ? (
+                  <span className="save-status-dot" aria-hidden="true" />
+                ) : hasRemoteConfigured || cloudFolderProvider ? (
+                  <Cloud size={13} strokeWidth={1.85} />
+                ) : (
+                  <Check size={13} strokeWidth={2} />
+                )}
+              </button>
+
+              {showSavedWhisper && effectiveSaved && !hasSaveError && (
+                <span className="save-status-whisper" aria-live="polite">
+                  Saved
+                </span>
+              )}
+
+              {showSaveCard && (
+                <div
+                  className="save-status-popover"
+                  role="dialog"
+                  aria-label="Save and backup status"
+                >
+                  <div className="save-status-rows">
+                    {/* 1. Local disk status */}
+                    <div className="save-status-row">
+                      <div className="save-status-row-top">
+                        <span className="save-status-label">
+                          <span
+                            className={`save-status-bullet ${
+                              hasSaveError ? 'is-warn' : !effectiveSaved ? 'is-busy' : 'is-ok'
+                            }`}
+                          />
+                          {hasSaveError
+                            ? 'Save failed'
+                            : !effectiveSaved
+                              ? 'Saving locally…'
+                              : saveStatus.runtimeMode === 'browser'
+                                ? 'Saved in browser'
+                                : 'Saved locally'}
+                        </span>
+                        <span className="save-status-time">
+                          {effectiveSaved && saveStatus.lastSavedAt
+                            ? formatRelativeTimestamp(saveStatus.lastSavedAt)
+                            : !effectiveSaved
+                              ? 'auto'
+                              : ''}
+                        </span>
+                      </div>
+                      {hasSaveError ? (
+                        <div className="save-status-sub is-error">{saveStatus.saveError}</div>
+                      ) : shortLocation ? (
+                        <div className="save-status-sub" title={shortLocation}>
+                          {shortLocation}
+                        </div>
+                      ) : null}
+                    </div>
+
+                    {/* 2. Remote backup status */}
+                    <div className="save-status-row">
+                      <div className="save-status-row-top">
+                        <span className="save-status-label">
+                          <span
+                            className={`save-status-bullet ${
+                              hasRemoteError
+                                ? 'is-warn'
+                                : saveStatus.isBackingUpRemote
+                                  ? 'is-busy'
+                                  : hasRemoteConfigured
+                                    ? remoteIsUpToDate
+                                      ? 'is-ok'
+                                      : ''
+                                    : cloudFolderProvider
+                                      ? 'is-ok'
+                                      : 'is-off'
+                            }`}
+                          />
+                          {saveStatus.isBackingUpRemote
+                            ? `Backing up to ${remoteProviderLabel}…`
+                            : hasRemoteConfigured
+                              ? remoteProviderLabel
+                              : cloudFolderProvider
+                                ? `Synced via ${cloudFolderProvider}`
+                                : 'Local only'}
+                        </span>
+                        <span className="save-status-time">
+                          {hasRemoteConfigured && !saveStatus.isBackingUpRemote
+                            ? latestRemoteAt
+                              ? formatRelativeTimestamp(latestRemoteAt)
+                              : 'Pending'
+                            : ''}
+                        </span>
+                      </div>
+                      {hasRemoteError ? (
+                        <div className="save-status-sub is-error">
+                          {saveStatus.remoteBackupError}
+                        </div>
+                      ) : hasRemoteConfigured ? (
+                        <div className="save-status-sub">
+                          {remoteIsUpToDate
+                            ? `Up to date · auto every ${saveStatus.intervalMinutes}m`
+                            : `Local edits newer · auto every ${saveStatus.intervalMinutes}m`}
+                        </div>
+                      ) : !cloudFolderProvider ? (
+                        <div className="save-status-sub">No remote backup configured</div>
+                      ) : null}
+                    </div>
+
+                    {/* 3. Local version snapshots */}
+                    {(saveStatus.localAutoSnapshot || saveStatus.lastSnapshotAt) && (
+                      <div className="save-status-row">
+                        <div className="save-status-row-top">
+                          <span className="save-status-label">
+                            <span className="save-status-bullet is-ok" />
+                            Local History
+                          </span>
+                          <span className="save-status-time">
+                            {saveStatus.lastSnapshotAt
+                              ? formatRelativeTimestamp(saveStatus.lastSnapshotAt)
+                              : 'Auto'}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="save-status-footer">
+                    {hasRemoteConfigured && onBackupNow ? (
+                      <button
+                        type="button"
+                        className="save-status-link"
+                        disabled={saveStatus.isBackingUpRemote}
+                        onClick={() => onBackupNow()}
+                      >
+                        {saveStatus.isBackingUpRemote ? 'Backing up…' : 'Back up now'}
+                      </button>
+                    ) : onOpenBackupSettings ? (
+                      <button
+                        type="button"
+                        className="save-status-link"
+                        onClick={() => {
+                          setSaveCardPinned(false);
+                          setSaveCardHover(false);
+                          onOpenBackupSettings();
+                        }}
+                      >
+                        Set up backup…
+                      </button>
+                    ) : onSaveNow ? (
+                      <button
+                        type="button"
+                        className="save-status-link"
+                        onClick={() => onSaveNow()}
+                      >
+                        Save now ({mod}S)
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+
+                    <div className="save-status-footer-right">
+                      {onRevealActiveDoc && (
+                        <button
+                          type="button"
+                          className="save-status-link"
+                          onClick={() => {
+                            setSaveCardPinned(false);
+                            setSaveCardHover(false);
+                            onRevealActiveDoc();
+                          }}
+                        >
+                          {isMac ? 'Finder' : 'Folder'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="save-status-link"
+                        onClick={() => {
+                          setSaveCardPinned(false);
+                          setSaveCardHover(false);
+                          onOpenHistory();
+                        }}
+                      >
+                        History
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <span
+              className={`save-dot-indicator ${!isSaved ? 'is-dirty' : ''}`}
+              title={isSaved ? 'All changes saved' : 'Saving changes…'}
+              aria-label={isSaved ? 'Saved' : 'Unsaved changes'}
+            />
+          )}
         </div>
       </div>
 
@@ -434,6 +821,18 @@ export function TopBar({
                       type="checkbox"
                       checked={Boolean(prefs.smartTypography)}
                       onChange={(e) => onUpdatePrefs({ smartTypography: e.target.checked })}
+                    />
+                  </label>
+                  <label
+                    className="craft-toggle-row"
+                    title="Native macOS spelling underlines and inline autocorrect suggestions (skips code, links, and tags)"
+                  >
+                    <span>Autocorrect &amp; Spelling</span>
+                    <input
+                      id="toggle-autocorrect-suggestions"
+                      type="checkbox"
+                      checked={prefs.autocorrectSuggestions !== false}
+                      onChange={(e) => onUpdatePrefs({ autocorrectSuggestions: e.target.checked })}
                     />
                   </label>
                   <label

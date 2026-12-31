@@ -62,6 +62,7 @@ import {
   renameDocumentOnDisk,
   renameFolderOnDisk,
   restoreTrashedEntry,
+  revealInFileManager,
   saveAISettings,
   saveDocumentContent,
   savePreferences,
@@ -362,6 +363,11 @@ export default function App() {
 
   const [loading, setLoading] = useState(true);
   const [isSaved, setIsSaved] = useState(true);
+  const [lastSavedAt, setLastSavedAt] = useState<string | undefined>(undefined);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [manualSavePulse, setManualSavePulse] = useState(0);
+  const [isBackingUpRemote, setIsBackingUpRemote] = useState(false);
+  const [remoteBackupError, setRemoteBackupError] = useState<string | null>(null);
 
   const [prefs, setPrefs] = useState<AppPreferences>(() => loadPreferences());
   const prefsRef = useRef<AppPreferences>(prefs);
@@ -639,6 +645,8 @@ export default function App() {
         if (pendingSavesRef.current.size === 0) {
           setIsSaved(true);
         }
+        setLastSavedAt(new Date().toISOString());
+        setSaveError(null);
         if (res?.queuedOffline) {
           setOfflineQueuedCount(loadOfflineQueue().length);
         }
@@ -652,6 +660,8 @@ export default function App() {
             serverRev: err.serverRev,
             localContent: content,
           });
+        } else {
+          setSaveError(err instanceof Error ? err.message : 'Failed to save to disk');
         }
       }
     },
@@ -720,6 +730,21 @@ export default function App() {
     },
     [executeSave]
   );
+
+  // Explicit save (Cmd+S or "Save now"): flushes active draft immediately and triggers a brief quiet confirmation
+  const handleSaveNow = useCallback(async () => {
+    const path = activePathRef.current;
+    if (!path) return;
+    if (pendingSavesRef.current.has(path)) {
+      await flushPendingSave(path);
+    } else {
+      const doc = documentsRef.current.find((d) => d.path === path);
+      if (doc) {
+        await executeSave(path, doc.content);
+      }
+    }
+    setManualSavePulse((n) => n + 1);
+  }, [executeSave, flushPendingSave]);
 
   // Clean meta persistence OUTSIDE React setState updaters
   const persistMeta = useCallback(
@@ -1109,29 +1134,59 @@ export default function App() {
   const githubConnected = connections.github.connected;
   const googleConnected = connections.google.connected;
 
+  const handleRunRemoteBackupNow = useCallback(async () => {
+    if (!rootPath || !isTauriRuntime()) return;
+    if (!githubAutoEnabled && !driveAutoEnabled) return;
+    if (backupRunningRef.current) return;
+    backupRunningRef.current = true;
+    setIsBackingUpRemote(true);
+    setRemoteBackupError(null);
+    try {
+      await flushAllPendingSaves();
+      const errors: string[] = [];
+      if (githubAutoEnabled && githubConnected) {
+        const res = await runGithubBackup(rootPath, githubBackupRepo);
+        if (res.ok) {
+          patchBackupConfig({ lastGithubBackupAt: res.timestamp });
+        } else {
+          errors.push(`GitHub: ${res.detail || 'backup failed'}`);
+        }
+      }
+      if (driveAutoEnabled && googleConnected) {
+        const res = await runDriveBackup(rootPath, driveBackupFolder);
+        if (res.ok) {
+          patchBackupConfig({ lastDriveBackupAt: res.timestamp });
+        } else {
+          errors.push(`Drive: ${res.detail || 'backup failed'}`);
+        }
+      }
+      if (errors.length > 0) {
+        setRemoteBackupError(errors.join(' · '));
+      }
+    } catch (err) {
+      setRemoteBackupError(err instanceof Error ? err.message : 'Remote backup failed');
+    } finally {
+      backupRunningRef.current = false;
+      setIsBackingUpRemote(false);
+    }
+  }, [
+    rootPath,
+    githubAutoEnabled,
+    driveAutoEnabled,
+    githubBackupRepo,
+    driveBackupFolder,
+    githubConnected,
+    googleConnected,
+    flushAllPendingSaves,
+    patchBackupConfig,
+  ]);
+
   useEffect(() => {
     if (!rootPath || !isTauriRuntime()) return;
     if (!githubAutoEnabled && !driveAutoEnabled) return;
     const ms = Math.max(5, backupIntervalMinutes || 10) * 60 * 1000;
-    const timer = window.setInterval(async () => {
-      if (backupRunningRef.current) return;
-      backupRunningRef.current = true;
-      try {
-        if (githubAutoEnabled && githubConnected) {
-          const res = await runGithubBackup(rootPath, githubBackupRepo);
-          if (res.ok) {
-            patchBackupConfig({ lastGithubBackupAt: res.timestamp });
-          }
-        }
-        if (driveAutoEnabled && googleConnected) {
-          const res = await runDriveBackup(rootPath, driveBackupFolder);
-          if (res.ok) {
-            patchBackupConfig({ lastDriveBackupAt: res.timestamp });
-          }
-        }
-      } finally {
-        backupRunningRef.current = false;
-      }
+    const timer = window.setInterval(() => {
+      void handleRunRemoteBackupNow();
     }, ms);
     return () => window.clearInterval(timer);
   }, [
@@ -1139,11 +1194,7 @@ export default function App() {
     githubAutoEnabled,
     driveAutoEnabled,
     backupIntervalMinutes,
-    githubBackupRepo,
-    driveBackupFolder,
-    githubConnected,
-    googleConnected,
-    patchBackupConfig,
+    handleRunRemoteBackupNow,
   ]);
 
   // Auto-Idle Local Snapshot every 5 minutes if active doc changed since last snapshot
@@ -3822,6 +3873,9 @@ export default function App() {
       } else if (key === 's' && e.shiftKey) {
         e.preventDefault();
         setShowScratchpad((v) => !v);
+      } else if (key === 's' && !e.shiftKey) {
+        e.preventDefault();
+        void handleSaveNow();
       } else if (key === 'h' && e.shiftKey) {
         e.preventDefault();
         if (activePathRef.current) setShowHistoryDrawer((v) => !v);
@@ -3843,6 +3897,7 @@ export default function App() {
     showQuickSwitcher,
     showTrashModal,
     handleOpenDailyNote,
+    handleSaveNow,
     handleTogglePreview,
     handleToggleRawSource,
     handleToggleSidebar,
@@ -4009,6 +4064,36 @@ export default function App() {
             if (activeDoc) setShowPublishModal(true);
           }}
           onOpenSettings={() => openSettingsAt('general')}
+          saveStatus={{
+            isSaved,
+            lastSavedAt: lastSavedAt || activeDoc?.updatedAt,
+            saveError,
+            manualSavePulse,
+            runtimeMode,
+            workspacePath: rootPath,
+            docRelPath: activeDoc?.path,
+            lastSnapshotAt: backupConfig.lastLocalSnapshotAt,
+            localAutoSnapshot: backupConfig.localAutoSnapshot,
+            githubEnabled: backupConfig.githubAutoBackup && connections.github.connected,
+            githubRepo: backupConfig.githubBackupRepo,
+            lastGithubBackupAt: backupConfig.lastGithubBackupAt,
+            driveEnabled: backupConfig.driveAutoBackup && connections.google.connected,
+            driveFolder: backupConfig.driveBackupFolder,
+            lastDriveBackupAt: backupConfig.lastDriveBackupAt,
+            isBackingUpRemote,
+            remoteBackupError,
+            intervalMinutes: backupConfig.intervalMinutes,
+          }}
+          onSaveNow={() => void handleSaveNow()}
+          onBackupNow={() => void handleRunRemoteBackupNow()}
+          onRevealActiveDoc={
+            runtimeMode === 'tauri' && rootPath
+              ? () => {
+                  void revealInFileManager(rootPath, activeDoc?.path).catch(() => {});
+                }
+              : undefined
+          }
+          onOpenBackupSettings={() => openSettingsAt('connections')}
           onRenameDoc={
             activeDoc
               ? (newName) => {

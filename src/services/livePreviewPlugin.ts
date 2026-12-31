@@ -561,14 +561,19 @@ export const textAnimField = StateField.define<{
 // ================= WIDGETS =================
 
 class BulletWidget extends WidgetType {
+  depth: number;
+  constructor(depth = 0) {
+    super();
+    this.depth = depth;
+  }
   toDOM(): HTMLElement {
     const span = document.createElement('span');
-    span.className = 'cm-bullet-dot';
+    span.className = `cm-bullet-dot is-depth-${Math.min(2, this.depth)}`;
     span.setAttribute('aria-hidden', 'true');
     return span;
   }
-  eq(): boolean {
-    return true;
+  eq(other: BulletWidget): boolean {
+    return this.depth === other.depth;
   }
 }
 
@@ -757,7 +762,13 @@ class RevisionStarWidget extends WidgetType {
 
 // ================= STATIC DECORATIONS =================
 
-const bulletDeco = Decoration.replace({ widget: new BulletWidget() });
+const bulletDecos = [
+  Decoration.replace({ widget: new BulletWidget(0) }),
+  Decoration.replace({ widget: new BulletWidget(1) }),
+  Decoration.replace({ widget: new BulletWidget(2) }),
+];
+const listNumDeco = Decoration.mark({ class: 'cm-md-list-num' });
+const listNumStrongDeco = Decoration.mark({ class: 'cm-md-list-num cm-md-list-num-strong' });
 const hrDeco = Decoration.replace({ widget: new HorizontalRuleWidget() });
 const revisionStarWidget = new RevisionStarWidget();
 const hiddenMarkerDeco = Decoration.replace({});
@@ -1354,7 +1365,11 @@ function buildDecorations(view: EditorView): DecorationSet {
             ) {
               const gfmTask = text.match(/^(\s*)([-*+])(\s+)(\[([ xX])\])(\s+|$)/);
               const bareTask = !gfmTask ? text.match(/^(\s*)(\[([ xX])\])(\s+)/) : null;
-              const indentLen = gfmTask ? gfmTask[1].length : bareTask![1].length;
+              const indentWs = gfmTask ? gfmTask[1] : bareTask![1];
+              const indentLen = indentWs.length;
+              let taskIndentW = 0;
+              for (const ch of indentWs) taskIndentW += ch === '\t' ? 2 : 1;
+              const taskDepth = Math.min(3, Math.floor(taskIndentW / 2));
               const isChecked = (gfmTask ? gfmTask[5] : bareTask![3]).toLowerCase() === 'x';
               const markerFrom = line.from + indentLen;
               const boxEnd = gfmTask
@@ -1365,6 +1380,7 @@ function buildDecorations(view: EditorView): DecorationSet {
                 : markerFrom + 1;
 
               lineClasses.push('cm-md-list-item', 'cm-md-task-item');
+              if (taskDepth > 0) lineClasses.push(`cm-md-list-depth-${taskDepth}`);
               if (isChecked) lineClasses.push('cm-md-task-done');
 
               const cursorInPrefix = selectionTouches(view, markerFrom, boxEnd);
@@ -1382,26 +1398,39 @@ function buildDecorations(view: EditorView): DecorationSet {
             // 9. Unordered list: - item / * item / + item
             else if (text.match(/^(\s*)([-*+])(\s+)/)) {
               const listMatch = text.match(/^(\s*)([-*+])(\s+)/)!;
+              let ulIndentW = 0;
+              for (const ch of listMatch[1]) ulIndentW += ch === '\t' ? 2 : 1;
+              const ulDepth = Math.min(3, Math.floor(ulIndentW / 2));
               const bulletFrom = line.from + listMatch[1].length;
               const bulletTo = bulletFrom + 1;
               const bulletPrefixTouched =
                 showRawAlways ||
                 (!hasNonEmptySelection && selectionTouches(view, bulletFrom, bulletTo));
               lineClasses.push('cm-md-list-item');
+              if (ulDepth > 0) lineClasses.push(`cm-md-list-depth-${ulDepth}`);
               if (bulletPrefixTouched) {
                 entries.push(listBulletDeco.range(bulletFrom, bulletTo));
               } else {
-                entries.push(bulletDeco.range(bulletFrom, bulletTo));
+                entries.push(bulletDecos[Math.min(2, ulDepth)].range(bulletFrom, bulletTo));
               }
               bodyStartInLine = listMatch[0].length;
             }
             // 10. Ordered list: 1. item
             else if (text.match(/^(\s*)(\d+\.)(\s+)/)) {
               const olMatch = text.match(/^(\s*)(\d+\.)(\s+)/)!;
+              let olIndentW = 0;
+              for (const ch of olMatch[1]) olIndentW += ch === '\t' ? 2 : 1;
+              const olDepth = Math.min(3, Math.floor(olIndentW / 2));
               const numFrom = line.from + olMatch[1].length;
               const numTo = numFrom + olMatch[2].length;
-              lineClasses.push('cm-md-list-item');
-              entries.push(Decoration.mark({ class: 'cm-md-list-num' }).range(numFrom, numTo));
+              const bodyRest = text.slice(olMatch[0].length);
+              const startsBold = /^(?:\*\*|__)[^*_\n]+(?:\*\*|__)/.test(bodyRest);
+              lineClasses.push('cm-md-list-item', 'cm-md-list-ordered');
+              if (olMatch[2].length >= 3) lineClasses.push('cm-md-list-ordered-wide');
+              if (olDepth > 0) lineClasses.push(`cm-md-list-depth-${olDepth}`);
+              entries.push(
+                (startsBold ? listNumStrongDeco : listNumDeco).range(numFrom, numTo)
+              );
               bodyStartInLine = olMatch[0].length;
             }
           }

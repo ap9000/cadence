@@ -11,6 +11,7 @@ mod pkm;
 mod publish;
 mod remote_server;
 mod secrets;
+mod spellcheck;
 mod workspace;
 
 use dock_menu::NativeShellState;
@@ -117,6 +118,9 @@ pub fn run() {
             memory_hub::memory_hub_link_github_repo,
             memory_hub::memory_hub_sync_repo,
             memory_hub::memory_hub_unlink_repo,
+            spellcheck::spellcheck_text,
+            spellcheck::spellcheck_learn_word,
+            spellcheck::spellcheck_ignore_word,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Cadence");

@@ -217,34 +217,52 @@ function toggleInlineWrap(
       const next = value.slice(0, selStart) + marker + marker + value.slice(selStart);
       return { value: next, selStart: selStart + mLen, selEnd: selStart + mLen };
     }
+    // If selection starts at a line start and includes a Markdown block prefix (e.g. "1. ", "- ", "- [ ] "),
+    // keep the prefix outside the inline wrap so list structure never breaks!
+    const atLineStart = s === 0 || value[s - 1] === '\n';
+    if (atLineStart && !value.slice(s, e).includes('\n')) {
+      const prefixMatch = value
+        .slice(s, e)
+        .match(/^(\s*(?:\d+\.\s+|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|>\s+|#{1,6}\s+))(.+)$/);
+      if (prefixMatch && prefixMatch[2].trim().length > 0) {
+        s += prefixMatch[1].length;
+      }
+    }
   }
 
   const selected = value.slice(s, e);
 
   if (selected.includes('\n')) {
     const parts = selected.split('\n');
-    const nonEmpty = parts.filter((p) => p.trim().length > 0);
+    const splitLinePrefix = (line: string) => {
+      const m = line.match(
+        /^(\s*(?:\d+\.\s+|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|>\s+|#{1,6}\s+)?)(.*)$/
+      );
+      const lead = m ? m[1] : '';
+      const rest = m ? m[2] : line;
+      const trailWs = rest.match(/\s*$/)?.[0] ?? '';
+      const core = rest.slice(0, rest.length - trailWs.length);
+      return { lead, core, trailWs };
+    };
+    const nonEmpty = parts.map(splitLinePrefix).filter((p) => p.core.length > 0);
     const allWrapped =
       nonEmpty.length > 0 &&
-      nonEmpty.every((p) => {
-        const t = p.trim();
+      nonEmpty.every(({ core }) => {
         return (
-          t.length >= mLen * 2 &&
-          t.startsWith(marker) &&
-          t.endsWith(marker) &&
-          !(disallowDoubleMarker && t.startsWith(marker + marker) && t.endsWith(marker + marker))
+          core.length >= mLen * 2 &&
+          core.startsWith(marker) &&
+          core.endsWith(marker) &&
+          !(disallowDoubleMarker && core.startsWith(marker + marker) && core.endsWith(marker + marker))
         );
       });
 
     const transformed = parts.map((line) => {
-      const leadWs = line.match(/^\s*/)?.[0] ?? '';
-      const trailWs = line.match(/\s*$/)?.[0] ?? '';
-      const core = line.slice(leadWs.length, line.length - trailWs.length);
+      const { lead, core, trailWs } = splitLinePrefix(line);
       if (!core) return line;
       if (allWrapped) {
-        return leadWs + core.slice(mLen, core.length - mLen) + trailWs;
+        return lead + core.slice(mLen, core.length - mLen) + trailWs;
       }
-      return leadWs + marker + core + marker + trailWs;
+      return lead + marker + core + marker + trailWs;
     });
 
     const nextChunk = transformed.join('\n');
@@ -346,30 +364,206 @@ function toggleLinePrefix(
   };
 }
 
+function listIndentWidth(ws: string): number {
+  let w = 0;
+  for (const ch of ws) w += ch === '\t' ? 2 : 1;
+  return w;
+}
+
+interface ParsedOrderedLine {
+  indent: string;
+  indentW: number;
+  leadMarker: string;
+  num: number;
+  numStr: string;
+  rest: string;
+}
+
+/**
+ * Matches standard Markdown ordered items (`1. Item`) AND bolded numbered items (`**1. Item**`)
+ * so mixed or templated sections still continue numbering intelligently.
+ */
+function parseOrderedLine(line: string): ParsedOrderedLine | null {
+  const plain = line.match(/^(\s*)(\d+)(\.\s+.*)$/);
+  if (plain) {
+    return {
+      indent: plain[1],
+      indentW: listIndentWidth(plain[1]),
+      leadMarker: '',
+      num: Number(plain[2]),
+      numStr: plain[2],
+      rest: plain[3],
+    };
+  }
+  const bolded = line.match(/^(\s*)(\*\*|__)(\d+)(\.\s+.*)$/);
+  if (bolded) {
+    return {
+      indent: bolded[1],
+      indentW: listIndentWidth(bolded[1]),
+      leadMarker: bolded[2],
+      num: Number(bolded[3]),
+      numStr: bolded[3],
+      rest: bolded[4],
+    };
+  }
+  return null;
+}
+
+const SECTION_BREAK_LINE_RE = /^\s*(?:#{1,6}\s+|(?:---+|\*\*\*+|___+)\s*$|```|~~~)/;
+
+function isSectionListMemberLine(line: string): boolean {
+  if (SECTION_BREAK_LINE_RE.test(line)) return false;
+  return (
+    parseOrderedLine(line) !== null ||
+    /^\s*[-*+]\s+/.test(line) ||
+    /^\s{2,}\S/.test(line)
+  );
+}
+
+/**
+ * Finds the section-level list block bounds around 0-indexed `pivot`.
+ * Allows sub-bullets, indented continuations, and single blank lines between
+ * loose list items; stops cleanly at headings, horizontal rules, code fences,
+ * plain unindented prose, or 2+ consecutive blank lines.
+ */
+function findSectionListBounds(lines: string[], pivot: number): [number, number] | null {
+  if (lines.length === 0) return null;
+  let anchor = pivot;
+  // If pivot itself is blank or plain text right after a list (e.g. toggling numbered list),
+  // allow caller to pass pivot directly; if pivot isn't a list member, scan neighbors within 1 blank line.
+  if (!isSectionListMemberLine(lines[anchor])) {
+    if (anchor > 0 && isSectionListMemberLine(lines[anchor - 1])) {
+      anchor = anchor - 1;
+    } else if (
+      anchor > 1 &&
+      lines[anchor - 1].trim() === '' &&
+      isSectionListMemberLine(lines[anchor - 2])
+    ) {
+      anchor = anchor - 2;
+    } else if (anchor + 1 < lines.length && isSectionListMemberLine(lines[anchor + 1])) {
+      anchor = anchor + 1;
+    } else {
+      return null;
+    }
+  }
+
+  let start = anchor;
+  let blankRun = 0;
+  for (let i = anchor - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line.trim() === '') {
+      blankRun++;
+      if (blankRun >= 2) break;
+      continue;
+    }
+    if (isSectionListMemberLine(line)) {
+      start = i;
+      blankRun = 0;
+    } else {
+      break;
+    }
+  }
+
+  let end = anchor;
+  blankRun = 0;
+  for (let i = anchor + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.trim() === '') {
+      blankRun++;
+      if (blankRun >= 2) break;
+      continue;
+    }
+    if (isSectionListMemberLine(line)) {
+      end = i;
+      blankRun = 0;
+    } else {
+      break;
+    }
+  }
+
+  return [start, end];
+}
+
+/**
+ * Looks upward within the current section (stopping at headings, dividers, prose, or 2+ blank lines)
+ * for the most recent ordered list number at `targetIndentW`, returning `prev + 1` (or `1` if none).
+ */
+export function findNextOrderedNumberInSection(
+  lines: string[],
+  beforeLineIdx: number,
+  targetIndentW: number
+): number {
+  let blankRun = 0;
+  for (let i = beforeLineIdx - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line.trim() === '') {
+      blankRun++;
+      if (blankRun >= 2) break;
+      continue;
+    }
+    blankRun = 0;
+    if (SECTION_BREAK_LINE_RE.test(line)) break;
+
+    const ol = parseOrderedLine(line);
+    if (ol) {
+      if (ol.indentW === targetIndentW) {
+        return ol.num + 1;
+      }
+      if (ol.indentW < targetIndentW) {
+        // Reached parent item above our indent level -> new nested sublist starts at 1
+        return 1;
+      }
+      continue;
+    }
+
+    if (/^\s*[-*+]\s+/.test(line) || /^\s{2,}\S/.test(line)) {
+      // Detail bullets or indented continuations inside the section do NOT reset parent numbering
+      continue;
+    }
+
+    // Unindented plain prose breaks the list block
+    break;
+  }
+  return 1;
+}
+
 function toggleNumberedList(value: string, selStart: number, selEnd: number): FormatEditResult {
   const [lineStart, lineEnd] = getLineRange(value, selStart, selEnd);
   const block = value.slice(lineStart, lineEnd);
-  const lines = block.split('\n');
-  const numRe = /^\s*\d+\.\s+/;
-  const nonEmpty = lines.filter((l) => l.trim().length > 0);
+  const blockLines = block.split('\n');
+  const numRe = /^(\s*)\d+\.\s+/;
+  const nonEmpty = blockLines.filter((l) => l.trim().length > 0);
   const shouldRemove = nonEmpty.length > 0 && nonEmpty.every((l) => numRe.test(l));
 
-  let counter = 1;
-  const transformed = lines.map((line) => {
-    if (shouldRemove) return line.replace(numRe, '');
-    if (line.trim().length === 0 && lines.length > 1) return line;
-    const stripped = line.replace(numRe, '').replace(/^[-*+]\s+/, '');
-    return `${counter++}. ${stripped}`;
+  const allLinesBefore = value.slice(0, lineStart).split('\n');
+  const firstLineIdx = lineStart === 0 ? 0 : allLinesBefore.length - 1;
+  const fullLines = value.split('\n');
+
+  const firstIndent = blockLines[0]?.match(/^(\s*)/)?.[1] ?? '';
+  let counter = shouldRemove
+    ? 1
+    : findNextOrderedNumberInSection(fullLines, firstLineIdx, listIndentWidth(firstIndent));
+
+  const transformed = blockLines.map((line) => {
+    if (shouldRemove) return line.replace(numRe, '$1');
+    if (line.trim().length === 0 && blockLines.length > 1) return line;
+    const indent = line.match(/^(\s*)/)?.[1] ?? '';
+    const stripped = line
+      .slice(indent.length)
+      .replace(/^\d+\.\s+/, '')
+      .replace(/^[-*+]\s+\[[ xX]\]\s+/, '')
+      .replace(/^[-*+]\s+/, '');
+    return `${indent}${counter++}. ${stripped}`;
   });
 
   const nextBlock = transformed.join('\n');
-  const next = value.slice(0, lineStart) + nextBlock + value.slice(lineEnd);
+  const rawNext = value.slice(0, lineStart) + nextBlock + value.slice(lineEnd);
   const delta = nextBlock.length - block.length;
-  return {
-    value: next,
-    selStart: selStart === selEnd ? Math.max(lineStart, selStart + delta) : lineStart,
-    selEnd: selStart === selEnd ? Math.max(lineStart, selEnd + delta) : lineStart + nextBlock.length,
-  };
+  const rawSelStart = selStart === selEnd ? Math.max(lineStart, selStart + delta) : lineStart;
+  const rawSelEnd =
+    selStart === selEnd ? Math.max(lineStart, selEnd + delta) : lineStart + nextBlock.length;
+
+  return renumberOrderedListsWithSelection(rawNext, firstLineIdx + 1, rawSelStart, rawSelEnd);
 }
 
 function insertTemplateBlock(
@@ -398,66 +592,95 @@ function insertTemplateBlock(
 }
 
 /**
- * Automatically renumbers the contiguous ordered list block surrounding 1-indexed `lineNum`,
- * preserving independent numbering per indentation level.
+ * Automatically renumbers the section-scoped ordered list block surrounding 1-indexed `lineNum`,
+ * preserving independent numbering per indentation level and seamlessly spanning detail bullets
+ * and single blank lines between loose numbered items (stopping at headings, dividers, code fences,
+ * plain prose, or 2+ blank lines).
  */
 export function renumberOrderedListsAround(text: string, lineNum: number): string {
+  return renumberOrderedListsWithSelection(text, lineNum, 0, 0).value;
+}
+
+/**
+ * Same as `renumberOrderedListsAround`, while shifting `[selStart, selEnd]` accurately
+ * whenever digit widths change (e.g. `9.` -> `10.` or `1.` -> `2.`).
+ */
+export function renumberOrderedListsWithSelection(
+  text: string,
+  lineNum: number,
+  selStart: number,
+  selEnd: number
+): FormatEditResult {
   const lines = text.split('\n');
+  if (lines.length === 0) return { value: text, selStart, selEnd };
   const pivot = Math.max(0, Math.min(lines.length - 1, lineNum - 1));
-  if (lines.length === 0) return text;
+  const bounds = findSectionListBounds(lines, pivot);
+  if (!bounds) return { value: text, selStart, selEnd };
 
-  const isListOrContinuation = (line: string): boolean =>
-    /^\s*(?:\d+\.|[-*+])\s+/.test(line) || /^\s{2,}\S/.test(line);
-
-  if (!isListOrContinuation(lines[pivot])) return text;
-
-  let start = pivot;
-  while (start > 0 && isListOrContinuation(lines[start - 1])) start--;
-
-  let end = pivot;
-  while (end + 1 < lines.length && isListOrContinuation(lines[end + 1])) end++;
-
+  const [start, end] = bounds;
   const counters = new Map<number, number>();
   let changed = false;
+  let nextSelStart = selStart;
+  let nextSelEnd = selEnd;
 
-  const indentWidth = (ws: string) => {
-    let w = 0;
-    for (const ch of ws) w += ch === '\t' ? 2 : 1;
-    return w;
-  };
+  // Precompute original line start offsets so we can shift selStart/selEnd accurately
+  const lineOffsets: number[] = new Array(lines.length);
+  let running = 0;
+  for (let i = 0; i < lines.length; i++) {
+    lineOffsets[i] = running;
+    running += lines[i].length + 1;
+  }
 
+  let cumulativeShift = 0;
   for (let i = start; i <= end; i++) {
-    const olMatch = lines[i].match(/^(\s*)(\d+)(\.\s+.*)$/);
-    if (olMatch) {
-      const ind = indentWidth(olMatch[1]);
+    const ol = parseOrderedLine(lines[i]);
+    if (ol) {
       for (const k of counters.keys()) {
-        if (k > ind) counters.delete(k);
+        if (k > ol.indentW) counters.delete(k);
       }
-      const nextNum = (counters.get(ind) ?? 0) + 1;
-      counters.set(ind, nextNum);
-      const updated = `${olMatch[1]}${nextNum}${olMatch[3]}`;
-      if (updated !== lines[i]) {
+      const nextNum = (counters.get(ol.indentW) ?? 0) + 1;
+      counters.set(ol.indentW, nextNum);
+      const nextNumStr = String(nextNum);
+      if (nextNumStr !== ol.numStr) {
+        const updated = `${ol.indent}${ol.leadMarker}${nextNumStr}${ol.rest}`;
+        const numEndOrig =
+          lineOffsets[i] + ol.indent.length + ol.leadMarker.length + ol.numStr.length;
+        const delta = nextNumStr.length - ol.numStr.length;
         lines[i] = updated;
         changed = true;
+        if (delta !== 0) {
+          if (selStart >= numEndOrig) nextSelStart += delta;
+          if (selEnd >= numEndOrig) nextSelEnd += delta;
+          cumulativeShift += delta;
+        }
       }
       continue;
     }
 
+    // Sub-bullets reset deeper nested ordered sublists only (> bullet indent),
+    // NOT same-level or parent ordered items (e.g. `1. Show` -> `- Maker:` -> `2. Show`).
     const ulMatch = lines[i].match(/^(\s*)[-*+]\s+/);
     if (ulMatch) {
-      const ind = indentWidth(ulMatch[1]);
+      const ind = listIndentWidth(ulMatch[1]);
       for (const k of counters.keys()) {
-        if (k >= ind) counters.delete(k);
+        if (k > ind) counters.delete(k);
       }
     }
   }
 
-  return changed ? lines.join('\n') : text;
+  void cumulativeShift;
+  if (!changed) return { value: text, selStart, selEnd };
+  const nextValue = lines.join('\n');
+  return {
+    value: nextValue,
+    selStart: Math.max(0, Math.min(nextValue.length, nextSelStart)),
+    selEnd: Math.max(0, Math.min(nextValue.length, nextSelEnd)),
+  };
 }
 
 /**
  * Moves the line(s) covered by `[selStart, selEnd]` up by one line (`Opt+Up`),
- * keeping the exact relative selection/caret offset intact.
+ * keeping the exact relative selection/caret offset intact and auto-renumbering ordered lists.
  */
 export function moveLinesUp(
   value: string,
@@ -480,16 +703,22 @@ export function moveLinesUp(
     value.slice(blockEnd);
 
   const shift = prevLine.length + 1;
+  const nextSelStart = selStart - shift;
+  const nextSelEnd = selEnd - shift;
+  if (parseOrderedLine(block.split('\n')[0] ?? '') || parseOrderedLine(prevLine)) {
+    const lineNum = next.slice(0, nextSelStart).split('\n').length;
+    return renumberOrderedListsWithSelection(next, lineNum, nextSelStart, nextSelEnd);
+  }
   return {
     value: next,
-    selStart: selStart - shift,
-    selEnd: selEnd - shift,
+    selStart: nextSelStart,
+    selEnd: nextSelEnd,
   };
 }
 
 /**
  * Moves the line(s) covered by `[selStart, selEnd]` down by one line (`Opt+Down`),
- * keeping the exact relative selection/caret offset intact.
+ * keeping the exact relative selection/caret offset intact and auto-renumbering ordered lists.
  */
 export function moveLinesDown(
   value: string,
@@ -513,10 +742,16 @@ export function moveLinesDown(
     value.slice(nextLineEnd);
 
   const shift = nextLine.length + 1;
+  const nextSelStart = selStart + shift;
+  const nextSelEnd = selEnd + shift;
+  if (parseOrderedLine(block.split('\n')[0] ?? '') || parseOrderedLine(nextLine)) {
+    const lineNum = next.slice(0, nextSelStart).split('\n').length;
+    return renumberOrderedListsWithSelection(next, lineNum, nextSelStart, nextSelEnd);
+  }
   return {
     value: next,
-    selStart: selStart + shift,
-    selEnd: selEnd + shift,
+    selStart: nextSelStart,
+    selEnd: nextSelEnd,
   };
 }
 
@@ -824,7 +1059,58 @@ export function applyFormatAction(
 }
 
 /**
- * Smart List & Blockquote continuation on Enter (with automatic ordered-list renumbering).
+ * Finds the list style of the nearest enclosing list item at `targetIndentW` above `beforeLineIdx`.
+ */
+function findParentListPrefixAtIndent(
+  lines: string[],
+  beforeLineIdx: number,
+  targetIndent: string
+): string | null {
+  const targetW = listIndentWidth(targetIndent);
+  let blankRun = 0;
+  for (let i = beforeLineIdx - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line.trim() === '') {
+      blankRun++;
+      if (blankRun >= 2) break;
+      continue;
+    }
+    blankRun = 0;
+    if (SECTION_BREAK_LINE_RE.test(line)) break;
+
+    const ol = parseOrderedLine(line);
+    if (ol) {
+      if (ol.indentW === targetW) {
+        return `${targetIndent}${ol.num + 1}. `;
+      }
+      if (ol.indentW < targetW) return null;
+      continue;
+    }
+    const task = line.match(/^(\s*)([-*+])\s+\[[ xX]\]\s+/);
+    if (task) {
+      const w = listIndentWidth(task[1]);
+      if (w === targetW) return `${targetIndent}${task[2]} [ ] `;
+      if (w < targetW) return null;
+      continue;
+    }
+    const ul = line.match(/^(\s*)([-*+])\s+/);
+    if (ul) {
+      const w = listIndentWidth(ul[1]);
+      if (w === targetW) return `${targetIndent}${ul[2]} `;
+      if (w < targetW) return null;
+      continue;
+    }
+    if (/^\s{2,}\S/.test(line)) continue;
+    break;
+  }
+  return null;
+}
+
+/**
+ * Smart List & Blockquote continuation on Enter (Obsidian/Bear-style):
+ * - Non-empty list item: continues with same bullet, checkbox, or next sequential number + section renumber.
+ * - Empty INDENTED list item: outdents one level (and adopts parent list style, e.g. `2. ` under `1. `).
+ * - Empty TOP-LEVEL list item: exits the list cleanly (and renumbers following ordered items).
  * Returns null if default Enter behavior should run.
  */
 export function handleSmartEnter(
@@ -834,23 +1120,44 @@ export function handleSmartEnter(
 ): FormatEditResult | null {
   if (selStart !== selEnd) return null;
   const lineStart = value.lastIndexOf('\n', Math.max(0, selStart - 1)) + 1;
+  const lineEndIdx = value.indexOf('\n', selStart);
+  const fullLineEnd = lineEndIdx === -1 ? value.length : lineEndIdx;
   const lineUpToCaret = value.slice(lineStart, selStart);
+  const restAfterCaret = value.slice(selStart, fullLineEnd);
+  const curLineIdx = lineStart === 0 ? 0 : value.slice(0, lineStart).split('\n').length - 1;
+
+  const outdentEmptyListLine = (indent: string, fallbackPrefix: string): FormatEditResult => {
+    const outdentedIndent = indent.startsWith('\t')
+      ? indent.slice(1)
+      : indent.length >= 2
+        ? indent.slice(2)
+        : '';
+    const allLines = value.split('\n');
+    const parentPrefix =
+      findParentListPrefixAtIndent(allLines, curLineIdx, outdentedIndent) ??
+      `${outdentedIndent}${fallbackPrefix}`;
+    const rawNext = value.slice(0, lineStart) + parentPrefix + value.slice(selStart);
+    const pos = lineStart + parentPrefix.length;
+    return renumberOrderedListsWithSelection(rawNext, curLineIdx + 1, pos, pos);
+  };
 
   // Ordered list: "  1. item"
   const orderedMatch = lineUpToCaret.match(/^(\s*)(\d+)\.\s+(.*)$/);
   if (orderedMatch) {
     const [, indent, numStr, body] = orderedMatch;
-    if (body.trim() === '') {
-      // Exit list cleanly
-      const next = value.slice(0, lineStart) + value.slice(selStart);
-      return { value: next, selStart: lineStart, selEnd: lineStart };
+    if (body.trim() === '' && restAfterCaret.trim() === '') {
+      if (indent.length > 0) {
+        return outdentEmptyListLine(indent, '1. ');
+      }
+      // Exit top-level ordered list cleanly and renumber following items
+      const rawNext = value.slice(0, lineStart) + value.slice(selStart);
+      return renumberOrderedListsWithSelection(rawNext, curLineIdx + 1, lineStart, lineStart);
     }
     const nextPrefix = `\n${indent}${Number(numStr) + 1}. `;
     const rawNext = value.slice(0, selStart) + nextPrefix + value.slice(selEnd);
     const pos = selStart + nextPrefix.length;
     const lineNum = rawNext.slice(0, pos).split('\n').length;
-    const renumbered = renumberOrderedListsAround(rawNext, lineNum);
-    return { value: renumbered, selStart: pos, selEnd: pos };
+    return renumberOrderedListsWithSelection(rawNext, lineNum, pos, pos);
   }
 
   // Task list: "  - [ ] item", "  - [x] item", or bare "  [ ] item" / "[x] item"
@@ -859,7 +1166,10 @@ export function handleSmartEnter(
     const indent = taskMatch[1];
     const bullet = taskMatch[2] || '-';
     const body = taskMatch[3];
-    if (body.trim() === '') {
+    if (body.trim() === '' && restAfterCaret.trim() === '') {
+      if (indent.length > 0) {
+        return outdentEmptyListLine(indent, `${bullet} [ ] `);
+      }
       const next = value.slice(0, lineStart) + value.slice(selStart);
       return { value: next, selStart: lineStart, selEnd: lineStart };
     }
@@ -873,7 +1183,10 @@ export function handleSmartEnter(
   const bulletMatch = lineUpToCaret.match(/^(\s*)([-*+])\s+(.*)$/);
   if (bulletMatch) {
     const [, indent, bullet, body] = bulletMatch;
-    if (body.trim() === '') {
+    if (body.trim() === '' && restAfterCaret.trim() === '') {
+      if (indent.length > 0) {
+        return outdentEmptyListLine(indent, `${bullet} `);
+      }
       const next = value.slice(0, lineStart) + value.slice(selStart);
       return { value: next, selStart: lineStart, selEnd: lineStart };
     }
@@ -1162,7 +1475,28 @@ export function applySmartTypographyToText(text: string, docKind: DocKind = 'mar
 }
 
 /**
- * Indents or outdents list lines on Tab / Shift+Tab without leaving the textarea.
+ * Smart Shift+Enter inside a list item: inserts a soft continuation line aligned
+ * to the list item's body without spawning a new bullet or number.
+ */
+export function handleSmartShiftEnter(
+  value: string,
+  selStart: number,
+  selEnd: number
+): FormatEditResult | null {
+  const lineStart = value.lastIndexOf('\n', Math.max(0, selStart - 1)) + 1;
+  const lineUpToCaret = value.slice(lineStart, selStart);
+  const m = lineUpToCaret.match(/^(\s*)(?:[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+\.\s+)/);
+  if (!m) return null;
+  const insert = `\n${m[1]}  `;
+  const next = value.slice(0, selStart) + insert + value.slice(selEnd);
+  const pos = selStart + insert.length;
+  return { value: next, selStart: pos, selEnd: pos };
+}
+
+/**
+ * Indents or outdents list lines on Tab / Shift+Tab with automatic section-aware
+ * ordered-list renumbering (Obsidian-style: `2.` indented under `1.` becomes `  1.`
+ * and following `3.` becomes `2.`, and vice versa on Shift+Tab).
  */
 export function handleSmartListTab(
   value: string,
@@ -1176,23 +1510,48 @@ export function handleSmartListTab(
   const isListBlock = lines.some((l) => /^\s*([-*+]|\d+\.)\s+/.test(l));
   if (!isListBlock) return null;
 
+  const allLinesBefore = value.slice(0, lineStart).split('\n');
+  const firstLineIdx = lineStart === 0 ? 0 : allLinesBefore.length - 1;
+
+  // Prevent over-indenting a single list item more than 1 level deeper than its predecessor
+  let maxIndentW: number | null = null;
+  if (!outdent && lines.length === 1 && firstLineIdx > 0) {
+    const fullLines = value.split('\n');
+    for (let i = firstLineIdx - 1; i >= 0; i--) {
+      const prev = fullLines[i];
+      if (prev.trim() === '') continue;
+      if (/^\s*(?:[-*+]|\d+\.)\s+/.test(prev) || parseOrderedLine(prev) !== null) {
+        const prevWs = prev.match(/^(\s*)/)?.[1] ?? '';
+        maxIndentW = listIndentWidth(prevWs) + 2;
+      }
+      break;
+    }
+  }
+
   const transformed = lines.map((line) => {
     if (outdent) {
       if (line.startsWith('  ')) return line.slice(2);
       if (line.startsWith('\t')) return line.slice(1);
+      if (line.startsWith(' ')) return line.slice(1);
       return line;
+    }
+    if (maxIndentW !== null) {
+      const curWs = line.match(/^(\s*)/)?.[1] ?? '';
+      if (listIndentWidth(curWs) >= maxIndentW) {
+        return line;
+      }
     }
     return `  ${line}`;
   });
   const nextBlock = transformed.join('\n');
   if (nextBlock === block) return null;
-  const next = value.slice(0, lineStart) + nextBlock + value.slice(lineEnd);
+  const rawNext = value.slice(0, lineStart) + nextBlock + value.slice(lineEnd);
   const delta = nextBlock.length - block.length;
-  return {
-    value: next,
-    selStart: selStart === selEnd ? Math.max(lineStart, selStart + delta) : lineStart,
-    selEnd: selStart === selEnd ? Math.max(lineStart, selEnd + delta) : lineStart + nextBlock.length,
-  };
+  const rawSelStart = selStart === selEnd ? Math.max(lineStart, selStart + delta) : lineStart;
+  const rawSelEnd =
+    selStart === selEnd ? Math.max(lineStart, selEnd + delta) : lineStart + nextBlock.length;
+
+  return renumberOrderedListsWithSelection(rawNext, firstLineIdx + 1, rawSelStart, rawSelEnd);
 }
 
 /**
@@ -1200,6 +1559,7 @@ export function handleSmartListTab(
  * 1. Atomic empty-pair delete: `(|)`, `[|]`, `"|"`, `` `|` ``, `**|**`, `*|*`
  * 2. Smart typography revert: `—|` -> `--`, `…|` -> `...`
  * 3. Prefix unwrap at content start: `- |`, `- [ ] |`, `1. |`, `> |`, `## |`
+ *    (with automatic ordered-list renumbering)
  */
 export function handleSmartBackspace(
   value: string,
@@ -1267,15 +1627,32 @@ export function handleSmartBackspace(
   const blockMatch = beforeOnLine.match(/^(\s*)(?:[-*+]\s+|\d+\.\s+|>\s+|#{1,6}\s+)$/);
   if (blockMatch) {
     const indent = blockMatch[1];
+    const isOrdered = /^\s*\d+\.\s+$/.test(beforeOnLine);
+    const lineNum = value.slice(0, lineStart).split('\n').length;
     // If indented list item, outdent 2 spaces first; else strip the block prefix cleanly
     if (indent.length >= 2 && /^(\s*)(?:[-*+]\s+|\d+\.\s+)$/.test(beforeOnLine)) {
       const nextLineLead = beforeOnLine.slice(2);
       const next = value.slice(0, lineStart) + nextLineLead + value.slice(selStart);
       const pos = lineStart + nextLineLead.length;
-      return { value: next, selStart: pos, selEnd: pos };
+      return isOrdered
+        ? renumberOrderedListsWithSelection(next, lineNum, pos, pos)
+        : { value: next, selStart: pos, selEnd: pos };
     }
     const next = value.slice(0, lineStart) + indent + value.slice(selStart);
     const pos = lineStart + indent.length;
+    if (isOrdered) {
+      const firstPass = renumberOrderedListsWithSelection(next, lineNum, pos, pos);
+      const nextLineCount = firstPass.value.split('\n').length;
+      if (lineNum < nextLineCount) {
+        return renumberOrderedListsWithSelection(
+          firstPass.value,
+          lineNum + 1,
+          firstPass.selStart,
+          firstPass.selEnd
+        );
+      }
+      return firstPass;
+    }
     return { value: next, selStart: pos, selEnd: pos };
   }
 

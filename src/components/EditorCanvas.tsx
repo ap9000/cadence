@@ -81,15 +81,18 @@ import {
   convertHtmlToMarkdown,
   convertTsvToPipeTable,
   cycleFountainLineElement,
+  findNextOrderedNumberInSection,
   handleAutoClosePair,
   handleSmartBackspace,
   handleSmartEnter,
   handleSmartListTab,
   handleSmartPaste,
+  handleSmartShiftEnter,
   handleSmartTypography,
   handleSmartWrapKey,
   moveLinesDown,
   moveLinesUp,
+  renumberOrderedListsWithSelection,
   stripBlockFormat,
   toggleTaskCheckbox,
   type FormatActionId,
@@ -123,6 +126,15 @@ import {
   type PipeTableBlock,
   type TableActionKind,
 } from '../services/tableOps';
+import {
+  applySpellReplacement,
+  createSpellcheckExtension,
+  dismissActiveSpellPill,
+  ignoreAndClearSpellWord,
+  learnAndClearSpellWord,
+  setSpellEnabledEffect,
+  type ActiveSpellPopover,
+} from '../services/spellcheckPlugin';
 
 const MAX_INTERNAL_CLIPBOARD_ENTRIES = 24;
 const recentInternalClipboard = new Set<string>();
@@ -339,6 +351,7 @@ export function EditorCanvas({
   const viewRef = useRef<EditorView | null>(null);
   const stateCacheRef = useRef<Map<string, CachedDocState>>(new Map());
   const placeholderCompartmentRef = useRef<Compartment>(new Compartment());
+  const contentAttrsCompartmentRef = useRef<Compartment>(new Compartment());
   const activeDocPathRef = useRef<string>(docPath);
   const buildExtensionsRef = useRef<((kind: DocKind) => Extension[]) | null>(null);
 
@@ -358,6 +371,7 @@ export function EditorCanvas({
   const [activeFormats, setActiveFormats] = useState<ActiveFormats>(DEFAULT_ACTIVE_FORMATS);
   const [pillPos, setPillPos] = useState<FloatingPillPos | null>(null);
   const [pillMenu, setPillMenu] = useState<'block' | 'align' | 'ai' | null>(null);
+  const [spellPopover, setSpellPopover] = useState<ActiveSpellPopover | null>(null);
   const [whisperToast, setWhisperToast] = useState<{ id: number; label: string } | null>(null);
   const [isPaneFocused, setIsPaneFocused] = useState(!isSecondaryPane);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -1065,9 +1079,9 @@ export function EditorCanvas({
                 }
               }
             }
-            const smart = handleSmartEnter(view.state.doc.toString(), from, to);
-            if (smart) {
-              dispatchFormatEdit(view, smart);
+            const softBreak = handleSmartShiftEnter(view.state.doc.toString(), from, to);
+            if (softBreak) {
+              dispatchFormatEdit(view, softBreak);
               return true;
             }
             view.dispatch({
@@ -1273,6 +1287,36 @@ export function EditorCanvas({
           });
           return true;
         }
+        // Smart section-aware ordered list continuation: typing `1. ` after an existing `1.` item
+        // in the same section (even across detail bullets & a blank line) continues with `2. `,
+        // and inserting `2. ` mid-list renumbers following items automatically.
+        const typedOrdered = beforeCaret.match(/^(\s*)(\d+)\.$/);
+        if (typedOrdered) {
+          const indent = typedOrdered[1];
+          const typedNum = Number(typedOrdered[2]);
+          const docStr = view.state.doc.toString();
+          const fullLines = docStr.split('\n');
+          let indentW = 0;
+          for (const ch of indent) indentW += ch === '\t' ? 2 : 1;
+          const expectedNum = findNextOrderedNumberInSection(
+            fullLines,
+            curLine.number - 1,
+            indentW
+          );
+          if ((typedNum === 1 && expectedNum > 1) || (typedNum === expectedNum && expectedNum > 1)) {
+            const replacement = `${indent}${expectedNum}. `;
+            const rawNext = docStr.slice(0, curLine.from) + replacement + docStr.slice(from);
+            const rawPos = curLine.from + replacement.length;
+            const renumbered = renumberOrderedListsWithSelection(
+              rawNext,
+              curLine.number,
+              rawPos,
+              rawPos
+            );
+            dispatchFormatEdit(view, renumbered);
+            return true;
+          }
+        }
       }
 
       // Collapsed caret: opt-in smart typography (`--` -> `—`, `...` -> `…`)
@@ -1383,6 +1427,36 @@ export function EditorCanvas({
                 userEvent: 'input.paste',
               });
               showWhisperToast('Pasted as Markdown');
+              return true;
+            }
+          }
+        }
+
+        // 5. Smart section-aware renumbering when pasting an ordered list block
+        // (e.g. duplicating `1. The O.C.` + detail bullets below item 1 -> auto-becomes `2. The O.C.`)
+        if (docKindRef.current === 'markdown' && pasted) {
+          const normalized = pasted.replace(/\r\n?/g, '\n');
+          const firstNonEmpty = normalized.split('\n').find((l) => l.trim().length > 0) ?? '';
+          if (/^\s*(?:\*\*|__)?\d+\.\s+/.test(firstNonEmpty)) {
+            const docStr = view.state.doc.toString();
+            const rawNext = docStr.slice(0, from) + normalized + docStr.slice(to);
+            const rawEnd = from + normalized.length;
+            const pasteLineNum = docStr.slice(0, from).split('\n').length;
+            const renumbered = renumberOrderedListsWithSelection(
+              rawNext,
+              pasteLineNum,
+              rawEnd,
+              rawEnd
+            );
+            if (renumbered.value !== rawNext) {
+              event.preventDefault();
+              const diff = computeMinimalDiff(docStr, renumbered.value);
+              view.dispatch({
+                changes: { from: diff.start, to: diff.end, insert: diff.insert },
+                selection: { anchor: renumbered.selEnd },
+                scrollIntoView: true,
+                userEvent: 'input.paste',
+              });
               return true;
             }
           }
@@ -1641,6 +1715,26 @@ export function EditorCanvas({
       }
     });
 
+    const buildEditorContentAttrs = (
+      useNativeOverlay: boolean,
+      enabled: boolean
+    ): Record<string, string> => ({
+      id: isSecondaryPane ? 'cadence-editor-secondary' : 'cadence-editor',
+      spellcheck: !enabled || useNativeOverlay ? 'false' : 'true',
+      autocorrect: !enabled || useNativeOverlay ? 'off' : 'on',
+      autocapitalize: enabled ? 'sentences' : 'off',
+      writingsuggestions: !enabled || useNativeOverlay ? 'false' : 'true',
+      'aria-label': isSecondaryPane ? 'Secondary Writing Canvas Editor' : 'Writing Canvas Editor',
+    });
+
+    const spellcheckExtension = createSpellcheckExtension({
+      getEnabled: () => prefsRef.current.autocorrectSuggestions !== false,
+      getDocKind: () => docKindRef.current,
+      contentAttrsCompartment: contentAttrsCompartmentRef.current,
+      buildContentAttrs: buildEditorContentAttrs,
+      onPopoverChange: setSpellPopover,
+    });
+
     const buildExtensions = (kind: DocKind): Extension[] => [
       history(),
       drawSelection({ cursorBlinkRate: 0 }),
@@ -1650,19 +1744,18 @@ export function EditorCanvas({
       cadenceSearchExtension,
       cadenceFoldingExtension,
       smartTypeExtension,
+      spellcheckExtension,
       formatKeymap,
       keymap.of([...historyKeymap, ...defaultKeymap]),
       smartInputHandler,
       domInteractionHandlers,
       EditorView.lineWrapping,
       EditorView.scrollMargins.of(() => ({ top: 72, bottom: 96 })),
-      EditorView.contentAttributes.of({
-        id: isSecondaryPane ? 'cadence-editor-secondary' : 'cadence-editor',
-        spellcheck: 'true',
-        autocorrect: 'on',
-        autocapitalize: 'sentences',
-        'aria-label': isSecondaryPane ? 'Secondary Writing Canvas Editor' : 'Writing Canvas Editor',
-      }),
+      contentAttrsCompartmentRef.current.of(
+        EditorView.contentAttributes.of(
+          buildEditorContentAttrs(false, prefsRef.current.autocorrectSuggestions !== false)
+        )
+      ),
       placeholderCompartmentRef.current.of(cmPlaceholder(getPlaceholderText(kind))),
       livePreviewPlugin,
       updateListener,
@@ -1853,6 +1946,7 @@ export function EditorCanvas({
         placeholderCompartmentRef.current.reconfigure(
           cmPlaceholder(getPlaceholderText(docKind))
         ),
+        setSpellEnabledEffect.of(effectivePrefs.autocorrectSuggestions !== false),
       ],
     });
   }, [
@@ -2600,6 +2694,122 @@ export function EditorCanvas({
             </div>
           </div>
         )}
+
+        {/* Native macOS NSSpellChecker Inline Autocorrect Pill & Click-to-Fix Popover */}
+        {spellPopover &&
+          !hasSelection &&
+          !pendingDiff &&
+          !inlineAiOpen &&
+          templatePickerLine === null && (
+            <div
+              className={`spell-autocorrect-pill is-${spellPopover.mode} ${spellPopover.above ? 'is-above' : 'is-below'}`}
+              role="dialog"
+              aria-label="Spelling suggestion"
+              style={{
+                left: `${spellPopover.x}px`,
+                top: `${spellPopover.y}px`,
+              }}
+              onMouseDown={keepEditorFocus}
+            >
+              {spellPopover.mode === 'autocorrect' && spellPopover.primarySuggestion ? (
+                <>
+                  <button
+                    type="button"
+                    className={`spell-pill-accept ${spellPopover.canSpaceAccept ? 'is-confident' : ''}`}
+                    onMouseDown={keepEditorFocus}
+                    onClick={() => {
+                      const view = viewRef.current;
+                      if (view && spellPopover.primarySuggestion) {
+                        applySpellReplacement(view, spellPopover.issue, spellPopover.primarySuggestion, false);
+                        view.focus();
+                      }
+                    }}
+                    title={
+                      spellPopover.canSpaceAccept
+                        ? 'Accept correction (Space, Tab, or click)'
+                        : 'Accept suggestion (Tab or click)'
+                    }
+                  >
+                    {spellPopover.primarySuggestion}
+                  </button>
+                  <span className="spell-pill-sep" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className="spell-pill-dismiss"
+                    onMouseDown={keepEditorFocus}
+                    onClick={() => {
+                      const view = viewRef.current;
+                      if (view) {
+                        dismissActiveSpellPill(view, spellPopover.issue);
+                        view.focus();
+                      }
+                    }}
+                    title="Dismiss suggestion (Esc)"
+                    aria-label="Dismiss suggestion"
+                  >
+                    <X size={11} strokeWidth={2.2} />
+                  </button>
+                </>
+              ) : (
+                <>
+                  {spellPopover.issue.guesses.length > 0 ? (
+                    spellPopover.issue.guesses.slice(0, 3).map((guess, idx) => (
+                      <button
+                        key={guess}
+                        type="button"
+                        className={`spell-pill-accept ${idx === 0 ? 'is-primary' : ''}`}
+                        onMouseDown={keepEditorFocus}
+                        onClick={() => {
+                          const view = viewRef.current;
+                          if (view) {
+                            applySpellReplacement(view, spellPopover.issue, guess, false);
+                            view.focus();
+                          }
+                        }}
+                        title={`Replace "${spellPopover.issue.word}" with "${guess}"`}
+                      >
+                        {guess}
+                      </button>
+                    ))
+                  ) : (
+                    <span className="spell-pill-empty">No suggestions</span>
+                  )}
+                  <span className="spell-pill-sep" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className="spell-pill-meta"
+                    onMouseDown={keepEditorFocus}
+                    onClick={() => {
+                      const view = viewRef.current;
+                      if (view) {
+                        learnAndClearSpellWord(view, spellPopover.issue.word);
+                        showWhisperToast(`Learned “${spellPopover.issue.word}”`);
+                        view.focus();
+                      }
+                    }}
+                    title={`Add "${spellPopover.issue.word}" to your macOS dictionary`}
+                  >
+                    Learn
+                  </button>
+                  <button
+                    type="button"
+                    className="spell-pill-meta"
+                    onMouseDown={keepEditorFocus}
+                    onClick={() => {
+                      const view = viewRef.current;
+                      if (view) {
+                        ignoreAndClearSpellWord(view, spellPopover.issue.word);
+                        view.focus();
+                      }
+                    }}
+                    title={`Ignore "${spellPopover.issue.word}" in this session`}
+                  >
+                    Ignore
+                  </button>
+                </>
+              )}
+            </div>
+          )}
 
         {/* Rich, Balanced Floating Selection Pill */}
         {hasSelection && !pendingDiff && (

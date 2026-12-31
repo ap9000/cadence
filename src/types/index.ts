@@ -208,6 +208,7 @@ export interface AppPreferences {
   liveFountainLayout?: boolean;
   includeNonPrintingFountain?: boolean;
   smartTypography?: boolean;
+  autocorrectSuggestions?: boolean;
   posToggles?: PosToggles;
   writingGoalWords?: number;
   targetRuntimeSec?: number;

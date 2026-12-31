@@ -347,6 +347,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   liveFountainLayout: true,
   includeNonPrintingFountain: false,
   smartTypography: false,
+  autocorrectSuggestions: true,
   showFrontmatterBar: true,
   wikilinkHoverPreview: true,
   dailyTaskCarryover: true,
