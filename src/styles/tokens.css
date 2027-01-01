@@ -321,3 +321,441 @@
 
   --shadow-popover: 0 20px 48px rgba(0, 0, 0, 0.68), 0 1px 2px rgba(0, 0, 0, 0.42);
 }
+
+/* 5. Sepia — Warm Book-Page Parchment with deep espresso ink & burnt sienna accent */
+:root[data-theme='sepia'] {
+  color-scheme: light;
+  --bg-canvas: #f5efe2;
+  --bg-surface: #ede5d4;
+  --bg-sidebar: #ede5d4;
+  --bg-elevated: #faf6ec;
+  --bg-hover: rgba(43, 33, 24, 0.05);
+  --bg-active: rgba(43, 33, 24, 0.09);
+  --bg-selection: rgba(184, 93, 43, 0.16);
+
+  --ink-primary: #2b2118;
+  --ink-secondary: #5a4a3c;
+  --ink-muted: #766454;
+  --ink-faint: #c4b7a3;
+  --ink-syntax: #9f8f7b;
+
+  --border-hairline: rgba(43, 33, 24, 0.085);
+  --border-strong: rgba(43, 33, 24, 0.165);
+
+  --accent: #2b2118;
+  --accent-soft: rgba(43, 33, 24, 0.07);
+  --accent-ink: #f5efe2;
+  --accent-highlight: #b85d2b;
+  --accent-highlight-soft: rgba(184, 93, 43, 0.12);
+  --accent-sage: #387250;
+  --accent-rust: #a6432b;
+  --caret-color: #b85d2b;
+  --focus-ring: rgba(184, 93, 43, 0.55);
+
+  --syn-noun: #4b5d66;
+  --syn-verb: #355773;
+  --syn-adj: #7d582e;
+  --syn-adv: #80414d;
+  --syn-conj: #3d694f;
+  --syn-prep: #695070;
+  --syn-issue-bg: rgba(168, 86, 46, 0.11);
+  --syn-issue-line: #a8562e;
+  --syn-script-heading: #2b2118;
+  --syn-script-cue: #47586b;
+
+  --ai-gutter: #988673;
+  --authorship-ai: #988673;
+  --paste-gutter: #bd833a;
+  --revision-star: #b85d2b;
+
+  --cue-visual: #2f5b7d;
+  --cue-visual-bg: rgba(47, 91, 125, 0.1);
+  --cue-broll: #8a5524;
+  --cue-broll-bg: rgba(138, 85, 36, 0.1);
+  --cue-sfx: #2f6954;
+  --cue-sfx-bg: rgba(47, 105, 84, 0.1);
+  --cue-gfx: #654b7e;
+  --cue-gfx-bg: rgba(101, 75, 126, 0.1);
+  --cue-music: #83455c;
+  --cue-music-bg: rgba(131, 69, 92, 0.1);
+  --cue-pause: #64584b;
+  --cue-pause-bg: rgba(100, 88, 75, 0.1);
+
+  --callout-note: #385e85;
+  --callout-tip: #2f6a50;
+  --callout-important: #684980;
+  --callout-warning: #966022;
+  --callout-caution: #99392e;
+
+  --diff-add-bg: rgba(45, 118, 72, 0.115);
+  --diff-add-ink: #225c39;
+  --diff-del-bg: rgba(166, 58, 44, 0.105);
+  --diff-del-ink: #8a3126;
+
+  --shadow-popover: 0 12px 32px rgba(43, 33, 24, 0.11), 0 1px 2px rgba(43, 33, 24, 0.06);
+}
+
+/* 6. Matcha (sage) — Quiet Botanical Linen with deep forest ink & pine accent */
+:root[data-theme='sage'] {
+  color-scheme: light;
+  --bg-canvas: #f2f5f1;
+  --bg-surface: #e8eee7;
+  --bg-sidebar: #e8eee7;
+  --bg-elevated: #f8faf7;
+  --bg-hover: rgba(28, 39, 32, 0.048);
+  --bg-active: rgba(28, 39, 32, 0.085);
+  --bg-selection: rgba(46, 122, 86, 0.15);
+
+  --ink-primary: #1c2720;
+  --ink-secondary: #435449;
+  --ink-muted: #5d6f63;
+  --ink-faint: #b3c1b7;
+  --ink-syntax: #889b8e;
+
+  --border-hairline: rgba(28, 39, 32, 0.078);
+  --border-strong: rgba(28, 39, 32, 0.155);
+
+  --accent: #1c2720;
+  --accent-soft: rgba(28, 39, 32, 0.068);
+  --accent-ink: #f2f5f1;
+  --accent-highlight: #2e7a56;
+  --accent-highlight-soft: rgba(46, 122, 86, 0.115);
+  --accent-sage: #2b7552;
+  --accent-rust: #b44a38;
+  --caret-color: #2e7a56;
+  --focus-ring: rgba(46, 122, 86, 0.52);
+
+  --syn-noun: #3c5b63;
+  --syn-verb: #2c577a;
+  --syn-adj: #725934;
+  --syn-adv: #7a4254;
+  --syn-conj: #2d6a4c;
+  --syn-prep: #5f4f74;
+  --syn-issue-bg: rgba(176, 82, 52, 0.095);
+  --syn-issue-line: #b05234;
+  --syn-script-heading: #1c2720;
+  --syn-script-cue: #385869;
+
+  --ai-gutter: #7f9486;
+  --authorship-ai: #7f9486;
+  --paste-gutter: #ba843c;
+  --revision-star: #2e7a56;
+
+  --cue-visual: #2b5c80;
+  --cue-visual-bg: rgba(43, 92, 128, 0.09);
+  --cue-broll: #825629;
+  --cue-broll-bg: rgba(130, 86, 41, 0.095);
+  --cue-sfx: #286a52;
+  --cue-sfx-bg: rgba(40, 106, 82, 0.095);
+  --cue-gfx: #5f4a80;
+  --cue-gfx-bg: rgba(95, 74, 128, 0.09);
+  --cue-music: #7f435d;
+  --cue-music-bg: rgba(127, 67, 93, 0.09);
+  --cue-pause: #55645a;
+  --cue-pause-bg: rgba(85, 100, 90, 0.09);
+
+  --callout-note: #325e88;
+  --callout-tip: #286b4e;
+  --callout-important: #614984;
+  --callout-warning: #8f6024;
+  --callout-caution: #963a32;
+
+  --diff-add-bg: rgba(40, 120, 74, 0.11);
+  --diff-add-ink: #1d5b39;
+  --diff-del-bg: rgba(170, 58, 48, 0.095);
+  --diff-del-ink: #8a2f28;
+
+  --shadow-popover: 0 12px 32px rgba(20, 32, 24, 0.09), 0 1px 2px rgba(20, 32, 24, 0.05);
+}
+
+/* 7. Dawn (rose-dawn) — Rosé Pine Dawn inspired warm ivory with plum ink & rose accent */
+:root[data-theme='rose-dawn'] {
+  color-scheme: light;
+  --bg-canvas: #faf4ed;
+  --bg-surface: #f2e9e1;
+  --bg-sidebar: #f2e9e1;
+  --bg-elevated: #fffaf3;
+  --bg-hover: rgba(46, 41, 64, 0.048);
+  --bg-active: rgba(46, 41, 64, 0.085);
+  --bg-selection: rgba(180, 99, 122, 0.16);
+
+  --ink-primary: #2e2940;
+  --ink-secondary: #575279;
+  --ink-muted: #797593;
+  --ink-faint: #c9c1ce;
+  --ink-syntax: #9893a5;
+
+  --border-hairline: rgba(46, 41, 64, 0.078);
+  --border-strong: rgba(46, 41, 64, 0.155);
+
+  --accent: #2e2940;
+  --accent-soft: rgba(46, 41, 64, 0.068);
+  --accent-ink: #faf4ed;
+  --accent-highlight: #b4637a;
+  --accent-highlight-soft: rgba(180, 99, 122, 0.12);
+  --accent-sage: #286983;
+  --accent-rust: #b4637a;
+  --caret-color: #b4637a;
+  --focus-ring: rgba(180, 99, 122, 0.52);
+
+  --syn-noun: #286983;
+  --syn-verb: #56949f;
+  --syn-adj: #c4842f;
+  --syn-adv: #b4637a;
+  --syn-conj: #3b7063;
+  --syn-prep: #7c5c99;
+  --syn-issue-bg: rgba(180, 99, 122, 0.11);
+  --syn-issue-line: #b4637a;
+  --syn-script-heading: #2e2940;
+  --syn-script-cue: #286983;
+
+  --ai-gutter: #9893a5;
+  --authorship-ai: #9893a5;
+  --paste-gutter: #c4842f;
+  --revision-star: #b4637a;
+
+  --cue-visual: #286983;
+  --cue-visual-bg: rgba(40, 105, 131, 0.095);
+  --cue-broll: #b57628;
+  --cue-broll-bg: rgba(181, 118, 40, 0.1);
+  --cue-sfx: #327468;
+  --cue-sfx-bg: rgba(50, 116, 104, 0.095);
+  --cue-gfx: #7c5c99;
+  --cue-gfx-bg: rgba(124, 92, 153, 0.095);
+  --cue-music: #b4637a;
+  --cue-music-bg: rgba(180, 99, 122, 0.1);
+  --cue-pause: #6e6a86;
+  --cue-pause-bg: rgba(110, 106, 134, 0.095);
+
+  --callout-note: #286983;
+  --callout-tip: #387568;
+  --callout-important: #7c5c99;
+  --callout-warning: #b57628;
+  --callout-caution: #b44760;
+
+  --diff-add-bg: rgba(48, 124, 98, 0.11);
+  --diff-add-ink: #1f5f4d;
+  --diff-del-bg: rgba(180, 72, 96, 0.105);
+  --diff-del-ink: #943049;
+
+  --shadow-popover: 0 12px 32px rgba(46, 41, 64, 0.095), 0 1px 2px rgba(46, 41, 64, 0.055);
+}
+
+/* 8. Nord — Polar Slate Blue with crisp snow ink & frost cyan accent */
+:root[data-theme='nord'] {
+  color-scheme: dark;
+  --bg-canvas: #232833;
+  --bg-surface: #1d212b;
+  --bg-sidebar: #1d212b;
+  --bg-elevated: #2b313f;
+  --bg-hover: rgba(229, 233, 240, 0.055);
+  --bg-active: rgba(229, 233, 240, 0.1);
+  --bg-selection: rgba(136, 192, 208, 0.24);
+
+  --ink-primary: #e5e9f0;
+  --ink-secondary: #b9c3d4;
+  --ink-muted: #8f9bb0;
+  --ink-faint: #454f63;
+  --ink-syntax: #6c7a94;
+
+  --border-hairline: rgba(229, 233, 240, 0.08);
+  --border-strong: rgba(229, 233, 240, 0.16);
+
+  --accent: #e5e9f0;
+  --accent-soft: rgba(229, 233, 240, 0.09);
+  --accent-ink: #1d212b;
+  --accent-highlight: #88c0d0;
+  --accent-highlight-soft: rgba(136, 192, 208, 0.17);
+  --accent-sage: #a3be8c;
+  --accent-rust: #d08770;
+  --caret-color: #88c0d0;
+  --focus-ring: rgba(136, 192, 208, 0.6);
+
+  --syn-noun: #8fbcbb;
+  --syn-verb: #81a1c1;
+  --syn-adj: #ebcb8b;
+  --syn-adv: #d08770;
+  --syn-conj: #a3be8c;
+  --syn-prep: #b48ead;
+  --syn-issue-bg: rgba(208, 135, 112, 0.15);
+  --syn-issue-line: #d08770;
+  --syn-script-heading: #eceff4;
+  --syn-script-cue: #88c0d0;
+
+  --ai-gutter: #7b88a1;
+  --authorship-ai: #7b88a1;
+  --paste-gutter: #ebcb8b;
+  --revision-star: #88c0d0;
+
+  --cue-visual: #88c0d0;
+  --cue-visual-bg: rgba(136, 192, 208, 0.14);
+  --cue-broll: #ebcb8b;
+  --cue-broll-bg: rgba(235, 203, 139, 0.14);
+  --cue-sfx: #a3be8c;
+  --cue-sfx-bg: rgba(163, 190, 140, 0.14);
+  --cue-gfx: #b48ead;
+  --cue-gfx-bg: rgba(180, 142, 173, 0.14);
+  --cue-music: #d69bb0;
+  --cue-music-bg: rgba(214, 155, 176, 0.14);
+  --cue-pause: #9aa7bd;
+  --cue-pause-bg: rgba(154, 167, 189, 0.14);
+
+  --callout-note: #81a1c1;
+  --callout-tip: #a3be8c;
+  --callout-important: #b48ead;
+  --callout-warning: #ebcb8b;
+  --callout-caution: #bf616a;
+
+  --diff-add-bg: rgba(163, 190, 140, 0.15);
+  --diff-add-ink: #b8d1a2;
+  --diff-del-bg: rgba(191, 97, 106, 0.18);
+  --diff-del-ink: #e0969d;
+
+  --shadow-popover: 0 18px 44px rgba(10, 14, 22, 0.56), 0 1px 2px rgba(10, 14, 22, 0.36);
+}
+
+/* 9. Pine (forest) — Deep Nocturnal Spruce with warm mist ink & soft emerald accent */
+:root[data-theme='forest'] {
+  color-scheme: dark;
+  --bg-canvas: #131b18;
+  --bg-surface: #0e1512;
+  --bg-sidebar: #0e1512;
+  --bg-elevated: #1a2420;
+  --bg-hover: rgba(226, 234, 228, 0.052);
+  --bg-active: rgba(226, 234, 228, 0.095);
+  --bg-selection: rgba(110, 194, 151, 0.24);
+
+  --ink-primary: #e2eae4;
+  --ink-secondary: #aebdb2;
+  --ink-muted: #84968a;
+  --ink-faint: #37473e;
+  --ink-syntax: #607568;
+
+  --border-hairline: rgba(226, 234, 228, 0.075);
+  --border-strong: rgba(226, 234, 228, 0.15);
+
+  --accent: #e2eae4;
+  --accent-soft: rgba(226, 234, 228, 0.088);
+  --accent-ink: #0e1512;
+  --accent-highlight: #6ec297;
+  --accent-highlight-soft: rgba(110, 194, 151, 0.16);
+  --accent-sage: #78cc9f;
+  --accent-rust: #df8973;
+  --caret-color: #6ec297;
+  --focus-ring: rgba(110, 194, 151, 0.6);
+
+  --syn-noun: #88b8ba;
+  --syn-verb: #7db0d4;
+  --syn-adj: #ccb07c;
+  --syn-adv: #cf8f9d;
+  --syn-conj: #74c298;
+  --syn-prep: #ac99c4;
+  --syn-issue-bg: rgba(212, 132, 96, 0.15);
+  --syn-issue-line: #d48460;
+  --syn-script-heading: #ebf2ed;
+  --syn-script-cue: #84b5a3;
+
+  --ai-gutter: #6f8578;
+  --authorship-ai: #6f8578;
+  --paste-gutter: #d4a35d;
+  --revision-star: #6ec297;
+
+  --cue-visual: #82b5d4;
+  --cue-visual-bg: rgba(130, 181, 212, 0.13);
+  --cue-broll: #d4a96c;
+  --cue-broll-bg: rgba(212, 169, 108, 0.14);
+  --cue-sfx: #73c49d;
+  --cue-sfx-bg: rgba(115, 196, 157, 0.14);
+  --cue-gfx: #b098d2;
+  --cue-gfx-bg: rgba(176, 152, 210, 0.13);
+  --cue-music: #d293ad;
+  --cue-music-bg: rgba(210, 147, 173, 0.13);
+  --cue-pause: #92a699;
+  --cue-pause-bg: rgba(146, 166, 153, 0.13);
+
+  --callout-note: #7db0d6;
+  --callout-tip: #6ec297;
+  --callout-important: #ac94cf;
+  --callout-warning: #d6a863;
+  --callout-caution: #db827a;
+
+  --diff-add-bg: rgba(110, 194, 151, 0.15);
+  --diff-add-ink: #95dbb6;
+  --diff-del-bg: rgba(214, 98, 86, 0.16);
+  --diff-del-ink: #ea9d95;
+
+  --shadow-popover: 0 18px 44px rgba(4, 10, 7, 0.62), 0 1px 2px rgba(4, 10, 7, 0.38);
+}
+
+/* 10. Espresso — Warm Dark Cocoa with cream parchment ink & burnished gold accent */
+:root[data-theme='espresso'] {
+  color-scheme: dark;
+  --bg-canvas: #1c1714;
+  --bg-surface: #15110f;
+  --bg-sidebar: #15110f;
+  --bg-elevated: #251f1b;
+  --bg-hover: rgba(237, 227, 213, 0.052);
+  --bg-active: rgba(237, 227, 213, 0.095);
+  --bg-selection: rgba(217, 155, 82, 0.24);
+
+  --ink-primary: #ede3d5;
+  --ink-secondary: #bfb2a2;
+  --ink-muted: #988b7b;
+  --ink-faint: #4a3f37;
+  --ink-syntax: #786a5c;
+
+  --border-hairline: rgba(237, 227, 213, 0.078);
+  --border-strong: rgba(237, 227, 213, 0.155);
+
+  --accent: #ede3d5;
+  --accent-soft: rgba(237, 227, 213, 0.088);
+  --accent-ink: #15110f;
+  --accent-highlight: #d99b52;
+  --accent-highlight-soft: rgba(217, 155, 82, 0.17);
+  --accent-sage: #87bf93;
+  --accent-rust: #e0826b;
+  --caret-color: #d99b52;
+  --focus-ring: rgba(217, 155, 82, 0.62);
+
+  --syn-noun: #97b5bf;
+  --syn-verb: #8cb0d4;
+  --syn-adj: #d9a966;
+  --syn-adv: #d18d99;
+  --syn-conj: #89ba95;
+  --syn-prep: #b89cc2;
+  --syn-issue-bg: rgba(217, 134, 88, 0.15);
+  --syn-issue-line: #d98658;
+  --syn-script-heading: #f5ece0;
+  --syn-script-cue: #c7a982;
+
+  --ai-gutter: #87786a;
+  --authorship-ai: #87786a;
+  --paste-gutter: #d99b52;
+  --revision-star: #d99b52;
+
+  --cue-visual: #8eb4d6;
+  --cue-visual-bg: rgba(142, 180, 214, 0.13);
+  --cue-broll: #d9a25f;
+  --cue-broll-bg: rgba(217, 162, 95, 0.15);
+  --cue-sfx: #83bf9f;
+  --cue-sfx-bg: rgba(131, 191, 159, 0.13);
+  --cue-gfx: #b89bd1;
+  --cue-gfx-bg: rgba(184, 155, 209, 0.13);
+  --cue-music: #d694ac;
+  --cue-music-bg: rgba(214, 148, 172, 0.13);
+  --cue-pause: #a89b8d;
+  --cue-pause-bg: rgba(168, 155, 141, 0.13);
+
+  --callout-note: #84aed6;
+  --callout-tip: #83bd98;
+  --callout-important: #b496ce;
+  --callout-warning: #d9a459;
+  --callout-caution: #de8176;
+
+  --diff-add-bg: rgba(114, 184, 132, 0.15);
+  --diff-add-ink: #a2d9b1;
+  --diff-del-bg: rgba(214, 98, 84, 0.16);
+  --diff-del-ink: #eb9d94;
+
+  --shadow-popover: 0 18px 44px rgba(10, 6, 4, 0.62), 0 1px 2px rgba(10, 6, 4, 0.38);
+}

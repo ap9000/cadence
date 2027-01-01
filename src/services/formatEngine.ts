@@ -380,11 +380,12 @@ interface ParsedOrderedLine {
 }
 
 /**
- * Matches standard Markdown ordered items (`1. Item`) AND bolded numbered items (`**1. Item**`)
- * so mixed or templated sections still continue numbering intelligently.
+ * Matches standard Markdown ordered items (`1. Item`), bolded numbered items
+ * (`**1. Item**`, `**1.Item**`, `**1.** Item`), and tight numbered items (`2.CSGO`
+ * where a letter follows the dot) while never matching decimals like `3.14`.
  */
 function parseOrderedLine(line: string): ParsedOrderedLine | null {
-  const plain = line.match(/^(\s*)(\d+)(\.\s+.*)$/);
+  const plain = line.match(/^(\s*)(\d+)(\.(?:\s+.*|[A-Za-z].*))$/);
   if (plain) {
     return {
       indent: plain[1],
@@ -395,7 +396,7 @@ function parseOrderedLine(line: string): ParsedOrderedLine | null {
       rest: plain[3],
     };
   }
-  const bolded = line.match(/^(\s*)(\*\*|__)(\d+)(\.\s+.*)$/);
+  const bolded = line.match(/^(\s*)(\*\*|__)(\d+)(\.(?:(?:\*\*|__)(?:\s+.*|[A-Za-z].*)|\s+.*|[A-Za-z].*))$/);
   if (bolded) {
     return {
       indent: bolded[1],
@@ -638,7 +639,11 @@ export function renumberOrderedListsWithSelection(
       for (const k of counters.keys()) {
         if (k > ol.indentW) counters.delete(k);
       }
-      const nextNum = (counters.get(ol.indentW) ?? 0) + 1;
+      const hasCounter = counters.has(ol.indentW);
+      const nextNum =
+        !hasCounter && ol.indentW === 0 && i < pivot && ol.num > 1
+          ? ol.num
+          : (counters.get(ol.indentW) ?? 0) + 1;
       counters.set(ol.indentW, nextNum);
       const nextNumStr = String(nextNum);
       if (nextNumStr !== ol.numStr) {
@@ -1494,9 +1499,106 @@ export function handleSmartShiftEnter(
 }
 
 /**
+ * Finds the most recent ordered list number at `targetIndentW` above `beforeLineIdx`
+ * within the current section (spanning detail bullets, indented continuations, and
+ * single blank lines; stopping at headings, dividers, plain prose, or 2+ blank lines).
+ * Returns `null` if no enclosing ordered item exists at `targetIndentW`.
+ */
+function findEnclosingOrderedNumAtIndent(
+  lines: string[],
+  beforeLineIdx: number,
+  targetIndentW: number
+): number | null {
+  let blankRun = 0;
+  for (let i = beforeLineIdx - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line.trim() === '') {
+      blankRun++;
+      if (blankRun >= 2) break;
+      continue;
+    }
+    blankRun = 0;
+    if (SECTION_BREAK_LINE_RE.test(line)) break;
+
+    const ol = parseOrderedLine(line);
+    if (ol) {
+      if (ol.indentW === targetIndentW) return ol.num;
+      if (ol.indentW < targetIndentW) return null;
+      continue;
+    }
+
+    if (/^\s*[-*+]\s+/.test(line) || /^\s{2,}\S/.test(line)) {
+      continue;
+    }
+
+    break;
+  }
+  return null;
+}
+
+/**
+ * Checks whether previous sibling ordered items at `parentIndentW` in the current section
+ * used bullet sub-items (rather than nested ordered sub-items). Returns the bullet marker
+ * (e.g. `'-'`) when a repeating bullet-under-numbered pattern is detected, or `null`.
+ */
+function findSectionSubBulletMarker(
+  lines: string[],
+  beforeLineIdx: number,
+  parentIndentW: number
+): string | null {
+  let blankRun = 0;
+  let seenOrderedAtParent = 0;
+  let bulletMarker: string | null = null;
+
+  for (let i = beforeLineIdx - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line.trim() === '') {
+      blankRun++;
+      if (blankRun >= 2) break;
+      continue;
+    }
+    blankRun = 0;
+    if (SECTION_BREAK_LINE_RE.test(line)) break;
+
+    const ol = parseOrderedLine(line);
+    if (ol) {
+      if (ol.indentW > parentIndentW) {
+        // Previous items use nested ordered sub-lists, not bullets
+        return null;
+      }
+      if (ol.indentW === parentIndentW) {
+        seenOrderedAtParent++;
+        if (bulletMarker) return bulletMarker;
+        if (seenOrderedAtParent >= 2) return null;
+        continue;
+      }
+      break;
+    }
+
+    const ul = line.match(/^(\s*)([-*+])\s+(?!\[[ xX]\]\s+)/);
+    if (ul) {
+      const w = listIndentWidth(ul[1]);
+      if (w >= parentIndentW) {
+        bulletMarker = ul[2];
+        continue;
+      }
+      break;
+    }
+
+    if (/^\s{2,}\S/.test(line)) continue;
+    break;
+  }
+
+  return null;
+}
+
+/**
  * Indents or outdents list lines on Tab / Shift+Tab with automatic section-aware
- * ordered-list renumbering (Obsidian-style: `2.` indented under `1.` becomes `  1.`
- * and following `3.` becomes `2.`, and vice versa on Shift+Tab).
+ * ordered-list renumbering (Obsidian/Bear-style):
+ * - Tab on `2.` under `1.` -> `  1.` (or `  - ` on an empty item when sibling ordered items use bullet details).
+ * - Shift+Tab on an indented bullet under `2. ...` -> outdents and adopts parent ordered style (`3. `).
+ * - Shift+Tab on an unindented detail bullet (`- `) under `2. ...` / `**2.CSGO**` -> promotes to `3. `.
+ * - Shift+Tab on an empty top-level list item with no ordered parent -> exits the list cleanly.
  */
 export function handleSmartListTab(
   value: string,
@@ -1512,11 +1614,123 @@ export function handleSmartListTab(
 
   const allLinesBefore = value.slice(0, lineStart).split('\n');
   const firstLineIdx = lineStart === 0 ? 0 : allLinesBefore.length - 1;
+  const fullLines = value.split('\n');
+
+  const finalizeSingleLine = (nextLine: string, renumberFollowing = false): FormatEditResult => {
+    const rawNext = value.slice(0, lineStart) + nextLine + value.slice(lineEnd);
+    const delta = nextLine.length - block.length;
+    const rawSelStart = selStart === selEnd ? Math.max(lineStart, selStart + delta) : lineStart;
+    const rawSelEnd =
+      selStart === selEnd ? Math.max(lineStart, selEnd + delta) : lineStart + nextLine.length;
+    const firstPass = renumberOrderedListsWithSelection(
+      rawNext,
+      firstLineIdx + 1,
+      rawSelStart,
+      rawSelEnd
+    );
+    if (renumberFollowing && firstLineIdx + 2 <= firstPass.value.split('\n').length) {
+      return renumberOrderedListsWithSelection(
+        firstPass.value,
+        firstLineIdx + 2,
+        firstPass.selStart,
+        firstPass.selEnd
+      );
+    }
+    return firstPass;
+  };
+
+  // Single-line smart Shift+Tab (outdent + parent style adoption / detail-bullet promotion / clean exit)
+  if (outdent && lines.length === 1) {
+    const line = lines[0];
+    const taskMatch = line.match(/^(\s*)([-*+])\s+(\[[ xX]\])\s+(.*)$/);
+    const bulletMatch = !taskMatch ? line.match(/^(\s*)([-*+])\s+(.*)$/) : null;
+    const orderedMatch = !taskMatch && !bulletMatch ? line.match(/^(\s*)(\d+)\.\s+(.*)$/) : null;
+
+    if (taskMatch || bulletMatch) {
+      const indent = (taskMatch ? taskMatch[1] : bulletMatch![1]) ?? '';
+      const body = (taskMatch ? taskMatch[4] : bulletMatch![3]) ?? '';
+      const isEmpty = body.trim() === '';
+
+      if (indent.length > 0) {
+        const outdentedIndent = indent.startsWith('\t')
+          ? indent.slice(1)
+          : indent.length >= 2
+            ? indent.slice(2)
+            : '';
+        const parentPrefix = findParentListPrefixAtIndent(fullLines, firstLineIdx, outdentedIndent);
+        if (parentPrefix && (/^\s*\d+\.\s+$/.test(parentPrefix) || isEmpty)) {
+          return finalizeSingleLine(`${parentPrefix}${body}`);
+        }
+        const stripped = line.startsWith('  ')
+          ? line.slice(2)
+          : line.startsWith('\t')
+            ? line.slice(1)
+            : line.slice(1);
+        return finalizeSingleLine(stripped);
+      }
+
+      // Unindented (indent 0) bullet/task: if it sits under a numbered item in the same section
+      // (e.g. `**2.CSGO**` followed by `- Maker:`), Shift+Tab promotes to the next number (`3. `).
+      const enclosingOrdered = findEnclosingOrderedNumAtIndent(fullLines, firstLineIdx, 0);
+      if (enclosingOrdered !== null) {
+        return finalizeSingleLine(`${enclosingOrdered + 1}. ${body}`);
+      }
+
+      // No ordered parent above: Shift+Tab on an empty top-level bullet exits the list cleanly.
+      if (isEmpty) {
+        return finalizeSingleLine('');
+      }
+
+      return null;
+    }
+
+    if (orderedMatch) {
+      const [, indent, , body] = orderedMatch;
+      const isEmpty = body.trim() === '';
+      if (indent.length > 0) {
+        const outdentedIndent = indent.startsWith('\t')
+          ? indent.slice(1)
+          : indent.length >= 2
+            ? indent.slice(2)
+            : '';
+        const parentPrefix = findParentListPrefixAtIndent(fullLines, firstLineIdx, outdentedIndent);
+        if (isEmpty && parentPrefix && !/^\s*\d+\.\s+$/.test(parentPrefix)) {
+          return finalizeSingleLine(`${parentPrefix}${body}`, true);
+        }
+        const stripped = line.startsWith('  ')
+          ? line.slice(2)
+          : line.startsWith('\t')
+            ? line.slice(1)
+            : line.slice(1);
+        return finalizeSingleLine(stripped);
+      }
+
+      // Shift+Tab on an empty top-level ordered item (`3. |`) exits the list cleanly
+      if (isEmpty) {
+        return finalizeSingleLine('', true);
+      }
+
+      return null;
+    }
+  }
+
+  // Single-line smart Tab on an empty ordered item (`4. |`): if previous sibling ordered items
+  // in this section use bullet details (e.g. `2.CSGO` -> `- Maker:`), start the bullet sub-series.
+  if (!outdent && lines.length === 1 && firstLineIdx > 0) {
+    const emptyOrdered = lines[0].match(/^(\s*)(\d+)\.\s+$/);
+    if (emptyOrdered) {
+      const curIndent = emptyOrdered[1];
+      const curIndentW = listIndentWidth(curIndent);
+      const subBullet = findSectionSubBulletMarker(fullLines, firstLineIdx, curIndentW);
+      if (subBullet) {
+        return finalizeSingleLine(`${curIndent}  ${subBullet} `, true);
+      }
+    }
+  }
 
   // Prevent over-indenting a single list item more than 1 level deeper than its predecessor
   let maxIndentW: number | null = null;
   if (!outdent && lines.length === 1 && firstLineIdx > 0) {
-    const fullLines = value.split('\n');
     for (let i = firstLineIdx - 1; i >= 0; i--) {
       const prev = fullLines[i];
       if (prev.trim() === '') continue;

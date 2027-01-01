@@ -1,7 +1,26 @@
 export type DocKind = 'markdown' | 'fountain' | 'av';
 export type DocumentKind = DocKind;
 
-export type ThemeMode = 'paper' | 'light' | 'graphite' | 'midnight';
+export type ThemeMode =
+  | 'paper'
+  | 'light'
+  | 'sepia'
+  | 'sage'
+  | 'rose-dawn'
+  | 'graphite'
+  | 'midnight'
+  | 'nord'
+  | 'forest'
+  | 'espresso';
+
+export type PageWidthMode = 'narrow' | 'standard' | 'wide';
+export type LineSpacingMode = 'tight' | 'calm' | 'airy';
+
+export interface CustomThemeOverrides {
+  canvas?: string;
+  ink?: string;
+  accent?: string;
+}
 
 export type EditorFont = 'mono' | 'serif' | 'sans' | 'quattro';
 export type FontFamily = EditorFont;
@@ -218,6 +237,9 @@ export interface AppPreferences {
   dailyTaskCarryover?: boolean;
   showMenubarTray?: boolean;
   globalQuickCaptureHotkey?: boolean;
+  pageWidth?: PageWidthMode;
+  lineSpacing?: LineSpacingMode;
+  customTheme?: CustomThemeOverrides;
 }
 export type EditorPrefs = AppPreferences;
 

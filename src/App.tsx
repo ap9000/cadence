@@ -47,6 +47,7 @@ import type {
   VoiceProfile,
   WorkspaceDocument,
 } from './types';
+import { THEME_CATALOG, applyThemeToDocument } from './services/themeEngine';
 import {
   createDocumentOnDisk,
   createFolderOnDisk,
@@ -582,10 +583,10 @@ export default function App() {
     });
   }, [showToast]);
 
-  // Sync theme to <html>
+  // Sync theme, custom overrides, page width, and line spacing to <html>
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', prefs.theme);
-  }, [prefs.theme]);
+    applyThemeToDocument(prefs);
+  }, [prefs.theme, prefs.customTheme, prefs.pageWidth, prefs.lineSpacing]);
 
   // Refresh Git status helper (quiet, non-blocking)
   const refreshGitStatus = useCallback(async (targetRoot?: string) => {
@@ -3670,34 +3671,13 @@ export default function App() {
         keywords: 'ai critique feedback margin notes',
         run: () => void handleRunEditorial('critique'),
       },
-      {
-        id: 'theme-paper',
-        label: 'Theme: Paper (Warm Alabaster)',
+      ...THEME_CATALOG.map((t) => ({
+        id: `theme-${t.id}`,
+        label: `Theme: ${t.label} (${t.scheme === 'dark' ? 'Dark' : 'Light'})`,
         category: 'Appearance',
-        keywords: 'theme color light paper',
-        run: () => updatePrefs({ theme: 'paper' }),
-      },
-      {
-        id: 'theme-light',
-        label: 'Theme: Pure Light',
-        category: 'Appearance',
-        keywords: 'theme color white light',
-        run: () => updatePrefs({ theme: 'light' }),
-      },
-      {
-        id: 'theme-graphite',
-        label: 'Theme: Graphite (Dark)',
-        category: 'Appearance',
-        keywords: 'theme color dark graphite',
-        run: () => updatePrefs({ theme: 'graphite' }),
-      },
-      {
-        id: 'theme-midnight',
-        label: 'Theme: Midnight (Deep Dark)',
-        category: 'Appearance',
-        keywords: 'theme color black midnight dark',
-        run: () => updatePrefs({ theme: 'midnight' }),
-      },
+        keywords: `theme color ${t.scheme} ${t.id} ${t.label.toLowerCase()} ${t.description.toLowerCase()}`,
+        run: () => updatePrefs({ theme: t.id, customTheme: undefined }),
+      })),
       {
         id: 'focus-off',
         label: 'Focus Mode: Off',

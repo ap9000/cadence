@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  ChevronDown,
+  ChevronRight,
   Cloud,
   CloudOff,
   Columns2,
@@ -14,10 +16,25 @@ import {
   PanelRight,
   Send,
   Settings,
+  SlidersHorizontal,
   Zap,
 } from 'lucide-react';
-import type { AppPreferences, DocKind, EditorFont, FocusMode, ThemeMode } from '../types';
+import type {
+  AppPreferences,
+  DocKind,
+  EditorFont,
+  FocusMode,
+  LineSpacingMode,
+  PageWidthMode,
+} from '../types';
 import { formatRelativeTimestamp } from '../services/backup';
+import {
+  ACCENT_PRESETS,
+  THEME_BY_ID,
+  THEME_CATALOG,
+  hasCustomAppearance,
+  normalizeHex,
+} from '../services/themeEngine';
 
 export interface SaveBackupStatus {
   isSaved: boolean;
@@ -80,11 +97,16 @@ const KIND_LABELS: Record<DocKind, string> = {
   av: 'AV Script',
 };
 
-const THEME_SWATCHES: { id: ThemeMode; label: string; bg: string; ink: string }[] = [
-  { id: 'paper', label: 'Paper', bg: '#faf9f6', ink: '#1a1a18' },
-  { id: 'light', label: 'Light', bg: '#ffffff', ink: '#141414' },
-  { id: 'graphite', label: 'Graphite', bg: '#1a1a1a', ink: '#e8e8e5' },
-  { id: 'midnight', label: 'Midnight', bg: '#0d0d0d', ink: '#e0e0dc' },
+const PAGE_WIDTH_OPTIONS: { id: PageWidthMode; label: string }[] = [
+  { id: 'narrow', label: 'Narrow' },
+  { id: 'standard', label: 'Standard' },
+  { id: 'wide', label: 'Wide' },
+];
+
+const LINE_SPACING_OPTIONS: { id: LineSpacingMode; label: string }[] = [
+  { id: 'tight', label: 'Tight' },
+  { id: 'calm', label: 'Calm' },
+  { id: 'airy', label: 'Airy' },
 ];
 
 const TYPEFACE_OPTIONS: { id: EditorFont; label: string; title: string }[] = [
@@ -161,6 +183,7 @@ export function TopBar({
   const shiftMod = isMac ? '⇧⌘' : 'Ctrl+Shift+';
 
   const [showAppearance, setShowAppearance] = useState(false);
+  const [showThemeCustomizer, setShowThemeCustomizer] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
   const [saveCardHover, setSaveCardHover] = useState(false);
   const [saveCardPinned, setSaveCardPinned] = useState(false);
@@ -707,23 +730,188 @@ export function TopBar({
               <div className="popover-section">
                 <div className="popover-label">Theme</div>
                 <div className="theme-swatch-grid">
-                  {THEME_SWATCHES.map((t) => (
+                  {THEME_CATALOG.map((t) => (
                     <button
                       key={t.id}
                       id={`btn-theme-${t.id}`}
                       className={`theme-swatch-btn ${prefs.theme === t.id ? 'is-selected' : ''}`}
-                      onClick={() => onUpdatePrefs({ theme: t.id })}
+                      onClick={() => onUpdatePrefs({ theme: t.id, customTheme: undefined })}
+                      title={t.description}
                     >
                       <span
                         className="theme-swatch-chip"
                         style={{ background: t.bg, color: t.ink }}
                       >
                         Aa
+                        <span
+                          className="theme-swatch-accent-dot"
+                          style={{ background: t.accent }}
+                        />
                       </span>
                       <span className="theme-swatch-name">{t.label}</span>
                     </button>
                   ))}
                 </div>
+
+                {(() => {
+                  const baseTheme = THEME_BY_ID[prefs.theme] ?? THEME_BY_ID.paper;
+                  const activeCanvas = normalizeHex(prefs.customTheme?.canvas) ?? baseTheme.bg;
+                  const activeInk = normalizeHex(prefs.customTheme?.ink) ?? baseTheme.ink;
+                  const activeAccent = normalizeHex(prefs.customTheme?.accent) ?? baseTheme.accent;
+                  const isCustomized = hasCustomAppearance(prefs);
+                  const activeWidth: PageWidthMode = prefs.pageWidth ?? 'standard';
+                  const activeSpacing: LineSpacingMode = prefs.lineSpacing ?? 'calm';
+
+                  const updateCustomColor = (
+                    field: 'canvas' | 'ink' | 'accent',
+                    hex: string
+                  ) => {
+                    onUpdatePrefs({
+                      customTheme: {
+                        ...(prefs.customTheme ?? {}),
+                        [field]: hex,
+                      },
+                    });
+                  };
+
+                  return (
+                    <>
+                      <div className="theme-customize-trigger-row">
+                        <button
+                          id="btn-toggle-theme-customizer"
+                          type="button"
+                          className="theme-customize-toggle"
+                          aria-expanded={showThemeCustomizer}
+                          onClick={() => setShowThemeCustomizer((v) => !v)}
+                        >
+                          {showThemeCustomizer ? (
+                            <ChevronDown size={12} />
+                          ) : (
+                            <ChevronRight size={12} />
+                          )}
+                          <SlidersHorizontal size={11} />
+                          <span>Customize</span>
+                          {isCustomized && <span className="theme-customize-active-dot" />}
+                        </button>
+                        {isCustomized && (
+                          <button
+                            id="btn-reset-theme-customizer"
+                            type="button"
+                            className="theme-customize-reset"
+                            onClick={() =>
+                              onUpdatePrefs({
+                                customTheme: undefined,
+                                pageWidth: 'standard',
+                                lineSpacing: 'calm',
+                              })
+                            }
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+
+                      {showThemeCustomizer && (
+                        <div className="theme-customizer-panel" id="theme-customizer-panel">
+                          <div className="theme-customizer-colors">
+                            <label className="theme-color-field" title="Canvas background color">
+                              <span className="theme-color-field-meta">
+                                <span className="theme-color-field-label">Canvas</span>
+                                <span className="theme-color-field-hex">{activeCanvas}</span>
+                              </span>
+                              <input
+                                id="input-custom-canvas"
+                                type="color"
+                                className="theme-color-swatch-input"
+                                value={activeCanvas}
+                                onChange={(e) => updateCustomColor('canvas', e.target.value)}
+                                aria-label="Custom canvas color"
+                              />
+                            </label>
+
+                            <label className="theme-color-field" title="Text ink color">
+                              <span className="theme-color-field-meta">
+                                <span className="theme-color-field-label">Ink</span>
+                                <span className="theme-color-field-hex">{activeInk}</span>
+                              </span>
+                              <input
+                                id="input-custom-ink"
+                                type="color"
+                                className="theme-color-swatch-input"
+                                value={activeInk}
+                                onChange={(e) => updateCustomColor('ink', e.target.value)}
+                                aria-label="Custom ink color"
+                              />
+                            </label>
+                          </div>
+
+                          <div className="theme-accent-row">
+                            <span className="theme-accent-label">Accent</span>
+                            <div className="theme-accent-dots">
+                              {ACCENT_PRESETS.map((p) => {
+                                const selected = activeAccent === p.hex.toLowerCase();
+                                return (
+                                  <button
+                                    key={p.hex}
+                                    type="button"
+                                    className={`theme-accent-dot-btn ${selected ? 'is-selected' : ''}`}
+                                    style={{ background: p.hex }}
+                                    title={p.label}
+                                    aria-label={`Accent ${p.label}`}
+                                    onClick={() => updateCustomColor('accent', p.hex)}
+                                  />
+                                );
+                              })}
+                              <input
+                                id="input-custom-accent"
+                                type="color"
+                                className="theme-color-swatch-input"
+                                value={activeAccent}
+                                onChange={(e) => updateCustomColor('accent', e.target.value)}
+                                title="Custom accent color"
+                                aria-label="Custom accent color"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="theme-customizer-row">
+                            <span className="theme-customizer-sublabel">Page Width</span>
+                            <div className="segmented-row">
+                              {PAGE_WIDTH_OPTIONS.map((opt) => (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  id={`btn-width-${opt.id}`}
+                                  className={`segmented-btn ${activeWidth === opt.id ? 'is-selected' : ''}`}
+                                  onClick={() => onUpdatePrefs({ pageWidth: opt.id })}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="theme-customizer-row">
+                            <span className="theme-customizer-sublabel">Line Spacing</span>
+                            <div className="segmented-row">
+                              {LINE_SPACING_OPTIONS.map((opt) => (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  id={`btn-spacing-${opt.id}`}
+                                  className={`segmented-btn ${activeSpacing === opt.id ? 'is-selected' : ''}`}
+                                  onClick={() => onUpdatePrefs({ lineSpacing: opt.id })}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
 
               <div className="popover-section">

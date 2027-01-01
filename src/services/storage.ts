@@ -1180,9 +1180,15 @@ export function loadPreferences(): AppPreferences {
       paper: 'paper',
       light: 'light',
       daylight: 'light',
+      sepia: 'sepia',
+      sage: 'sage',
+      'rose-dawn': 'rose-dawn',
       graphite: 'graphite',
       ink: 'graphite',
       midnight: 'midnight',
+      nord: 'nord',
+      forest: 'forest',
+      espresso: 'espresso',
     };
     const migratedTheme = parsed.theme
       ? themeMap[parsed.theme] || 'paper'
