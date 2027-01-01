@@ -7,11 +7,13 @@ import {
   Cpu,
   Download,
   ExternalLink,
+  Keyboard,
   KeyRound,
   Link2,
   Lock,
   PenLine,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
   Terminal,
@@ -53,6 +55,17 @@ import {
   listAiKeyStatus,
   saveAIProviderSettings,
 } from '../services/storage';
+import {
+  SHORTCUT_BY_ID,
+  SHORTCUT_CATEGORIES,
+  SHORTCUT_DEFINITIONS,
+  findConflictingAction,
+  formatShortcut,
+  getShortcutBinding,
+  hasCustomShortcuts,
+  recordShortcutFromEvent,
+  type ShortcutActionId,
+} from '../services/shortcuts';
 import { ConnectionsTab } from './ConnectionsTab';
 import { BackupSettingsPanel } from './BackupSettingsPanel';
 import { RemoteAccessTab } from './RemoteAccessTab';
@@ -60,6 +73,7 @@ import { McpSettingsPanel } from './McpSettingsPanel';
 
 export type SettingsTabId =
   | 'general'
+  | 'shortcuts'
   | 'ai'
   | 'connections'
   | 'backup'
@@ -67,9 +81,10 @@ export type SettingsTabId =
   | 'mcp'
   | 'about';
 
-type PrimaryRailId = 'editor' | 'ai-agents' | 'sync-publish' | 'companion';
+type PrimaryRailId = 'editor' | 'shortcuts' | 'ai-agents' | 'sync-publish' | 'companion';
 
 function mapTabToRail(tab: SettingsTabId): PrimaryRailId {
+  if (tab === 'shortcuts') return 'shortcuts';
   if (tab === 'ai' || tab === 'mcp') return 'ai-agents';
   if (tab === 'connections' || tab === 'backup') return 'sync-publish';
   if (tab === 'remote') return 'companion';
@@ -184,6 +199,129 @@ export function SettingsModal({
   const [releaseInfo, setReleaseInfo] = useState<SignedUpdateStatus | null>(initialUpdateStatus);
   const [updateError, setUpdateError] = useState<string | null>(null);
 
+  // Live Keyboard Shortcut Recorder state
+  const isMac = useMemo(
+    () =>
+      typeof navigator !== 'undefined' &&
+      /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || ''),
+    []
+  );
+  const [recordingActionId, setRecordingActionId] = useState<ShortcutActionId | null>(null);
+  const [shortcutFeedback, setShortcutFeedback] = useState<{
+    actionId: ShortcutActionId;
+    text: string;
+    conflictActionId?: ShortcutActionId;
+    candidateBinding?: string;
+  } | null>(null);
+  const recordingActionIdRef = useRef<ShortcutActionId | null>(null);
+  useEffect(() => {
+    recordingActionIdRef.current = recordingActionId;
+  }, [recordingActionId]);
+
+  const flashSaveNotice = useCallback((notice: string) => {
+    setSaveNotice(notice);
+    window.setTimeout(() => setSaveNotice((cur) => (cur === notice ? null : cur)), 2000);
+  }, []);
+
+  const applyKeybinding = useCallback(
+    (actionId: ShortcutActionId, nextBinding: string, alsoUnbindId?: ShortcutActionId) => {
+      const nextMap: Record<string, string> = { ...(prefs.keybindings || {}) };
+      const def = SHORTCUT_BY_ID[actionId];
+      if (def && nextBinding === def.defaultBinding) {
+        delete nextMap[actionId];
+      } else {
+        nextMap[actionId] = nextBinding;
+      }
+      if (alsoUnbindId) {
+        nextMap[alsoUnbindId] = '';
+      }
+      onUpdatePrefs({ keybindings: nextMap });
+      setRecordingActionId(null);
+      setShortcutFeedback(null);
+      flashSaveNotice(nextBinding ? 'Shortcut saved' : 'Shortcut cleared');
+    },
+    [prefs.keybindings, onUpdatePrefs, flashSaveNotice]
+  );
+
+  const resetSingleShortcut = useCallback(
+    (actionId: ShortcutActionId) => {
+      const def = SHORTCUT_BY_ID[actionId];
+      if (!def) return;
+      const conflict = findConflictingAction(def.defaultBinding, actionId, prefs);
+      const nextMap: Record<string, string> = { ...(prefs.keybindings || {}) };
+      delete nextMap[actionId];
+      if (conflict) {
+        nextMap[conflict.id] = '';
+      }
+      onUpdatePrefs({ keybindings: nextMap });
+      setRecordingActionId(null);
+      setShortcutFeedback(null);
+      flashSaveNotice('Reset to default');
+    },
+    [prefs, onUpdatePrefs, flashSaveNotice]
+  );
+
+  const resetAllShortcuts = useCallback(() => {
+    onUpdatePrefs({ keybindings: {} });
+    setRecordingActionId(null);
+    setShortcutFeedback(null);
+    flashSaveNotice('All shortcuts reset');
+  }, [onUpdatePrefs, flashSaveNotice]);
+
+  useEffect(() => {
+    if (!recordingActionId) return;
+    const onCaptureKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (e.key === 'Escape') {
+        setRecordingActionId(null);
+        setShortcutFeedback(null);
+        return;
+      }
+
+      if (
+        (e.key === 'Backspace' || e.key === 'Delete') &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        applyKeybinding(recordingActionId, '');
+        return;
+      }
+
+      // Ignore lone modifier presses while the user is holding Cmd/Shift/Alt
+      if (['Meta', 'Control', 'Shift', 'Alt'].includes(e.key)) {
+        return;
+      }
+
+      const recorded = recordShortcutFromEvent(e);
+      if (!recorded) {
+        setShortcutFeedback({
+          actionId: recordingActionId,
+          text: `Include ${isMac ? '⌘' : 'Ctrl'} so this shortcut won't collide with typing.`,
+        });
+        return;
+      }
+
+      const conflict = findConflictingAction(recorded, recordingActionId, prefs);
+      if (conflict) {
+        setShortcutFeedback({
+          actionId: recordingActionId,
+          text: `${formatShortcut(recorded, isMac)} is already used by "${conflict.label}".`,
+          conflictActionId: conflict.id,
+          candidateBinding: recorded,
+        });
+        return;
+      }
+
+      applyKeybinding(recordingActionId, recorded);
+    };
+
+    window.addEventListener('keydown', onCaptureKeyDown, true);
+    return () => window.removeEventListener('keydown', onCaptureKeyDown, true);
+  }, [recordingActionId, isMac, prefs, applyKeybinding]);
+
   const draftRef = useRef(draft);
   const dirtyRef = useRef(false);
   useEffect(() => {
@@ -199,12 +337,11 @@ export function SettingsModal({
       dirtyRef.current = false;
       onSaveAI(persisted);
       if (notice) {
-        setSaveNotice(notice);
-        window.setTimeout(() => setSaveNotice((cur) => (cur === notice ? null : cur)), 2000);
+        flashSaveNotice(notice);
       }
       return persisted;
     },
-    [onSaveAI]
+    [onSaveAI, flashSaveNotice]
   );
 
   const updateDraft = useCallback(
@@ -233,6 +370,7 @@ export function SettingsModal({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (recordingActionIdRef.current) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         void handleCloseModal();
@@ -552,6 +690,12 @@ export function SettingsModal({
     dot?: boolean;
   }> = [
     { id: 'editor', label: 'Editor', icon: <PenLine size={14} strokeWidth={1.6} /> },
+    {
+      id: 'shortcuts',
+      label: 'Shortcuts',
+      icon: <Keyboard size={14} strokeWidth={1.6} />,
+      dot: hasCustomShortcuts(prefs),
+    },
     { id: 'ai-agents', label: 'AI & Agents', icon: <Sparkles size={14} strokeWidth={1.6} />, dot: isProviderReady },
     { id: 'sync-publish', label: 'Sync & Publish', icon: <Link2 size={14} strokeWidth={1.6} /> },
     { id: 'companion', label: 'Companion', icon: <Wifi size={14} strokeWidth={1.6} />, dot: remoteConfig.enabled },
@@ -577,7 +721,7 @@ export function SettingsModal({
         className="modal-card settings-shell"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Left Navigation Rail (4 calm sections) */}
+        {/* Left Navigation Rail */}
         <aside className="settings-rail" aria-label="Settings sections">
           <div className="settings-rail-brand">Settings</div>
           <nav className="settings-rail-nav">
@@ -586,7 +730,11 @@ export function SettingsModal({
                 key={item.id}
                 type="button"
                 className={`settings-rail-btn ${activeRail === item.id ? 'is-active' : ''}`}
-                onClick={() => setActiveRail(item.id)}
+                onClick={() => {
+                  setActiveRail(item.id);
+                  setRecordingActionId(null);
+                  setShortcutFeedback(null);
+                }}
               >
                 {item.icon}
                 <span>{item.label}</span>
@@ -603,7 +751,7 @@ export function SettingsModal({
             ) : (
               <div className="settings-rail-version-box">
                 <span className="settings-version-tag">
-                  Cadence v{releaseInfo?.currentVersion || '2.4.7'}
+                  Cadence v{releaseInfo?.currentVersion || '2.4.8'}
                 </span>
                 <button
                   id="btn-check-updates"
@@ -956,7 +1104,206 @@ export function SettingsModal({
               </div>
             )}
 
-            {/* 2. AI & AGENTS (PROVIDER + MCP) */}
+            {/* 2. KEYBOARD SHORTCUTS */}
+            {activeRail === 'shortcuts' && (
+              <div className="settings-section-stack">
+                <div className="settings-pane-header">
+                  <div>
+                    <h3 className="settings-pane-title">Keyboard Shortcuts</h3>
+                    <p className="settings-pane-desc">
+                      Click any keycap to record a new combination. Hover tooltips, menus, and the
+                      Command Palette update live.
+                    </p>
+                  </div>
+                  {hasCustomShortcuts(prefs) && (
+                    <button
+                      id="btn-reset-all-shortcuts"
+                      type="button"
+                      className="secondary-btn"
+                      onClick={resetAllShortcuts}
+                    >
+                      <RotateCcw size={12} />
+                      <span>Reset Defaults</span>
+                    </button>
+                  )}
+                </div>
+
+                {SHORTCUT_CATEGORIES.map((category) => {
+                  const items = SHORTCUT_DEFINITIONS.filter((d) => d.category === category);
+                  return (
+                    <div key={category} className="settings-card">
+                      <div className="settings-card-title" style={{ marginBottom: 8 }}>
+                        <span>{category}</span>
+                      </div>
+                      <div className="shortcut-list">
+                        {items.map((def) => {
+                          const activeBinding = getShortcutBinding(def.id, prefs);
+                          const isCustom =
+                            prefs.keybindings != null &&
+                            Object.prototype.hasOwnProperty.call(prefs.keybindings, def.id) &&
+                            prefs.keybindings[def.id] !== def.defaultBinding;
+                          const isRecording = recordingActionId === def.id;
+                          const formatted = formatShortcut(activeBinding, isMac);
+                          const defaultFormatted = formatShortcut(def.defaultBinding, isMac);
+                          const rowFeedback =
+                            shortcutFeedback?.actionId === def.id ? shortcutFeedback : null;
+
+                          return (
+                            <div key={def.id} className="shortcut-row-wrap">
+                              <div className="shortcut-row">
+                                <div className="shortcut-row-info">
+                                  <span className="shortcut-row-label">{def.label}</span>
+                                  {def.description && (
+                                    <span className="shortcut-row-desc">{def.description}</span>
+                                  )}
+                                </div>
+                                <div className="shortcut-row-controls">
+                                  {isRecording ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="shortcut-keycap is-recording"
+                                        onClick={() => {
+                                          setRecordingActionId(null);
+                                          setShortcutFeedback(null);
+                                        }}
+                                        title="Press a key combination, Backspace to clear, or Esc to cancel"
+                                      >
+                                        Press keys…
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="text-link-btn"
+                                        style={{ fontSize: 11.5 }}
+                                        onClick={() => applyKeybinding(def.id, '')}
+                                        title="Unbind this shortcut"
+                                      >
+                                        Clear
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="text-link-btn"
+                                        style={{ fontSize: 11.5 }}
+                                        onClick={() => {
+                                          setRecordingActionId(null);
+                                          setShortcutFeedback(null);
+                                        }}
+                                      >
+                                        Cancel
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <>
+                                      {isCustom && (
+                                        <button
+                                          type="button"
+                                          className="shortcut-reset-btn"
+                                          onClick={() => resetSingleShortcut(def.id)}
+                                          title={`Reset to default (${defaultFormatted})`}
+                                          aria-label={`Reset ${def.label} shortcut to ${defaultFormatted}`}
+                                        >
+                                          <RotateCcw size={12} strokeWidth={1.6} />
+                                        </button>
+                                      )}
+                                      <button
+                                        id={`btn-shortcut-${def.id}`}
+                                        type="button"
+                                        className={`shortcut-keycap ${isCustom ? 'is-custom' : ''} ${!formatted ? 'is-unbound' : ''}`}
+                                        onClick={() => {
+                                          setRecordingActionId(def.id);
+                                          setShortcutFeedback(null);
+                                        }}
+                                        title={
+                                          formatted
+                                            ? `Click to change (${formatted})`
+                                            : 'Click to assign a shortcut'
+                                        }
+                                      >
+                                        {formatted || 'Unbound'}
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+
+                              {rowFeedback && (
+                                <div className="shortcut-feedback-bar" role="alert">
+                                  <span>{rowFeedback.text}</span>
+                                  <div className="shortcut-feedback-actions">
+                                    {rowFeedback.conflictActionId &&
+                                      rowFeedback.candidateBinding && (
+                                        <button
+                                          type="button"
+                                          className="secondary-btn"
+                                          style={{ padding: '3px 8px', fontSize: 11 }}
+                                          onClick={() =>
+                                            applyKeybinding(
+                                              def.id,
+                                              rowFeedback.candidateBinding!,
+                                              rowFeedback.conflictActionId
+                                            )
+                                          }
+                                        >
+                                          Replace
+                                        </button>
+                                      )}
+                                    <button
+                                      type="button"
+                                      className="text-link-btn"
+                                      style={{ fontSize: 11 }}
+                                      onClick={() => setShortcutFeedback(null)}
+                                    >
+                                      Dismiss
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                <div className="settings-card">
+                  <div className="settings-card-title" style={{ marginBottom: 4 }}>
+                    <span>Editor Formatting</span>
+                  </div>
+                  <p className="settings-card-sub" style={{ marginBottom: 10 }}>
+                    Standard writing shortcuts stay reserved in the editor, which is why overlapping
+                    pane toggles default to using Shift.
+                  </p>
+                  <div className="shortcut-reference-grid">
+                    {[
+                      ['Bold', 'Mod+B'],
+                      ['Italic', 'Mod+I'],
+                      ['Underline', 'Mod+U'],
+                      ['Strikethrough', 'Mod+Shift+X'],
+                      ['Headings 1 / 2 / 3', 'Mod+1'],
+                      ['Bullet List', 'Mod+Shift+8'],
+                      ['Numbered List', 'Mod+Shift+7'],
+                      ['Toggle Checkbox', 'Mod+L'],
+                      ['Insert Link (selection)', 'Mod+K'],
+                      ['Save Now', 'Mod+S'],
+                      ['Find in Document', 'Mod+F'],
+                      ['Select All', 'Mod+A'],
+                    ].map(([label, combo]) => (
+                      <div key={label} className="shortcut-ref-item">
+                        <span>{label}</span>
+                        <span className="shortcut-ref-kbd">
+                          {label === 'Headings 1 / 2 / 3'
+                            ? `${formatShortcut('Mod+1', isMac).replace('1', '1–3')}`
+                            : formatShortcut(combo, isMac)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 3. AI & AGENTS (PROVIDER + MCP) */}
             {activeRail === 'ai-agents' && (
               <div className="settings-section-stack">
                 <div className="settings-pane-header">

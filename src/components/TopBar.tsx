@@ -10,6 +10,7 @@ import {
   Eye,
   Focus,
   History,
+  Keyboard,
   MonitorPlay,
   MoreHorizontal,
   PanelLeft,
@@ -28,6 +29,11 @@ import type {
   PageWidthMode,
 } from '../types';
 import { formatRelativeTimestamp } from '../services/backup';
+import {
+  formatActionShortcut,
+  formatTooltipWithShortcut,
+  type ShortcutActionId,
+} from '../services/shortcuts';
 import {
   ACCENT_PRESETS,
   THEME_BY_ID,
@@ -75,6 +81,7 @@ export interface TopBarProps {
   onOpenHistory: () => void;
   onOpenPublish: () => void;
   onOpenSettings: () => void;
+  onOpenShortcuts?: () => void;
   // Upgraded optional props (100% backwards-compatible)
   onOpenTeleprompter?: () => void;
   showSplitDoc?: boolean;
@@ -164,6 +171,7 @@ export function TopBar({
   onOpenHistory,
   onOpenPublish,
   onOpenSettings,
+  onOpenShortcuts,
   onOpenTeleprompter,
   showSplitDoc = false,
   onToggleSplitDoc,
@@ -180,11 +188,22 @@ export function TopBar({
 }: TopBarProps) {
   const isMac = useMemo(() => detectIsMac(isMacDesktop), [isMacDesktop]);
   const mod = isMac ? '⌘' : 'Ctrl+';
-  const shiftMod = isMac ? '⇧⌘' : 'Ctrl+Shift+';
+  const sc = (id: ShortcutActionId) => formatActionShortcut(id, prefs, isMac);
+  const scTip = (label: string, id: ShortcutActionId) =>
+    formatTooltipWithShortcut(label, id, prefs, isMac);
 
   const [showAppearance, setShowAppearance] = useState(false);
   const [showThemeCustomizer, setShowThemeCustomizer] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
+
+  useEffect(() => {
+    const onToggleAppearance = () => {
+      setShowMobileMenu(false);
+      setShowAppearance((v) => !v);
+    };
+    window.addEventListener('cadence:toggle-appearance', onToggleAppearance);
+    return () => window.removeEventListener('cadence:toggle-appearance', onToggleAppearance);
+  }, []);
   const [saveCardHover, setSaveCardHover] = useState(false);
   const [saveCardPinned, setSaveCardPinned] = useState(false);
   const [showSavedWhisper, setShowSavedWhisper] = useState(false);
@@ -400,7 +419,7 @@ export function TopBar({
             id="btn-toggle-sidebar"
             className="icon-btn icon-only"
             onClick={onToggleSidebar}
-            title={`Show Library (${mod}\\)`}
+            title={scTip('Show Library', 'toggle-sidebar')}
             aria-label="Show Library"
           >
             <PanelLeft size={15} strokeWidth={1.5} />
@@ -454,7 +473,10 @@ export function TopBar({
               type="button"
               className="raw-source-badge"
               onClick={toggleFocusQuick}
-              title={`Focus Mode: ${prefs.focusMode === 'sentence' ? 'Sentence' : 'Paragraph'} — click to turn off (${shiftMod}D)`}
+              title={scTip(
+                `Focus Mode: ${prefs.focusMode === 'sentence' ? 'Sentence' : 'Paragraph'} — click to turn off`,
+                'cycle-focus-mode'
+              )}
             >
               FOCUS
             </button>
@@ -464,7 +486,7 @@ export function TopBar({
               type="button"
               className="raw-source-badge"
               onClick={() => handleToggleRawSource(false)}
-              title={`Raw Source active — click or press ${mod}/ for Live Preview`}
+              title={scTip('Raw Source active — click for Live Preview', 'toggle-raw-source')}
             >
               RAW
             </button>
@@ -712,7 +734,7 @@ export function TopBar({
               setShowMobileMenu(false);
               setShowAppearance((v) => !v);
             }}
-            title="Themes, Typography, Focus & Reading"
+            title={scTip('Themes, Typography & Focus', 'toggle-appearance')}
             aria-expanded={showAppearance}
           >
             <span style={{ fontFamily: 'var(--font-serif)', fontSize: 13.5, letterSpacing: '-0.02em' }}>
@@ -986,11 +1008,16 @@ export function TopBar({
                   </label>
                   <label
                     className="craft-toggle-row"
-                    title={`Keep raw Markdown markers (*, **, #, >) softly dimmed in place (${mod}/). Uncheck to hide markers until clicked.`}
+                    title={scTip(
+                      'Keep raw Markdown markers (*, **, #, >) softly dimmed in place. Uncheck to hide markers until clicked.',
+                      'toggle-raw-source'
+                    )}
                   >
                     <span className="craft-toggle-label-with-kbd">
                       <span>Raw Source</span>
-                      <span className="kbd-hint">{mod}/</span>
+                      {sc('toggle-raw-source') && (
+                        <span className="kbd-hint">{sc('toggle-raw-source')}</span>
+                      )}
                     </span>
                     <input
                       id="toggle-show-syntax"
@@ -1025,9 +1052,14 @@ export function TopBar({
                   </label>
                   <label
                     className="craft-toggle-row"
-                    title="Show the bottom rich formatting toolbar (Headings, Highlight, Lists, Checklists, Callouts, Tables, Alignment)"
+                    title={scTip('Show the bottom rich formatting toolbar', 'toggle-format-bar')}
                   >
-                    <span>Formatting Bar</span>
+                    <span className="craft-toggle-label-with-kbd">
+                      <span>Formatting Bar</span>
+                      {sc('toggle-format-bar') && (
+                        <span className="kbd-hint">{sc('toggle-format-bar')}</span>
+                      )}
+                    </span>
                     <input
                       id="toggle-format-bar-aa"
                       type="checkbox"
@@ -1075,7 +1107,7 @@ export function TopBar({
             id="btn-open-teleprompter"
             className="icon-btn topbar-prompter-primary"
             onClick={onOpenTeleprompter}
-            title={`Open Live Teleprompter (${shiftMod}T)`}
+            title={scTip('Open Live Teleprompter', 'open-teleprompter')}
             aria-label="Open Teleprompter"
           >
             <MonitorPlay size={14} strokeWidth={1.5} />
@@ -1086,7 +1118,7 @@ export function TopBar({
             id="btn-toggle-preview"
             className={`icon-btn ${showPreview ? 'is-active' : ''}`}
             onClick={onTogglePreview}
-            title={`Toggle Preview (${mod}E)`}
+            title={scTip('Toggle Preview', 'toggle-preview')}
           >
             <Eye size={14} strokeWidth={1.5} />
             <span>Preview</span>
@@ -1098,7 +1130,7 @@ export function TopBar({
           id="btn-open-publish"
           className="icon-btn topbar-desktop-only"
           onClick={onOpenPublish}
-          title={`Publish & Export (${shiftMod}P)`}
+          title={scTip('Publish & Export', 'open-publish')}
         >
           <Send size={13} strokeWidth={1.5} />
           <span>Publish</span>
@@ -1109,7 +1141,7 @@ export function TopBar({
           id="btn-toggle-inspector"
           className={`icon-btn icon-only topbar-desktop-only ${showInspector ? 'is-active' : ''}`}
           onClick={onToggleInspector}
-          title={`Toggle Studio Inspector & Co-Editor (${mod}J)`}
+          title={scTip('Toggle Studio Inspector & Co-Editor', 'toggle-inspector')}
           aria-label="Toggle Studio Inspector"
         >
           <PanelRight size={15} strokeWidth={1.5} />
@@ -1124,7 +1156,7 @@ export function TopBar({
               setShowAppearance(false);
               setShowMobileMenu((v) => !v);
             }}
-            title="More tools, History & Settings"
+            title="More tools, Shortcuts & Settings"
             aria-label="More options"
             aria-expanded={showMobileMenu}
           >
@@ -1141,6 +1173,7 @@ export function TopBar({
                 id="menu-toggle-focus"
                 className={`mobile-overflow-item ${focusActive ? 'is-active' : ''}`}
                 role="menuitem"
+                title={scTip('Cycle Focus Mode', 'cycle-focus-mode')}
                 onClick={() => {
                   toggleFocusQuick();
                   setShowMobileMenu(false);
@@ -1149,7 +1182,11 @@ export function TopBar({
                 <Focus size={14} strokeWidth={1.5} />
                 <span>Focus Mode</span>
                 <span className="mobile-overflow-state">
-                  {focusActive ? (prefs.focusMode === 'sentence' ? 'Sentence' : 'Paragraph') : `${shiftMod}D`}
+                  {focusActive
+                    ? prefs.focusMode === 'sentence'
+                      ? 'Sentence'
+                      : 'Paragraph'
+                    : sc('cycle-focus-mode')}
                 </span>
               </button>
 
@@ -1157,6 +1194,7 @@ export function TopBar({
                 id="menu-toggle-format-bar"
                 className={`mobile-overflow-item ${showFormatBar ? 'is-active' : ''}`}
                 role="menuitem"
+                title={scTip('Toggle Formatting Bar (BIU)', 'toggle-format-bar')}
                 onClick={() => {
                   onToggleFormatBar();
                   setShowMobileMenu(false);
@@ -1166,12 +1204,15 @@ export function TopBar({
                   <strong>B</strong>
                 </span>
                 <span>Formatting Bar (BIU)</span>
-                {showFormatBar && <span className="mobile-overflow-state">On</span>}
+                <span className="mobile-overflow-state">
+                  {showFormatBar ? 'On' : sc('toggle-format-bar')}
+                </span>
               </button>
 
               <button
                 className="mobile-overflow-item topbar-mobile-only-item"
                 role="menuitem"
+                title={scTip('Appearance & Craft', 'toggle-appearance')}
                 onClick={() => {
                   setShowMobileMenu(false);
                   setShowAppearance(true);
@@ -1188,6 +1229,9 @@ export function TopBar({
                   Aa
                 </span>
                 <span>Appearance &amp; Craft</span>
+                {sc('toggle-appearance') && (
+                  <span className="mobile-overflow-state">{sc('toggle-appearance')}</span>
+                )}
               </button>
 
               {docKind === 'av' && onOpenTeleprompter && (
@@ -1195,6 +1239,7 @@ export function TopBar({
                   id="btn-toggle-preview"
                   className={`mobile-overflow-item ${showPreview ? 'is-active' : ''}`}
                   role="menuitem"
+                  title={scTip('Two-Column Preview', 'toggle-preview')}
                   onClick={() => {
                     onTogglePreview();
                     setShowMobileMenu(false);
@@ -1202,7 +1247,7 @@ export function TopBar({
                 >
                   <Eye size={14} strokeWidth={1.5} />
                   <span>Two-Column Preview</span>
-                  <span className="mobile-overflow-state">{mod}E</span>
+                  <span className="mobile-overflow-state">{sc('toggle-preview')}</span>
                 </button>
               )}
 
@@ -1210,6 +1255,7 @@ export function TopBar({
                 <button
                   className="mobile-overflow-item"
                   role="menuitem"
+                  title={scTip('Open Teleprompter', 'open-teleprompter')}
                   onClick={() => {
                     setShowMobileMenu(false);
                     onOpenTeleprompter();
@@ -1217,7 +1263,7 @@ export function TopBar({
                 >
                   <MonitorPlay size={14} strokeWidth={1.5} />
                   <span>Teleprompter</span>
-                  <span className="mobile-overflow-state">{shiftMod}T</span>
+                  <span className="mobile-overflow-state">{sc('open-teleprompter')}</span>
                 </button>
               )}
 
@@ -1226,6 +1272,7 @@ export function TopBar({
                   id="btn-toggle-split-doc"
                   className={`mobile-overflow-item ${showSplitDoc ? 'is-active' : ''}`}
                   role="menuitem"
+                  title={scTip('Toggle Split Document Pane', 'toggle-split')}
                   onClick={() => {
                     setShowMobileMenu(false);
                     onToggleSplitDoc();
@@ -1233,7 +1280,9 @@ export function TopBar({
                 >
                   <Columns2 size={14} strokeWidth={1.5} />
                   <span>Split Document</span>
-                  {showSplitDoc && <span className="mobile-overflow-state">On</span>}
+                  <span className="mobile-overflow-state">
+                    {showSplitDoc ? 'On' : sc('toggle-split')}
+                  </span>
                 </button>
               )}
 
@@ -1242,6 +1291,7 @@ export function TopBar({
                   id="btn-quick-capture"
                   className="mobile-overflow-item"
                   role="menuitem"
+                  title={scTip('Quick Capture Note', 'quick-capture')}
                   onClick={() => {
                     setShowMobileMenu(false);
                     onOpenQuickCapture();
@@ -1249,7 +1299,7 @@ export function TopBar({
                 >
                   <Zap size={14} strokeWidth={1.5} />
                   <span>Quick Capture</span>
-                  <span className="mobile-overflow-state">{shiftMod}N</span>
+                  <span className="mobile-overflow-state">{sc('quick-capture')}</span>
                 </button>
               )}
 
@@ -1259,6 +1309,7 @@ export function TopBar({
                 id="btn-open-history"
                 className="mobile-overflow-item"
                 role="menuitem"
+                title={scTip('History & Backups', 'open-history')}
                 onClick={() => {
                   setShowMobileMenu(false);
                   onOpenHistory();
@@ -1266,12 +1317,13 @@ export function TopBar({
               >
                 <History size={14} strokeWidth={1.5} />
                 <span>History &amp; Backups</span>
-                <span className="mobile-overflow-state">{shiftMod}H</span>
+                <span className="mobile-overflow-state">{sc('open-history')}</span>
               </button>
 
               <button
                 className="mobile-overflow-item topbar-mobile-only-item"
                 role="menuitem"
+                title={scTip('Publish & Export', 'open-publish')}
                 onClick={() => {
                   setShowMobileMenu(false);
                   onOpenPublish();
@@ -1279,11 +1331,15 @@ export function TopBar({
               >
                 <Send size={14} strokeWidth={1.5} />
                 <span>Publish &amp; Export</span>
+                {sc('open-publish') && (
+                  <span className="mobile-overflow-state">{sc('open-publish')}</span>
+                )}
               </button>
 
               <button
                 className={`mobile-overflow-item topbar-mobile-only-item ${showInspector ? 'is-active' : ''}`}
                 role="menuitem"
+                title={scTip('Studio Inspector', 'toggle-inspector')}
                 onClick={() => {
                   setShowMobileMenu(false);
                   onToggleInspector();
@@ -1291,12 +1347,31 @@ export function TopBar({
               >
                 <PanelRight size={14} strokeWidth={1.5} />
                 <span>Studio Inspector</span>
+                {sc('toggle-inspector') && (
+                  <span className="mobile-overflow-state">{sc('toggle-inspector')}</span>
+                )}
               </button>
+
+              {onOpenShortcuts && (
+                <button
+                  id="btn-open-shortcuts"
+                  className="mobile-overflow-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowMobileMenu(false);
+                    onOpenShortcuts();
+                  }}
+                >
+                  <Keyboard size={14} strokeWidth={1.5} />
+                  <span>Keyboard Shortcuts</span>
+                </button>
+              )}
 
               <button
                 id="btn-open-settings"
                 className="mobile-overflow-item"
                 role="menuitem"
+                title={scTip('Open Settings', 'open-settings')}
                 onClick={() => {
                   setShowMobileMenu(false);
                   onOpenSettings();
@@ -1304,7 +1379,7 @@ export function TopBar({
               >
                 <Settings size={14} strokeWidth={1.5} />
                 <span>Settings</span>
-                <span className="mobile-overflow-state">{mod},</span>
+                <span className="mobile-overflow-state">{sc('open-settings')}</span>
               </button>
             </div>
           )}

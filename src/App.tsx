@@ -49,6 +49,13 @@ import type {
 } from './types';
 import { THEME_CATALOG, applyThemeToDocument } from './services/themeEngine';
 import {
+  SHORTCUT_DEFINITIONS,
+  formatActionShortcut,
+  getShortcutBinding,
+  matchesShortcutEvent,
+  type ShortcutActionId,
+} from './services/shortcuts';
+import {
   createDocumentOnDisk,
   createFolderOnDisk,
   duplicateDocument,
@@ -346,7 +353,6 @@ export default function App() {
   const isMacDesktop = useMemo(() => isMacDesktopApp(), []);
   const isMac = useMemo(() => isMacPlatform(), []);
   const modSymbol = isMac ? '⌘' : 'Ctrl+';
-  const shiftModSymbol = isMac ? '⇧⌘' : 'Ctrl+Shift+';
 
   const [rootPath, setRootPath] = useState('');
   const rootPathRef = useRef('');
@@ -3411,11 +3417,15 @@ export default function App() {
 
   // Unified Cmd+K Command Palette commands
   const switcherCommands = useMemo<QuickSwitcherCommand[]>(() => {
+    const sc = (id: ShortcutActionId): string | undefined =>
+      formatActionShortcut(id, prefs, isMac) || undefined;
+
     const cmds: QuickSwitcherCommand[] = [
       {
         id: 'new-prose',
         label: 'New Prose Draft (.md)',
         category: 'Document',
+        shortcut: sc('new-document'),
         keywords: 'create essay markdown note',
         run: () => void handleCreateDoc('markdown'),
       },
@@ -3440,11 +3450,36 @@ export default function App() {
         keywords: 'import fdx final draft fountain',
         run: () => fdxInputRef.current?.click(),
       },
+      ...(activeDoc
+        ? [
+            {
+              id: 'toggle-star-active-doc',
+              label: meta.docs[activeDoc.path]?.favorite
+                ? 'Unstar Active Document'
+                : 'Star Active Document',
+              category: 'Document',
+              shortcut: sc('toggle-star-doc'),
+              keywords: 'star pin favorite bookmark important doc',
+              run: () => {
+                const path = activeDoc.path;
+                const nextStar = !meta.docs[path]?.favorite;
+                persistMeta((prev) => ({
+                  ...prev,
+                  docs: {
+                    ...prev.docs,
+                    [path]: { ...prev.docs[path], favorite: nextStar },
+                  },
+                }));
+                showToast(nextStar ? 'Starred document' : 'Removed star');
+              },
+            },
+          ]
+        : []),
       {
         id: 'quick-capture',
         label: 'Quick Capture to Inbox',
         category: 'Capture',
-        shortcut: `${shiftModSymbol}N`,
+        shortcut: sc('quick-capture'),
         keywords: 'inbox note idea scratchpad',
         run: () => setShowQuickCapture(true),
       },
@@ -3452,17 +3487,39 @@ export default function App() {
         id: 'teleprompter',
         label: 'Open Interactive Teleprompter',
         category: 'Studio',
-        shortcut: `${shiftModSymbol}T`,
+        shortcut: sc('open-teleprompter'),
         keywords: 'prompter roll speak camera wpm',
         run: () => {
           if (activeDoc) setShowTeleprompter(true);
         },
       },
       {
+        id: 'toggle-sidebar',
+        label: showSidebar ? 'Hide Left Library Sidebar' : 'Show Left Library Sidebar',
+        category: 'View',
+        shortcut: sc('toggle-sidebar'),
+        keywords: 'sidebar left panel library folders files',
+        run: handleToggleSidebar,
+      },
+      {
+        id: 'toggle-inspector',
+        label: showInspector ? 'Hide Right Panel (Inspector & AI)' : 'Show Right Panel (Inspector & AI)',
+        category: 'View',
+        shortcut: sc('toggle-inspector'),
+        keywords: 'right panel inspector ai co-editor outline',
+        run: () => {
+          setShowInspector((v) => {
+            const next = !v;
+            if (next && isNarrowScreen()) setShowSidebar(false);
+            return next;
+          });
+        },
+      },
+      {
         id: 'toggle-preview',
         label: showPreview ? 'Hide Formatted Preview' : 'Show Formatted Preview',
         category: 'View',
-        shortcut: `${modSymbol}E`,
+        shortcut: sc('toggle-preview'),
         keywords: 'preview reader formatted',
         run: handleTogglePreview,
       },
@@ -3470,6 +3527,7 @@ export default function App() {
         id: 'toggle-split',
         label: splitDocPath ? 'Close Split View' : 'Open Side-by-Side Split Editor',
         category: 'View',
+        shortcut: sc('toggle-split'),
         keywords: 'split pane dual compare side by side',
         run: handleToggleSplitDoc,
       },
@@ -3485,20 +3543,28 @@ export default function App() {
           ]
         : []),
       {
+        id: 'toggle-format-bar',
+        label: showFormatBar ? 'Hide Formatting Bar (BIU)' : 'Show Formatting Bar (BIU)',
+        category: 'View',
+        shortcut: sc('toggle-format-bar'),
+        keywords: 'formatting toolbar biu bold italic heading',
+        run: () => setShowFormatBar((v) => !v),
+      },
+      {
+        id: 'toggle-appearance',
+        label: 'Open Appearance & Themes (Aa)',
+        category: 'Appearance',
+        shortcut: sc('toggle-appearance'),
+        keywords: 'appearance theme font customizer aa',
+        run: () => window.dispatchEvent(new CustomEvent('cadence:toggle-appearance')),
+      },
+      {
         id: 'toggle-raw',
         label: isRawSource ? 'Switch to Live Preview Mode' : 'Switch to Raw Source Mode',
         category: 'View',
-        shortcut: `${modSymbol}/`,
+        shortcut: sc('toggle-raw-source'),
         keywords: 'markdown syntax fountain margins raw source',
         run: handleToggleRawSource,
-      },
-      {
-        id: 'toggle-sidebar',
-        label: showSidebar ? 'Hide Library Sidebar' : 'Show Library Sidebar',
-        category: 'View',
-        shortcut: `${modSymbol}\\`,
-        keywords: 'sidebar library folders files',
-        run: handleToggleSidebar,
       },
       {
         id: 'print-pdf',
@@ -3565,7 +3631,7 @@ export default function App() {
         id: 'open-daily-note',
         label: "Open Today's Daily Note",
         category: 'Quick Notes',
-        shortcut: `${shiftModSymbol}Y`,
+        shortcut: sc('daily-note'),
         keywords: 'daily note today journal log calendar',
         run: () => void handleOpenDailyNote(),
       },
@@ -3573,7 +3639,7 @@ export default function App() {
         id: 'open-quick-capture',
         label: 'Quick Capture…',
         category: 'Quick Notes',
-        shortcut: `${shiftModSymbol}N`,
+        shortcut: sc('quick-capture'),
         keywords: 'quick capture inbox task daily note',
         run: () => setShowQuickCapture(true),
       },
@@ -3581,7 +3647,7 @@ export default function App() {
         id: 'open-vault-tasks',
         label: 'Tasks Across Notes',
         category: 'Quick Notes',
-        shortcut: `${shiftModSymbol}L`,
+        shortcut: sc('vault-tasks'),
         keywords: 'tasks todo checklist checkboxes vault rollup',
         run: () => setShowVaultTasks(true),
       },
@@ -3589,7 +3655,7 @@ export default function App() {
         id: 'toggle-scratchpad',
         label: showScratchpad ? 'Hide Persistent Scratchpad' : 'Open Persistent Scratchpad',
         category: 'Quick Notes',
-        shortcut: `${shiftModSymbol}S`,
+        shortcut: sc('toggle-scratchpad'),
         keywords: 'scratchpad notes pad floating drawer',
         run: () => setShowScratchpad((v) => !v),
       },
@@ -3639,7 +3705,7 @@ export default function App() {
         id: 'ai-match-voice',
         label: 'Co-Editor: Match Voice',
         category: 'AI Co-Editor',
-        shortcut: `${modSymbol}J`,
+        shortcut: sc('match-voice'),
         keywords: 'ai voice rewrite edit',
         run: () => void handleRunEditorial('match-voice'),
       },
@@ -3688,7 +3754,7 @@ export default function App() {
         id: 'focus-sentence',
         label: 'Focus Mode: Sentence',
         category: 'Focus',
-        shortcut: `${shiftModSymbol}D`,
+        shortcut: sc('cycle-focus-mode'),
         run: () => updatePrefs({ focusMode: 'sentence' }),
       },
       {
@@ -3701,7 +3767,7 @@ export default function App() {
         id: 'open-history',
         label: 'Open Draft History & Rewind',
         category: 'Workspace',
-        shortcut: `${shiftModSymbol}H`,
+        shortcut: sc('open-history'),
         keywords: 'snapshots history rewind versions',
         run: () => {
           if (activeDoc) setShowHistoryDrawer(true);
@@ -3722,7 +3788,7 @@ export default function App() {
         id: 'open-publish',
         label: 'Open Publish & Export',
         category: 'Workspace',
-        shortcut: `${shiftModSymbol}P`,
+        shortcut: sc('open-publish'),
         keywords: 'publish ghost wordpress github google docs export',
         run: () => {
           if (activeDoc) setShowPublishModal(true);
@@ -3736,10 +3802,17 @@ export default function App() {
         run: openTrashModal,
       },
       {
+        id: 'open-shortcuts',
+        label: 'Customize Keyboard Shortcuts',
+        category: 'Workspace',
+        keywords: 'keyboard shortcuts hotkeys keybindings remap',
+        run: () => openSettingsAt('shortcuts'),
+      },
+      {
         id: 'open-settings',
         label: 'Open Studio Settings',
         category: 'Workspace',
-        shortcut: `${modSymbol},`,
+        shortcut: sc('open-settings'),
         keywords: 'settings preferences ai keys remote backup',
         run: () => openSettingsAt('general'),
       },
@@ -3780,14 +3853,17 @@ export default function App() {
     handleToggleSidebar,
     handleToggleSplitDoc,
     handleUpdateActiveDocMeta,
+    isMac,
     isRawSource,
+    meta.docs,
     modSymbol,
     openSettingsAt,
     openTrashModal,
-    prefs.liveFountainLayout,
-    prefs.showAuthorship,
+    persistMeta,
+    prefs,
     runtimeMode,
-    shiftModSymbol,
+    showFormatBar,
+    showInspector,
     showPreview,
     showScratchpad,
     showSidebar,
@@ -3824,96 +3900,128 @@ export default function App() {
 
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
-      const key = e.key.toLowerCase();
 
-      // Modal guard: only allow Cmd/Ctrl+K to close QuickSwitcher when a modal is open
+      const curPrefs = prefsRef.current;
+      const matches = (id: ShortcutActionId) =>
+        matchesShortcutEvent(e, getShortcutBinding(id, curPrefs));
+
+      // Modal guard: only allow QuickSwitcher shortcut to close QuickSwitcher when a modal is open
       if (anyModalOpen) {
-        if (key === 'k' && !e.shiftKey && showQuickSwitcher) {
+        if (showQuickSwitcher && matches('quick-switcher')) {
           e.preventDefault();
           setShowQuickSwitcher(false);
         }
         return;
       }
 
-      if (key === 'k' && !e.shiftKey) {
+      if (matches('quick-switcher')) {
         const activeEl = document.activeElement;
         const winSel = window.getSelection();
         if (
           activeEl &&
           activeEl.closest('#cadence-editor') &&
           winSel &&
-          winSel.toString().length > 0
+          winSel.toString().length > 0 &&
+          getShortcutBinding('quick-switcher', curPrefs) === 'Mod+K'
         ) {
           // EditorCanvas handles Cmd+K as Insert Link when text is selected
           return;
         }
         e.preventDefault();
         setShowQuickSwitcher((v) => !v);
-      } else if (key === 'p' && !e.shiftKey) {
-        // OS-Standard Print / Save PDF
-        e.preventDefault();
-        window.print();
-      } else if (key === 'p' && e.shiftKey) {
-        e.preventDefault();
-        if (activePathRef.current) setShowPublishModal((v) => !v);
-      } else if (key === 'e' && !e.shiftKey) {
-        e.preventDefault();
-        handleTogglePreview();
-      } else if (key === 'f' && e.shiftKey) {
-        // Cmd/Ctrl+Shift+F opens Library Sidebar & focuses Workspace Search (plain Cmd+F stays native CM6 search!)
-        e.preventDefault();
-        setShowSidebar(true);
-        window.requestAnimationFrame(() => {
-          document.querySelector<HTMLInputElement>('.sidebar-search-input')?.focus();
-        });
-      } else if (e.key === '/') {
-        e.preventDefault();
-        handleToggleRawSource();
-      } else if (e.key === '\\') {
+      } else if (matches('toggle-sidebar')) {
         e.preventDefault();
         handleToggleSidebar();
-      } else if (key === 'j' && !e.shiftKey) {
+      } else if (matches('toggle-inspector')) {
         e.preventDefault();
         setShowInspector((v) => {
           const next = !v;
           if (next && isNarrowScreen()) setShowSidebar(false);
           return next;
         });
-      } else if (key === 'j' && e.shiftKey) {
+      } else if (matches('toggle-preview')) {
+        e.preventDefault();
+        handleTogglePreview();
+      } else if (matches('toggle-split')) {
+        e.preventDefault();
+        handleToggleSplitDoc();
+      } else if (matches('toggle-format-bar')) {
+        e.preventDefault();
+        setShowFormatBar((v) => !v);
+      } else if (matches('toggle-appearance')) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('cadence:toggle-appearance'));
+      } else if (matches('toggle-raw-source')) {
+        e.preventDefault();
+        handleToggleRawSource();
+      } else if (matches('cycle-focus-mode')) {
+        e.preventDefault();
+        const curIdx = FOCUS_CYCLE.indexOf(curPrefs.focusMode);
+        const nextMode = FOCUS_CYCLE[(curIdx + 1) % FOCUS_CYCLE.length];
+        updatePrefs({ focusMode: nextMode });
+      } else if (matches('new-document')) {
+        e.preventDefault();
+        void handleCreateDoc('markdown');
+      } else if (matches('search-library')) {
+        e.preventDefault();
+        setShowSidebar(true);
+        window.requestAnimationFrame(() => {
+          document.querySelector<HTMLInputElement>('.sidebar-search-input')?.focus();
+        });
+      } else if (matches('quick-capture')) {
+        e.preventDefault();
+        setShowQuickCapture((v) => !v);
+      } else if (matches('daily-note')) {
+        e.preventDefault();
+        void handleOpenDailyNote();
+      } else if (matches('vault-tasks')) {
+        e.preventDefault();
+        setShowVaultTasks((v) => !v);
+      } else if (matches('toggle-scratchpad')) {
+        e.preventDefault();
+        setShowScratchpad((v) => !v);
+      } else if (matches('toggle-star-doc')) {
+        const curPath = activePathRef.current;
+        if (curPath) {
+          e.preventDefault();
+          persistMeta((prev) => ({
+            ...prev,
+            docs: {
+              ...prev.docs,
+              [curPath]: { ...prev.docs[curPath], favorite: !prev.docs[curPath]?.favorite },
+            },
+          }));
+        }
+      } else if (matches('open-history')) {
+        e.preventDefault();
+        if (activePathRef.current) setShowHistoryDrawer((v) => !v);
+      } else if (matches('open-publish')) {
+        e.preventDefault();
+        if (activePathRef.current) setShowPublishModal((v) => !v);
+      } else if (matches('open-teleprompter')) {
+        e.preventDefault();
+        if (activePathRef.current) setShowTeleprompter((v) => !v);
+      } else if (matches('match-voice')) {
         e.preventDefault();
         setInspectorTab('ai');
         setShowInspector(true);
         void handleRunEditorial('match-voice');
-      } else if (key === 't' && e.shiftKey) {
-        e.preventDefault();
-        if (activePathRef.current) setShowTeleprompter((v) => !v);
-      } else if (key === 'n' && e.shiftKey) {
-        e.preventDefault();
-        setShowQuickCapture((v) => !v);
-      } else if (key === 'y' && e.shiftKey) {
-        e.preventDefault();
-        void handleOpenDailyNote();
-      } else if (key === 'l' && e.shiftKey) {
-        e.preventDefault();
-        setShowVaultTasks((v) => !v);
-      } else if (key === 's' && e.shiftKey) {
-        e.preventDefault();
-        setShowScratchpad((v) => !v);
-      } else if (key === 's' && !e.shiftKey) {
-        e.preventDefault();
-        void handleSaveNow();
-      } else if (key === 'h' && e.shiftKey) {
-        e.preventDefault();
-        if (activePathRef.current) setShowHistoryDrawer((v) => !v);
-      } else if (e.key === ',') {
+      } else if (matches('open-settings')) {
         e.preventDefault();
         openSettingsAt('general');
-      } else if (key === 'd' && e.shiftKey) {
-        // Cycle Focus Mode cleanly without colliding with CM6 Cmd+D multi-cursor
+      } else if (
+        // Quiet secondary alias: Cmd+\ also toggles Left Sidebar if Cmd+\ isn't bound elsewhere
+        matchesShortcutEvent(e, 'Mod+\\') &&
+        !SHORTCUT_DEFINITIONS.some((d) => getShortcutBinding(d.id, curPrefs) === 'Mod+\\')
+      ) {
         e.preventDefault();
-        const curIdx = FOCUS_CYCLE.indexOf(prefsRef.current.focusMode);
-        const nextMode = FOCUS_CYCLE[(curIdx + 1) % FOCUS_CYCLE.length];
-        updatePrefs({ focusMode: nextMode });
+        handleToggleSidebar();
+      } else if (matchesShortcutEvent(e, 'Mod+S')) {
+        e.preventDefault();
+        void handleSaveNow();
+      } else if (matchesShortcutEvent(e, 'Mod+P')) {
+        e.preventDefault();
+        window.print();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -3922,13 +4030,16 @@ export default function App() {
     anyModalOpen,
     showQuickSwitcher,
     showTrashModal,
+    handleCreateDoc,
     handleOpenDailyNote,
+    handleRunEditorial,
     handleSaveNow,
     handleTogglePreview,
     handleToggleRawSource,
     handleToggleSidebar,
-    handleRunEditorial,
+    handleToggleSplitDoc,
     openSettingsAt,
+    persistMeta,
     updatePrefs,
   ]);
 
@@ -4049,6 +4160,7 @@ export default function App() {
           onToggleScratchpad={() => setShowScratchpad((v) => !v)}
           scratchpadOpen={showScratchpad}
           externalTagFilter={externalTagFilter}
+          keybindings={prefs.keybindings}
           updateBanner={
             availableUpdate?.available && availableUpdate.signedReady && availableUpdate.version
               ? {
@@ -4105,6 +4217,7 @@ export default function App() {
             if (activeDoc) setShowPublishModal(true);
           }}
           onOpenSettings={() => openSettingsAt('general')}
+          onOpenShortcuts={() => openSettingsAt('shortcuts')}
           saveStatus={{
             isSaved,
             lastSavedAt: lastSavedAt || activeDoc?.updatedAt,

@@ -240,6 +240,7 @@ export interface AppPreferences {
   pageWidth?: PageWidthMode;
   lineSpacing?: LineSpacingMode;
   customTheme?: CustomThemeOverrides;
+  keybindings?: Record<string, string>;
 }
 export type EditorPrefs = AppPreferences;
 

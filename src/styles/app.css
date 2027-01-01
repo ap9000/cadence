@@ -10128,6 +10128,171 @@ button.raw-source-badge:hover {
   text-decoration: underline;
 }
 
+/* Keyboard Shortcuts Settings Pane */
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.shortcut-row-wrap {
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.shortcut-row-wrap:last-child {
+  border-bottom: none;
+}
+
+.shortcut-row-wrap:first-child .shortcut-row {
+  padding-top: 2px;
+}
+
+.shortcut-row-wrap:last-child .shortcut-row {
+  padding-bottom: 0;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 8px 0;
+}
+
+.shortcut-row-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.shortcut-row-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.shortcut-row-desc {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.shortcut-row-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.shortcut-keycap {
+  min-width: 68px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-app);
+  color: var(--ink-primary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.shortcut-keycap:hover {
+  border-color: var(--accent-sage);
+  background: var(--bg-surface);
+}
+
+.shortcut-keycap.is-custom {
+  border-color: color-mix(in srgb, var(--accent-sage) 55%, var(--border-soft));
+  background: color-mix(in srgb, var(--accent-sage) 8%, var(--bg-app));
+}
+
+.shortcut-keycap.is-unbound {
+  color: var(--ink-faint);
+  font-style: italic;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
+.shortcut-keycap.is-recording {
+  min-width: 96px;
+  border-color: var(--accent-sage);
+  background: color-mix(in srgb, var(--accent-sage) 14%, var(--bg-surface));
+  color: var(--accent-sage);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-sage) 22%, transparent);
+}
+
+.shortcut-reset-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.shortcut-reset-btn:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.shortcut-feedback-bar {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent-terracotta) 40%, var(--border-soft));
+  background: color-mix(in srgb, var(--accent-terracotta) 8%, var(--bg-surface));
+  color: var(--ink-primary);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.shortcut-feedback-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.shortcut-reference-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 16px;
+}
+
+.shortcut-ref-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.shortcut-ref-kbd {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-app);
+  letter-spacing: 0.03em;
+}
+
 /* Linear-grade subtle tactile press feedback */
 .icon-btn:active:not(:disabled),
 .primary-btn:active:not(:disabled),

@@ -407,34 +407,13 @@ export function EditorCanvas({
       if (wikiLeaveTimerRef.current !== null) window.clearTimeout(wikiLeaveTimerRef.current);
     };
   }, []);
-  const [localRawOverride, setLocalRawOverride] = useState<{
-    prefKey: string;
-    raw: boolean;
-  } | null>(null);
   const [hunkOverrides, setHunkOverrides] = useState<{
     diffId: string;
     statuses: Record<string, 'pending' | 'accepted' | 'rejected'>;
   } | null>(null);
   const [diffExpanded, setDiffExpanded] = useState(false);
 
-  const rawPrefKey = `${prefs.showMarkdownSyntax ? '1' : '0'}:${prefs.liveFountainLayout ? '1' : '0'}`;
-  const activeRawOverride =
-    localRawOverride && localRawOverride.prefKey === rawPrefKey ? localRawOverride.raw : null;
-
-  const effectivePrefs = useMemo<AppPreferences>(() => {
-    if (activeRawOverride === null) return prefs;
-    if (docKind === 'fountain') {
-      return {
-        ...prefs,
-        showMarkdownSyntax: activeRawOverride,
-        liveFountainLayout: !activeRawOverride,
-      };
-    }
-    return {
-      ...prefs,
-      showMarkdownSyntax: activeRawOverride,
-    };
-  }, [prefs, activeRawOverride, docKind]);
+  const effectivePrefs = prefs;
 
   // Refs synced in the FIRST effect so docPath swap and CodeMirror handlers always read fresh values
   const latestContentRef = useRef(content);
@@ -714,34 +693,6 @@ export function EditorCanvas({
     [dispatchFormatEdit]
   );
 
-  const handleToggleRawMode = useCallback(() => {
-    if (onToggleRawSyntaxRef.current) {
-      onToggleRawSyntaxRef.current();
-      return;
-    }
-    setLocalRawOverride((prev) => {
-      const prevVal = prev && prev.prefKey === rawPrefKey ? prev.raw : null;
-      const currentlyRaw =
-        prevVal !== null
-          ? prevVal
-          : docKindRef.current === 'fountain'
-            ? !prefsRef.current.liveFountainLayout
-            : prefsRef.current.showMarkdownSyntax;
-      const nextRaw = !currentlyRaw;
-      if (docKindRef.current === 'fountain') {
-        showWhisperToast(nextRaw ? 'Plain Fountain' : 'Screenplay layout');
-      } else {
-        showWhisperToast(nextRaw ? 'Raw Markdown' : 'Live preview');
-      }
-      return { prefKey: rawPrefKey, raw: nextRaw };
-    });
-  }, [rawPrefKey, showWhisperToast]);
-
-  const handleToggleRawModeRef = useRef(handleToggleRawMode);
-  useEffect(() => {
-    handleToggleRawModeRef.current = handleToggleRawMode;
-  }, [handleToggleRawMode]);
-
   const currentConfigSnapshot = useCallback(
     () => ({
       docKind: docKindRef.current,
@@ -763,13 +714,6 @@ export function EditorCanvas({
 
     const formatKeymap = Prec.high(
       keymap.of([
-        {
-          key: 'Mod-/',
-          run: () => {
-            handleToggleRawModeRef.current();
-            return true;
-          },
-        },
         {
           key: 'Alt-ArrowUp',
           run: (view) => {

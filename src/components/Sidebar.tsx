@@ -37,6 +37,11 @@ import type {
   WorkspaceDocument,
 } from '../types';
 import { extractInlineTags } from '../services/markdown';
+import {
+  formatActionShortcut,
+  formatTooltipWithShortcut,
+  type ShortcutActionId,
+} from '../services/shortcuts';
 import { revealInFileManager } from '../services/storage';
 import { countWords } from '../services/styleEngine';
 
@@ -59,6 +64,7 @@ export interface SidebarProps {
   onOpenFolderDialog: () => void;
   onOpenQuickSwitcher: () => void;
   // Upgraded optional props (100% backwards-compatible)
+  keybindings?: Record<string, string>;
   splitDocPath?: string | null;
   trashCount?: number;
   gitStatus?: GitRepoStatus | null;
@@ -185,6 +191,7 @@ export function Sidebar({
   onToggleContextPin,
   onOpenFolderDialog,
   onOpenQuickSwitcher,
+  keybindings,
   splitDocPath,
   trashCount = 0,
   gitStatus,
@@ -207,7 +214,9 @@ export function Sidebar({
   updateBanner,
 }: SidebarProps) {
   const isMac = useMemo(() => detectIsMac(isMacDesktop), [isMacDesktop]);
-  const modKey = isMac ? '⌘' : 'Ctrl+';
+  const sc = (id: ShortcutActionId) => formatActionShortcut(id, { keybindings }, isMac);
+  const scTip = (label: string, id: ShortcutActionId) =>
+    formatTooltipWithShortcut(label, id, { keybindings }, isMac);
   const revealLabel = isMac ? 'Reveal in Finder' : 'Show in File Manager';
 
   const handleRevealPath = (relPath?: string) => {
@@ -930,7 +939,13 @@ export function Sidebar({
                   e.stopPropagation();
                   onToggleFavorite(doc.path);
                 }}
-                title={isStarred ? 'Unstar document' : 'Star document'}
+                title={
+                  doc.path === activePath
+                    ? scTip(isStarred ? 'Unstar document' : 'Star document', 'toggle-star-doc')
+                    : isStarred
+                      ? 'Unstar document'
+                      : 'Star document'
+                }
                 aria-label={isStarred ? `Unstar ${cleanName}` : `Star ${cleanName}`}
               >
                 <Star size={11.5} fill={isStarred ? 'currentColor' : 'none'} strokeWidth={1.6} />
@@ -972,6 +987,9 @@ export function Sidebar({
             >
               <Star size={12} fill={isStarred ? 'currentColor' : 'none'} strokeWidth={1.5} />
               <span>{isStarred ? 'Unstar' : 'Star'}</span>
+              {doc.path === activePath && sc('toggle-star-doc') && (
+                <span className="doc-menu-kbd">{sc('toggle-star-doc')}</span>
+              )}
             </button>
 
             {onOpenSplitDoc && (
@@ -1500,7 +1518,7 @@ export function Sidebar({
             id="btn-toggle-sidebar"
             className="icon-btn icon-only"
             onClick={onToggleSidebar}
-            title={`Hide Library (${modKey}\\)`}
+            title={scTip('Hide Library', 'toggle-sidebar')}
             aria-label="Hide Library"
           >
             <PanelLeft size={15} strokeWidth={1.5} />
@@ -1518,6 +1536,7 @@ export function Sidebar({
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           placeholder="Filter title, #tag, text…"
+          title={scTip('Search Library', 'search-library')}
           aria-label="Filter library documents"
         />
         {searchQuery ? (
@@ -1534,9 +1553,9 @@ export function Sidebar({
             id="btn-quick-switcher"
             className="kbd-hint sidebar-kbd-btn"
             onClick={onOpenQuickSwitcher}
-            title={`Quick Switcher (${modKey}K)`}
+            title={scTip('Quick Switcher', 'quick-switcher')}
           >
-            {modKey}K
+            {sc('quick-switcher') || 'Jump'}
           </button>
         )}
       </div>
@@ -1816,7 +1835,7 @@ export function Sidebar({
                 type="button"
                 className="sidebar-quick-btn"
                 onClick={onOpenDailyNote}
-                title={`Open Today's Daily Note (${modKey}⇧Y)`}
+                title={scTip("Open Today's Daily Note", 'daily-note')}
               >
                 <Calendar size={11} strokeWidth={1.6} />
                 <span>Today</span>
@@ -1828,7 +1847,7 @@ export function Sidebar({
                 type="button"
                 className="sidebar-quick-btn"
                 onClick={onOpenVaultTasks}
-                title={`Tasks Across Notes (${modKey}⇧L)`}
+                title={scTip('Tasks Across Notes', 'vault-tasks')}
               >
                 <CheckSquare size={11} strokeWidth={1.6} />
                 <span>Tasks</span>
@@ -1840,7 +1859,7 @@ export function Sidebar({
                 type="button"
                 className={`sidebar-quick-btn ${scratchpadOpen ? 'is-active' : ''}`}
                 onClick={onToggleScratchpad}
-                title={`Toggle Persistent Scratchpad (${modKey}⇧S)`}
+                title={scTip('Toggle Persistent Scratchpad', 'toggle-scratchpad')}
                 aria-pressed={scratchpadOpen}
               >
                 <NotebookPen size={11} strokeWidth={1.6} />
@@ -1854,7 +1873,7 @@ export function Sidebar({
             id="btn-new-md"
             className="new-doc-btn"
             onClick={() => onCreateDoc('markdown', activeDoc?.folder || undefined)}
-            title="New Markdown Prose (.md)"
+            title={scTip('New Markdown Prose (.md)', 'new-document')}
           >
             <FileText size={11} strokeWidth={1.5} />
             <span>Prose</span>
