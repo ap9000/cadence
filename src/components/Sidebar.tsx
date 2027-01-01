@@ -160,7 +160,7 @@ const SORT_LABELS: Record<SortOrder, string> = {
 
 const FILTER_OPTIONS: { id: LibraryFilter; label: string }[] = [
   { id: 'all', label: 'All' },
-  { id: 'favorites', label: 'Favorites' },
+  { id: 'favorites', label: 'Starred' },
   { id: 'prose', label: 'Prose' },
   { id: 'scripts', label: 'Scripts' },
   { id: 'av', label: 'AV' },
@@ -236,7 +236,54 @@ export function Sidebar({
     setTagsOpen(true);
   }
 
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const expandedStorageKey = `cadence.sidebar.expanded.${rootPath || 'default'}`;
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem(`cadence.sidebar.expanded.${rootPath || 'default'}`);
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [starredOpen, setStarredOpen] = useState(true);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(expandedStorageKey);
+      setExpandedFolders(raw ? (JSON.parse(raw) as Record<string, boolean>) : {});
+    } catch {
+      setExpandedFolders({});
+    }
+  }, [expandedStorageKey]);
+
+  const updateExpandedFolders = (
+    updater: (prev: Record<string, boolean>) => Record<string, boolean>
+  ) => {
+    setExpandedFolders((prev) => {
+      const next = updater(prev);
+      try {
+        localStorage.setItem(expandedStorageKey, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  };
+
+  const expandFolder = (folderPath: string) => {
+    if (!folderPath) return;
+    const parts = folderPath.split('/').filter(Boolean);
+    updateExpandedFolders((prev) => {
+      const next = { ...prev };
+      let acc = '';
+      for (const p of parts) {
+        acc = acc ? `${acc}/${p}` : p;
+        next[acc] = true;
+      }
+      return next;
+    });
+  };
+
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
 
@@ -550,12 +597,34 @@ export function Sidebar({
     };
   }, [filteredDocs, allFolderPaths, filter, selectedTag, normalizedQuery]);
 
+  const starredDocs = useMemo(
+    () => filteredDocs.filter((doc) => Boolean(meta.docs[doc.path]?.favorite)),
+    [filteredDocs, meta.docs]
+  );
+
   const countFolderTreeDocs = (node: FolderNode): number =>
     node.docs.length + node.children.reduce((sum, child) => sum + countFolderTreeDocs(child), 0);
 
   const toggleFolder = (name: string) => {
-    setCollapsed((prev) => ({ ...prev, [name]: !prev[name] }));
+    updateExpandedFolders((prev) => ({ ...prev, [name]: !prev[name] }));
   };
+
+  const collapseAllFolders = () => {
+    updateExpandedFolders(() => ({}));
+  };
+
+  const expandAllFolders = () => {
+    updateExpandedFolders(() => {
+      const next: Record<string, boolean> = {};
+      for (const p of allFolderPaths) next[p] = true;
+      return next;
+    });
+  };
+
+  const hasAnyExpandedFolder = useMemo(
+    () => allFolderPaths.some((p) => Boolean(expandedFolders[p])),
+    [allFolderPaths, expandedFolders]
+  );
 
   const handleFolderSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -628,7 +697,7 @@ export function Sidebar({
     setOpenFolderMenuPath(null);
     setFolderCreateTarget(null);
     setBgContextMenu(null);
-    setCollapsed((prev) => ({ ...prev, [folderPath]: false }));
+    expandFolder(folderPath);
     setCreatingSubfolderIn(folderPath);
     setNewSubfolderName('');
   };
@@ -723,32 +792,40 @@ export function Sidebar({
     );
   };
 
-  const renderDocRow = (doc: WorkspaceDocument, depth = 0, isRoot = false) => {
+  const renderDocRow = (
+    doc: WorkspaceDocument,
+    depth = 0,
+    isRoot = false,
+    sectionPrefix?: 'starred'
+  ) => {
     const docMeta = meta.docs[doc.path] || {};
+    const isStarred = Boolean(docMeta.favorite);
     const isSelected = doc.path === activePath;
     const isSplit = Boolean(splitDocPath && splitDocPath === doc.path);
     const isMaterial = Boolean(docMeta.material);
-    const isRenaming = renamingPath === doc.path;
-    const isMenuOpen = openMenuPath === doc.path;
+    const isRenaming = renamingPath === doc.path && !sectionPrefix;
+    const menuKey = sectionPrefix ? `${sectionPrefix}:${doc.path}` : doc.path;
+    const isMenuOpen = openMenuPath === menuKey;
     const { stem: cleanName } = splitFileName(doc.name);
     const snippet =
       normalizedQuery && !cleanName.toLowerCase().includes(normalizedQuery)
         ? buildContentSnippet(doc.content, searchQuery)
         : null;
+    const folderSubtitle = sectionPrefix === 'starred' && doc.folder ? doc.folder : null;
 
     const paddingLeft = isRoot ? 8 : 26 + depth * 14;
 
     return (
       <div
-        key={doc.path}
+        key={menuKey}
         className={`doc-row-wrap ${isMenuOpen ? 'has-open-menu' : ''}`}
       >
         <div
           className={`doc-row ${isSelected ? 'is-selected' : ''} ${isSplit ? 'is-split' : ''} ${isRoot ? 'root-level' : ''} ${isMaterial ? 'is-material' : ''} ${draggingPath === doc.path ? 'is-dragging' : ''}`}
           style={{ paddingLeft }}
-          draggable={!isRenaming && Boolean(onMoveDoc)}
+          draggable={!isRenaming && !sectionPrefix && Boolean(onMoveDoc)}
           onDragStart={(e) => {
-            if (isRenaming) return;
+            if (isRenaming || sectionPrefix) return;
             setDraggingPath(doc.path);
             e.dataTransfer.setData('text/plain', doc.path);
             e.dataTransfer.effectAllowed = 'move';
@@ -772,7 +849,7 @@ export function Sidebar({
             setOpenFolderMenuPath(null);
             setFolderCreateTarget(null);
             setBgContextMenu(null);
-            setOpenMenuPath(doc.path);
+            setOpenMenuPath(menuKey);
             setMoveSubmenuOpen(false);
           }}
           role="button"
@@ -829,12 +906,15 @@ export function Sidebar({
                 </span>
               )}
             </div>
+            {folderSubtitle && !snippet && !isRenaming && (
+              <div className="doc-row-folder-hint">{folderSubtitle}</div>
+            )}
             {snippet && !isRenaming && <div className="doc-row-snippet">{snippet}</div>}
           </div>
 
           {!isRenaming && (
             <div className="doc-row-trailing" onClick={(e) => e.stopPropagation()}>
-              {(docMeta.pinnedContext || docMeta.favorite) && !isMenuOpen && (
+              {(docMeta.pinnedContext || (isStarred && sectionPrefix !== 'starred')) && !isMenuOpen && (
                 <span className="doc-row-resting-badge" aria-hidden="true">
                   {docMeta.pinnedContext ? (
                     <Pin size={10} strokeWidth={1.7} />
@@ -844,6 +924,18 @@ export function Sidebar({
                 </span>
               )}
               <button
+                type="button"
+                className={`mini-action doc-row-star-btn ${isStarred ? 'is-starred' : ''}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleFavorite(doc.path);
+                }}
+                title={isStarred ? 'Unstar document' : 'Star document'}
+                aria-label={isStarred ? `Unstar ${cleanName}` : `Star ${cleanName}`}
+              >
+                <Star size={11.5} fill={isStarred ? 'currentColor' : 'none'} strokeWidth={1.6} />
+              </button>
+              <button
                 className={`mini-action doc-row-menu-btn ${isMenuOpen ? 'is-active' : ''}`}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -851,7 +943,7 @@ export function Sidebar({
                   setOpenFolderMenuPath(null);
                   setFolderCreateTarget(null);
                   setBgContextMenu(null);
-                  setOpenMenuPath((cur) => (cur === doc.path ? null : doc.path));
+                  setOpenMenuPath((cur) => (cur === menuKey ? null : menuKey));
                 }}
                 title="Document actions"
                 aria-label={`Actions for ${cleanName}`}
@@ -870,6 +962,18 @@ export function Sidebar({
             role="menu"
             onClick={(e) => e.stopPropagation()}
           >
+            <button
+              className="doc-menu-item"
+              role="menuitem"
+              onClick={() => {
+                setOpenMenuPath(null);
+                onToggleFavorite(doc.path);
+              }}
+            >
+              <Star size={12} fill={isStarred ? 'currentColor' : 'none'} strokeWidth={1.5} />
+              <span>{isStarred ? 'Unstar' : 'Star'}</span>
+            </button>
+
             {onOpenSplitDoc && (
               <button
                 className="doc-menu-item"
@@ -986,18 +1090,6 @@ export function Sidebar({
               <span>{docMeta.pinnedContext ? 'Unpin AI Context' : 'Pin as AI Context'}</span>
             </button>
 
-            <button
-              className="doc-menu-item"
-              role="menuitem"
-              onClick={() => {
-                setOpenMenuPath(null);
-                onToggleFavorite(doc.path);
-              }}
-            >
-              <Star size={12} fill={docMeta.favorite ? 'currentColor' : 'none'} strokeWidth={1.5} />
-              <span>{docMeta.favorite ? 'Remove Favorite' : 'Favorite'}</span>
-            </button>
-
             <div className="doc-menu-divider" />
 
             {runtimeMode === 'tauri' && (
@@ -1046,7 +1138,8 @@ export function Sidebar({
   };
 
   const renderFolderNode = (node: FolderNode) => {
-    const isCollapsed = Boolean(collapsed[node.path]) && !normalizedQuery;
+    const forceExpand = Boolean(normalizedQuery || selectedTag || filter !== 'all');
+    const isCollapsed = !expandedFolders[node.path] && !forceExpand;
     const totalCount = countFolderTreeDocs(node);
     const isDropTarget = dropTargetFolder === node.path;
     const isCreateOpen = folderCreateTarget === node.path;
@@ -1169,6 +1262,7 @@ export function Sidebar({
                     role="menuitem"
                     onClick={() => {
                       setFolderCreateTarget(null);
+                      expandFolder(node.path);
                       onCreateDoc('markdown', node.path);
                     }}
                   >
@@ -1180,6 +1274,7 @@ export function Sidebar({
                     role="menuitem"
                     onClick={() => {
                       setFolderCreateTarget(null);
+                      expandFolder(node.path);
                       onCreateDoc('fountain', node.path);
                     }}
                   >
@@ -1191,6 +1286,7 @@ export function Sidebar({
                     role="menuitem"
                     onClick={() => {
                       setFolderCreateTarget(null);
+                      expandFolder(node.path);
                       onCreateDoc('av', node.path);
                     }}
                   >
@@ -1215,6 +1311,7 @@ export function Sidebar({
                 role="menuitem"
                 onClick={() => {
                   setOpenFolderMenuPath(null);
+                  expandFolder(node.path);
                   onCreateDoc('markdown', node.path);
                 }}
               >
@@ -1226,6 +1323,7 @@ export function Sidebar({
                 role="menuitem"
                 onClick={() => {
                   setOpenFolderMenuPath(null);
+                  expandFolder(node.path);
                   onCreateDoc('fountain', node.path);
                 }}
               >
@@ -1237,6 +1335,7 @@ export function Sidebar({
                 role="menuitem"
                 onClick={() => {
                   setOpenFolderMenuPath(null);
+                  expandFolder(node.path);
                   onCreateDoc('av', node.path);
                 }}
               >
@@ -1557,6 +1656,33 @@ export function Sidebar({
           </div>
         )}
 
+        {starredDocs.length > 0 && filter !== 'favorites' && (
+          <div className="sidebar-starred-section" id="sidebar-starred-section">
+            <button
+              type="button"
+              className="sidebar-starred-header"
+              onClick={() => setStarredOpen((v) => !v)}
+              aria-expanded={starredOpen}
+            >
+              <span className="sidebar-starred-header-left">
+                {starredOpen ? (
+                  <ChevronDown size={11} strokeWidth={1.6} />
+                ) : (
+                  <ChevronRight size={11} strokeWidth={1.6} />
+                )}
+                <Star size={11} fill="currentColor" strokeWidth={1.5} className="sidebar-starred-icon" />
+                <span>Starred</span>
+              </span>
+              <span className="folder-count">{starredDocs.length}</span>
+            </button>
+            {starredOpen && (
+              <div className="sidebar-starred-list">
+                {starredDocs.map((doc) => renderDocRow(doc, 0, true, 'starred'))}
+              </div>
+            )}
+          </div>
+        )}
+
         {rootDocs.map((doc) => renderDocRow(doc, 0, true))}
         {folderTree.map((node) => renderFolderNode(node))}
 
@@ -1632,6 +1758,24 @@ export function Sidebar({
               <FolderPlus size={12} strokeWidth={1.5} />
               <span>New Folder…</span>
             </button>
+            {allFolderPaths.length > 0 && (
+              <button
+                className="doc-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setBgContextMenu(null);
+                  if (hasAnyExpandedFolder) collapseAllFolders();
+                  else expandAllFolders();
+                }}
+              >
+                {hasAnyExpandedFolder ? (
+                  <ChevronRight size={12} strokeWidth={1.5} />
+                ) : (
+                  <ChevronDown size={12} strokeWidth={1.5} />
+                )}
+                <span>{hasAnyExpandedFolder ? 'Collapse All Folders' : 'Expand All Folders'}</span>
+              </button>
+            )}
             {runtimeMode === 'tauri' && (
               <>
                 <div className="doc-menu-divider" />
